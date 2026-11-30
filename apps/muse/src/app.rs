@@ -2383,11 +2383,17 @@ impl Chat {
     /// its first). The link's own connect and the slow listing beat both
     /// finish here, so the two cannot describe the account differently.
     fn land_account(self: &Rc<Self>, snapshot: muse_account::AccountSnapshot, open_newest: bool) {
+        // The master chat is read from the listing before adopt_listing
+        // moves it into the session.
+        let master = if open_newest {
+            Self::master_thread_id(&snapshot.threads)
+        } else {
+            None
+        };
         self.session.borrow_mut().account = Some(snapshot.clone());
         self.adopt_listing(snapshot.threads);
         if open_newest {
             let opened = self.thread.borrow().clone();
-            let master = Self::master_thread_id(&snapshot.threads);
             match (opened, master) {
                 (None, Some(id)) => self.switch_thread(Some(id)),
                 _ => self.reload_history(),
