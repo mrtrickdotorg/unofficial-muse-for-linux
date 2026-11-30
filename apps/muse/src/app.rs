@@ -2097,7 +2097,9 @@ impl Chat {
         armed.is_some() && armed == latest
     }
 
-    /// The open thread's title from the service listing, or "New chat"
+    /// The open thread's title from the service listing, or "Untitled thread"
+    /// for a conversation the service has not named yet (the web's own
+    /// vocabulary, 14.1 bundle).
     /// before anything is picked. One place, so the heading and the web
     /// slice's copy of it cannot word the thread differently.
     pub(crate) fn thread_title(&self) -> String {
@@ -2113,7 +2115,7 @@ impl Chat {
                         .map(|row| row.title.clone())
                 })
             })
-            .unwrap_or_else(|| "New chat".to_owned())
+            .unwrap_or_else(|| "Untitled thread".to_owned())
     }
 
     /// The heading names the open thread from the service listing, or
@@ -2303,7 +2305,7 @@ impl Chat {
             0,
             muse_account::Thread {
                 session_id: id.to_owned(),
-                title: "New chat".to_owned(),
+                title: "Untitled thread".to_owned(),
                 archived: false,
                 pinned: false,
                 is_thread: true,
@@ -2762,6 +2764,148 @@ impl Chat {
         self.cache_web_chat();
     }
 
+    /// The image formats the send pipeline accepts, by their magic bytes:
+    /// PNG, JPEG, GIF and WebP. Anything else is refused before staging, so
+    /// a dropped text file never becomes a "picture".
+    pub fn image_format(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        {
+            Some("image/png")
+        } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            Some("image/jpeg")
+        } else if bytes.len() >= 4 && bytes.starts_with(b"GIF8") {
+            Some("image/gif")
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            Some("image/webp")
+        } else {
+            None
+        }
+    }
+
+    /// A webp file's canvas size from its header, for the staged chip: the
+    /// extended (VP8X), lossless (VP8L) and lossy (VP8 ) layouts.
+    fn webp_dimensions(bytes: &[u8]) -> (i32, i32) {
+        if bytes.len() < 16 {
+            return (0, 0);
+        }
+        let dim = |wide: u32, high: u32| {
+            (
+                wide.min(i32::MAX as u32) as i32,
+                high.min(i32::MAX as u32) as i32,
+            )
+        };
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let wide =
+                    (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16)) + 1;
+                let high =
+                    (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16)) + 1;
+                dim(wide, high)
+            }
+            b"VP8L" if bytes.len() >= 25 => {
+                let bits = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
+                dim((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            }
+            b"VP8 " if bytes.len() >= 30 => {
+                let wide = (bytes[26] as u32 | ((bytes[27] as u32) << 8)) & 0x3FFF;
+                let high = (bytes[28] as u32 | ((bytes[29] as u32) << 8)) & 0x3FFF;
+                dim(wide, high)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// A staged image's pixel size, decoded from its own header so the chip
+    /// row carries real dimensions instead of a made-up one. JPEG needs a
+    /// marker scan; anything unrecognized stays (0, 0) and the chip shows its
+    /// byte count only.
+    pub fn image_dimensions(bytes: &[u8], mime: &str) -> (i32, i32) {
+        match mime {
+            "image/png" if bytes.len() >= 24 => (
+                u32::from_be_bytes(bytes[16..20].try_into().unwrap()).min(i32::MAX as u32) as i32,
+                u32::from_be_bytes(bytes[20..24].try_into().unwrap()).min(i32::MAX as u32) as i32,
+            ),
+            "image/gif" if bytes.len() >= 10 => (
+                (bytes[6] as u16 | ((bytes[7] as u16) << 8)) as i32,
+                (bytes[8] as u16 | ((bytes[9] as u16) << 8)) as i32,
+            ),
+            "image/webp" => Self::webp_dimensions(bytes),
+            "image/jpeg" => {
+                let mut i = 2usize;
+                while i + 9 < bytes.len() {
+                    if bytes[i] != 0xFF {
+                        i += 1;
+                        continue;
+                    }
+                    let marker = bytes[i + 1];
+                    if marker == 0xD8
+                        || marker == 0x01
+                        || marker == 0xFF
+                        || (0xD0..=0xD7).contains(&marker)
+                    {
+                        i += 1;
+                        continue;
+                    }
+                    let length = ((bytes[i + 2] as usize) << 8) | bytes[i + 3] as usize;
+                    if length < 2 || i + 2 + length > bytes.len() {
+                        break;
+                    }
+                    if (0xC0..=0xCF).contains(&marker)
+                        && marker != 0xC4
+                        && marker != 0xC8
+                        && marker != 0xCC
+                    {
+                        return (
+                            u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i32,
+                            u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as i32,
+                        );
+                    }
+                    i += 2 + length;
+                }
+                (0, 0)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// Stage an image the page picked or a drop handed over: the same lane
+    /// a paste uses, so a dropped picture and a pasted one send identically.
+    /// The file's own name never travels -- the app names the staged file
+    /// from the format, exactly as a paste does, and only the four image
+    /// formats the service takes are accepted.
+    fn stage_blob(self: &Rc<Self>, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        if name.is_empty() || name.len() > 200 || name.contains('/') || name.contains('\0') {
+            return Err("invalid_request".into());
+        }
+        let Some(mime) = Self::image_format(&bytes) else {
+            return Err("Only images can be attached: PNG, JPEG, GIF or WebP.".to_owned());
+        };
+        if self.composer.borrow().sending() {
+            return Err("Wait for the send to finish before attaching another picture.".to_owned());
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|span| span.as_nanos())
+            .unwrap_or(0);
+        let Some(staged_name) = super::composer::staged_name(nanos, mime) else {
+            return Err("that picture format is not sendable".to_owned());
+        };
+        let (width, height) = Self::image_dimensions(&bytes, mime);
+        match self
+            .composer
+            .borrow_mut()
+            .stage(staged_name, bytes, width, height)
+        {
+            Ok(()) => {
+                self.paint_chips();
+                self.composer_row.refresh(&self.composer.borrow());
+                self.cache_web_chat();
+                Ok(())
+            }
+            Err(limit) => Err(format!("Picture not staged: {limit}.")),
+        }
+    }
+
     /// Repaint the staged picture chips from the composer state.
     fn paint_chips(&self) {
         if let Some(on_remove) = self.on_remove.borrow().clone() {
@@ -3213,6 +3357,7 @@ impl Chat {
         let weak = Rc::downgrade(self);
         let send_weak = weak.clone();
         let attach_weak = weak.clone();
+        let attach_blob_weak = weak.clone();
         let unstage_weak = weak.clone();
         let approvals_weak = weak.clone();
         let decide_weak = weak.clone();
@@ -3252,6 +3397,12 @@ impl Chat {
                 Some(chat) => chat.web_attach(),
                 None => Err("The app window is gone.".to_owned()),
             }),
+            attach_blob: std::rc::Rc::new(
+                move |name: String, bytes: Vec<u8>| match attach_blob_weak.upgrade() {
+                    Some(chat) => chat.stage_blob(&name, bytes),
+                    None => Err("The app window is gone.".to_owned()),
+                },
+            ),
             unstage: std::rc::Rc::new(move |name: &str| match unstage_weak.upgrade() {
                 Some(chat) => chat.web_unstage(name),
                 None => Err("The app window is gone.".to_owned()),
@@ -3975,6 +4126,49 @@ mod tests {
         let threads = vec![thread("a", false), thread("b", false)];
         assert_eq!(Chat::master_thread_id(&threads).as_deref(), Some("a"));
         assert_eq!(Chat::master_thread_id(&[]), None);
+    }
+
+    #[test]
+    fn image_format_is_magic_bytes_not_filename() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        assert_eq!(Chat::image_format(&png), Some("image/png"));
+        assert_eq!(Chat::image_format(b"GIF89a"), Some("image/gif"));
+        assert_eq!(Chat::image_format(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        // A renamed text file is still not a picture.
+        assert_eq!(Chat::image_format(b"hello world"), None);
+        assert_eq!(Chat::image_format(b""), None);
+        // A webp header needs both the RIFF container and the WEBP tag.
+        assert_eq!(Chat::image_format(b"RIFF....WEBP"), Some("image/webp"));
+        assert_eq!(Chat::image_format(b"RIFF....AVI "), None);
+    }
+
+    #[test]
+    fn image_dimensions_read_the_image_headers() {
+        // PNG's IHDR carries big-endian width/height at offsets 16..24.
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        png[16..20].copy_from_slice(&40u32.to_be_bytes());
+        png[20..24].copy_from_slice(&30u32.to_be_bytes());
+        assert_eq!(Chat::image_dimensions(&png, "image/png"), (40, 30));
+        // GIF stores width/height little-endian at offsets 6/8.
+        assert_eq!(
+            Chat::image_dimensions(b"GIF89a\x10\x00\x08\x00", "image/gif"),
+            (16, 8)
+        );
+        // JPEG needs the marker scan: skip APP0, land on the SOF0 segment.
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00,
+            0x21, 0x00, 0x2D, 0x03, 0x01, 0x02, 0x03,
+        ];
+        assert_eq!(Chat::image_dimensions(&jpeg, "image/jpeg"), (45, 33));
+        // WebP lossless: 14-bit little-endian dims at offsets 21..25.
+        let mut webp = b"RIFF....WEBPVP8L".to_vec();
+        webp.extend_from_slice(&[0u8; 17]);
+        let bits = (30u32 - 1) | ((20u32 - 1) << 14);
+        webp[21..25].copy_from_slice(&bits.to_le_bytes());
+        assert_eq!(Chat::image_dimensions(&webp, "image/webp"), (30, 20));
+        // A truncated webp header must not panic and stays (0, 0).
+        assert_eq!(Chat::image_dimensions(b"RIFFxxWEBP", "image/webp"), (0, 0));
     }
 
     #[test]

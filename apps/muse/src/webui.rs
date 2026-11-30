@@ -204,6 +204,50 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64 decode, dependency-free and strict: the standard alphabet,
+/// four-char groups, padding only in the final group. `None` for anything
+/// else, so a page that sends a bad body gets a refusal, never a guess.
+fn unbase64(encoded: &str) -> Option<Vec<u8>> {
+    let bytes = encoded.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (group_index, group) in bytes.chunks(4).enumerate() {
+        let mut values = [0u32; 4];
+        let mut padded = 0usize;
+        for (index, ch) in group.iter().enumerate() {
+            match *ch {
+                b'A'..=b'Z' => values[index] = (ch - b'A') as u32,
+                b'a'..=b'z' => values[index] = (ch - b'a' + 26) as u32,
+                b'0'..=b'9' => values[index] = (ch - b'0' + 52) as u32,
+                b'+' => values[index] = 62,
+                b'/' => values[index] = 63,
+                // Padding is only legal in the final group, in its last two
+                // positions, and only ever at the very end of the input.
+                b'=' if index >= 2
+                    && group_index + 1 == bytes.len() / 4
+                    && group[index + 1..].iter().all(|tail| *tail == b'=') =>
+                {
+                    padded += 1;
+                }
+                _ => return None,
+            }
+        }
+        let triple = (values[0] << 18) | (values[1] << 12) | (values[2] << 6) | values[3];
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if padded == 0 || group_index + 1 < bytes.len() / 4 {
+            if padded < 2 {
+                out.push(((triple >> 8) & 0xFF) as u8);
+            }
+            if padded < 1 {
+                out.push((triple & 0xFF) as u8);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Read a hero's cached bytes on a worker thread, as a data URI. Cache-only
 /// on the wire -- the native fill owns the download -- and off the main loop
 /// too: even a local read of a capped thumbnail is file I/O the UI thread
@@ -909,6 +953,9 @@ pub(crate) struct WebQuote {
 pub(crate) type WebSend = std::rc::Rc<dyn Fn(&str, Option<WebQuote>) -> Result<(), String>>;
 pub(crate) type WebStop = std::rc::Rc<dyn Fn() -> Result<(), String>>;
 pub(crate) type WebAttach = std::rc::Rc<dyn Fn() -> Result<(), String>>;
+/// A picked or dropped image file: the page hands its bytes (base64, bounded)
+/// and the app stages them exactly like a paste, naming the file itself.
+pub(crate) type WebAttachBlob = std::rc::Rc<dyn Fn(String, Vec<u8>) -> Result<(), String>>;
 pub(crate) type WebUnstage = std::rc::Rc<dyn Fn(&str) -> Result<(), String>>;
 pub(crate) type WebApprovals = std::rc::Rc<dyn Fn() -> Result<(), String>>;
 pub(crate) type WebDecide = std::rc::Rc<dyn Fn(&str, &str) -> Result<(), String>>;
@@ -984,6 +1031,8 @@ pub(crate) struct WebRoutes {
     pub stop: WebStop,
     /// Stage the clipboard's picture, the app's `+` press.
     pub attach: WebAttach,
+    /// A picked or dropped image staged by bytes.
+    pub attach_blob: WebAttachBlob,
     /// Drop one staged picture by name, the chip's ×.
     pub unstage: WebUnstage,
     /// Re-read the pending approvals, the panel's own read.
@@ -1613,6 +1662,55 @@ pub(crate) fn handle_command_with(
                 Ok(()) => Answer::Now(serde_json::json!({ "ok": true })),
                 Err(sentence) => Answer::Now(serde_json::json!({ "ok": false, "error": sentence })),
             },
+        },
+        // A picked or dropped image file, staged by bytes: the page cannot
+        // read the system clipboard, but it can hand over the file it was
+        // given, and the app stages it exactly like a paste. The bytes are
+        // base64 and bounded to the send pipeline's own limit; the format is
+        // decided by the bytes themselves, never by the claimed filename, so
+        // a text file renamed to ".png" is refused, not converted.
+        "chat.attach_blob" => match routes {
+            None => Answer::Now(serde_json::json!({
+                "ok": false,
+                "error": "this window cannot attach a picture"
+            })),
+            Some(routes) => {
+                let name = request
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let encoded = request
+                    .get("data_b64")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                // 12 MB of base64 (`data:` prefix included) decodes to at
+                // most a little over 8 MB of picture, the pipeline's own
+                // per-image cap; anything longer is refused before decoding.
+                if name.is_empty()
+                    || name.len() > 200
+                    || name.contains('/')
+                    || name.contains('\0')
+                    || encoded.is_empty()
+                    || encoded.len() > 12 * 1024 * 1024
+                {
+                    return Answer::Now(serde_json::json!({
+                        "ok": false,
+                        "error": "invalid_request"
+                    }));
+                }
+                let Some(bytes) = unbase64(encoded) else {
+                    return Answer::Now(serde_json::json!({
+                        "ok": false,
+                        "error": "the picture bytes were not valid base64"
+                    }));
+                };
+                match (routes.attach_blob)(name.to_owned(), bytes) {
+                    Ok(()) => Answer::Now(serde_json::json!({ "ok": true })),
+                    Err(sentence) => {
+                        Answer::Now(serde_json::json!({ "ok": false, "error": sentence }))
+                    }
+                }
+            }
         },
         // The chip's ×: one staged picture dropped by name, before any send.
         "chat.unstage" => {
@@ -2758,6 +2856,7 @@ pub(crate) fn signin_surface(press: WebSigninPress) -> WebRoutes {
         send: std::rc::Rc::new(|_: &str, _: Option<WebQuote>| no_send()),
         stop: std::rc::Rc::new(no_send),
         attach: std::rc::Rc::new(no_send),
+        attach_blob: std::rc::Rc::new(|_, _| Err("no_send".to_owned())),
         unstage: std::rc::Rc::new(|_: &str| no_send()),
         approvals: std::rc::Rc::new(no_send),
         decide: std::rc::Rc::new(|_: &str, _: &str| no_send()),
@@ -2836,6 +2935,7 @@ pub(crate) fn stub_routes() -> WebRoutes {
         send: Rc::new(|_: &str, _: Option<WebQuote>| Ok(())),
         stop: Rc::new(|| Ok(())),
         attach: Rc::new(|| Ok(())),
+        attach_blob: Rc::new(|_: String, _: Vec<u8>| Ok(())),
         unstage: Rc::new(|_: &str| Ok(())),
         approvals: Rc::new(|| Ok(())),
         decide: Rc::new(|_: &str, _: &str| Ok(())),
@@ -4825,6 +4925,10 @@ mod tests {
                 "this window cannot attach a picture",
             ),
             (
+                r#"{"id":104,"cmd":"chat.attach_blob","name":"x.png","data_b64":"QQ=="}"#,
+                "this window cannot attach a picture",
+            ),
+            (
                 r#"{"id":96,"cmd":"chat.unstage","name":"x"}"#,
                 "this window cannot drop a picture",
             ),
@@ -4843,6 +4947,62 @@ mod tests {
             };
             assert_eq!(reply["ok"], serde_json::json!(false));
             assert_eq!(reply["error"], serde_json::json!(refused));
+        }
+    }
+
+    /// A picked or dropped image rides `chat.attach_blob`: the page hands
+    /// base64, the app receives the decoded bytes and the filename never
+    /// decides the format -- the bytes do.
+    #[test]
+    fn an_attached_blob_arrives_decoded_and_bounded() {
+        let mut received: Option<(String, Vec<u8>)> = None;
+        let routes = WebRoutes {
+            attach_blob: Rc::new(|name: String, bytes: Vec<u8>| {
+                received = Some((name, bytes));
+                Ok(())
+            }),
+            ..stub_routes()
+        };
+        // A real PNG header is used so the pipeline's own magic check has
+        // something to approve of; the route only decodes and bounds.
+        let bytes = b"\x89PNG\r\n\x1a\n12345678901234".to_vec();
+        let encoded = base64(&bytes);
+        let (_, answer, _) = handle_command_with(
+            &format!(
+                r#"{{"id":94,"cmd":"chat.attach_blob","name":"drop.png","data_b64":"{encoded}"}}"#
+            ),
+            None,
+            Some(&routes),
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a staged picture answers at once")
+        };
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        let (name, decoded) = received.expect("the route reached the app's staging");
+        assert_eq!(name, "drop.png");
+        assert_eq!(decoded, bytes);
+
+        // Malformed base64 and path-shaped names are refused before the app.
+        for (json, error) in [
+            (
+                r#"{"id":95,"cmd":"chat.attach_blob","name":"x.png","data_b64":"not!!!"}"#,
+                "the picture bytes were not valid base64",
+            ),
+            (
+                r#"{"id":96,"cmd":"chat.attach_blob","name":"../x.png","data_b64":"QQ=="}"#,
+                "invalid_request",
+            ),
+            (
+                r#"{"id":97,"cmd":"chat.attach_blob","name":"x.png"}"#,
+                "invalid_request",
+            ),
+        ] {
+            let (_, answer, _) = handle_command_with(json, None, Some(&routes));
+            let Answer::Now(reply) = answer else {
+                panic!("a refused blob answers at once")
+            };
+            assert_eq!(reply["ok"], serde_json::json!(false));
+            assert_eq!(reply["error"], serde_json::json!(error));
         }
     }
 
@@ -6430,7 +6590,29 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-
+        // Round trip: the decoder undoes the encoder, padding included.
+        for sample in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foobar",
+            b"\x89PNG\r\n\x1a\n",
+        ] {
+            assert_eq!(
+                unbase64(&base64(sample)).as_deref(),
+                Some(sample),
+                "{sample:?}"
+            );
+        }
+        // Strict: malformed input is a refusal, never a guess.
+        assert_eq!(unbase64("Zg"), None);
+        assert_eq!(unbase64("Zg=="), Some(b"f".to_vec()));
+        assert_eq!(unbase64("===="), None);
+        assert_eq!(unbase64("Zg==="), None);
+        assert_eq!(unbase64("Zg=A"), None);
+        assert_eq!(unbase64("A!B!"), None);
+        assert_eq!(unbase64(""), None);
         let (id, answer, command) = handle_command_with(
             r#"{"id":54,"cmd":"feed.hero","url":"https://example.test/never-cached.jpg"}"#,
             None,
