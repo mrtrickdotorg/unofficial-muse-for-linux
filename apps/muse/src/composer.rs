@@ -648,9 +648,12 @@ mod tests {
         assert_eq!(composer.text(), "");
         composer.set_text(&dispatch.text);
         assert_eq!(composer.text(), "send me");
+        // The restored text is editable, but the send is still in flight and
+        // nothing sent again on its own: only the outcome handler's
+        // `finish_send` releases the flag and re-arms a fresh press.
+        assert!(composer.sending());
+        assert_eq!(composer.finish_send(), None);
         assert!(composer.can_send());
-        // The test proves restore is a separate explicit step; it does not
-        // send again on its own.
     }
 
     #[test]
