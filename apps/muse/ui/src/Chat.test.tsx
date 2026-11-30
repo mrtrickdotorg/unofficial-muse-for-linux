@@ -452,6 +452,33 @@ describe("the Chat web page", () => {
     ).toBe("my draft words");
   });
 
+  it("renders the web's message formatting and never message HTML", async () => {
+    window.__MUSE_BOOT__ = snapshot([
+      message({
+        id: "m-1",
+        text: "### Plan\n\n- **bold** step\n- `code` step\n\n1. numbered\n\n```js\nconst x = 1;\n```\n\nPlain *italic* and <script>alert(1)</script> stay literal.",
+      }),
+    ]);
+    installChannel(() => ({ ok: true, ...snapshot([]) }));
+
+    const { container } = render(<Chat pollMs={10_000} />);
+    // Headings read as bold titles.
+    expect(container.querySelector(".chat-bubble .chat-heading")?.textContent).toBe("Plan");
+    // Bullets become a list; bold and inline code survive inside them.
+    const items = container.querySelectorAll(".chat-bubble .chat-list li");
+    expect(items).toHaveLength(3);
+    expect(items[0].querySelector("strong")?.textContent).toBe("bold");
+    expect(items[1].querySelector(".chat-code-inline")?.textContent).toBe("code");
+    // A fenced block is a code block, not a paragraph.
+    expect(container.querySelector(".chat-bubble .chat-code")?.textContent).toContain(
+      "const x = 1;",
+    );
+    // Italic renders, and angle brackets are text, never elements.
+    expect(container.querySelector(".chat-bubble em")?.textContent).toBe("italic");
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("<script>alert(1)</script>");
+  });
+
   it("does not offer the picker while a send is in flight", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })], {
       sending: true,

@@ -7,6 +7,7 @@ import {
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { call, channelAvailable } from "./api";
 import type {
@@ -34,6 +35,109 @@ const DRAFT_BATCH_MS = 600;
 /// page needs no second copy of the limit.
 export function quoteExcerpt(text: string): string {
   return text.split("\n")[0].trim();
+}
+
+/// The web's message formatting, rendered without HTML. Paragraphs, `#`
+/// headings, `-`/`*` bullets, `1.` numbered lines, `**bold**`, `*italic*`,
+/// `` `code` `` and fenced code blocks become elements; every other character
+/// stays literal text. The transcript never renders a message as HTML, so a
+/// message cannot inject markup into this window.
+function inline(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g;
+  let last = 0;
+  let key = 0;
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("**")) {
+      nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`")) {
+      nodes.push(
+        <code className="chat-code-inline" key={key++}>
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else {
+      nodes.push(<em key={key++}>{token.slice(1, -1)}</em>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+export function renderMessage(text: string): ReactNode[] {
+  const blocks: ReactNode[] = [];
+  const lines = text.split("\n");
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (/^```/.test(line)) {
+      const body: string[] = [];
+      index += 1;
+      while (index < lines.length && !/^```/.test(lines[index])) {
+        body.push(lines[index]);
+        index += 1;
+      }
+      index += 1; // the closing fence, if any
+      blocks.push(
+        <pre className="chat-code" key={`code-${blocks.length}`}>
+          {body.join("\n")}
+        </pre>,
+      );
+      continue;
+    }
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (heading) {
+      blocks.push(
+        <p key={`head-${blocks.length}`}>
+          <strong className="chat-heading">{inline(heading[2])}</strong>
+        </p>,
+      );
+      index += 1;
+      continue;
+    }
+    if (/^[-*]\s+/.test(line) || /^\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (
+        index < lines.length &&
+        (/^[-*]\s+/.test(lines[index]) || /^\d+[.)]\s+/.test(lines[index]))
+      ) {
+        items.push(lines[index].replace(/^[-*]\s+/, "").replace(/^\d+[.)]\s+/, ""));
+        index += 1;
+      }
+      const ordered = /^\d+[.)]/.test(line);
+      blocks.push(
+        ordered ? (
+          <ol className="chat-list" key={`list-${blocks.length}`}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{inline(item)}</li>
+            ))}
+          </ol>
+        ) : (
+          <ul className="chat-list" key={`list-${blocks.length}`}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{inline(item)}</li>
+            ))}
+          </ul>
+        ),
+      );
+      continue;
+    }
+    if (line.trim() === "") {
+      index += 1;
+      continue;
+    }
+    if (line.trim() === "---") {
+      blocks.push(<hr key={`rule-${blocks.length}`} />);
+      index += 1;
+      continue;
+    }
+    blocks.push(<p key={`text-${blocks.length}`}>{inline(line)}</p>);
+    index += 1;
+  }
+  return blocks;
 }
 
 /// A message turn: the reader's words in the blue pill, Muse's in the grey
@@ -69,9 +173,7 @@ function Turn({
         </div>
       )}
       <div className={`chat-bubble ${mine ? "user" : "assistant"}`}>
-        {row.text.split(/\n{2,}/).map((paragraph, index) => (
-          <p key={index}>{paragraph}</p>
-        ))}
+        {renderMessage(row.text)}
       </div>
       {row.attachments.length > 0 && (
         <div className="chat-files">
