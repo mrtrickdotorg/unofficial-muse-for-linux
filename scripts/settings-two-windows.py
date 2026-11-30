@@ -115,7 +115,7 @@ except (ImportError, ValueError) as error:  # pragma: no cover - environment
     )
 
 APP = "muse"
-MAIN_FRAME = "Muse"
+MAIN_FRAME = "Unofficial Muse for Linux"
 WEB_FRAME = "Settings · web view"
 SETTINGS_BUTTON = "Settings"
 WEB_VIEW_BUTTON = "Web view"
