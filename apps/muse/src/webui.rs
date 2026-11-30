@@ -235,14 +235,19 @@ fn unbase64(encoded: &str) -> Option<Vec<u8>> {
             }
         }
         let triple = (values[0] << 18) | (values[1] << 12) | (values[2] << 6) | values[3];
+        // A padded final group keeps `3 - padded` bytes; every other group
+        // keeps all three.
+        let keep = if group_index + 1 == bytes.len() / 4 {
+            3 - padded
+        } else {
+            3
+        };
         out.push(((triple >> 16) & 0xFF) as u8);
-        if padded == 0 || group_index + 1 < bytes.len() / 4 {
-            if padded < 2 {
-                out.push(((triple >> 8) & 0xFF) as u8);
-            }
-            if padded < 1 {
-                out.push((triple & 0xFF) as u8);
-            }
+        if keep >= 2 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if keep >= 3 {
+            out.push((triple & 0xFF) as u8);
         }
     }
     Some(out)
