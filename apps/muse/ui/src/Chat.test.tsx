@@ -479,6 +479,30 @@ describe("the Chat web page", () => {
     expect(container.textContent).toContain("<script>alert(1)</script>");
   });
 
+  it("hands a renamed non-image over unchanged: bytes, never the name, decide", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    const seen: Record<string, unknown>[] = [];
+    installChannel(
+      (cmd) => (cmd === "chat.attach_blob" ? { ok: true } : { ok: true, ...snapshot([]) }),
+      (request) => seen.push(request),
+    );
+
+    render(<Chat pollMs={10_000} />);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    // A text file wears a .png name and an image type: the page still rides
+    // it, unnamed wrinkles and all -- the app's magic-byte read decides.
+    const renamed = new File([new TextEncoder().encode("hello world")], "secret.png", {
+      type: "image/png",
+    });
+    fireEvent.change(input, { target: { files: [renamed] } });
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "chat.attach_blob")).toBe(true),
+    );
+    const ask = seen.find((request) => request.cmd === "chat.attach_blob");
+    expect(ask?.name).toBe("secret.png");
+    expect(ask?.data_b64).toBe("aGVsbG8gd29ybGQ=");
+  });
+
   it("does not offer the picker while a send is in flight", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })], {
       sending: true,

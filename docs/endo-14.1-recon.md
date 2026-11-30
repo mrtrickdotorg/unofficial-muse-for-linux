@@ -173,6 +173,30 @@ gone (Nov 30, 2026): "following the app", the "Web UI slice of the port" footers
 user copy; the remaining footers (Threads, Library, Local host, Settings) keep only
 behavioral guidance.
 
+**Retirement audit (Nov 30, 2026, second pass).** A read-only coverage audit mapped every
+GTK renderer behavior test to its webui-suite twin: ~90% are already twinned (both sides
+share the same `pages::` projection/wording helpers, so one test covers the other's
+behavior), and the deletion order is fixed — land the remaining twins, delete the
+arm-machine and shared-wording tests, delete the chat transcript widget tests, delete
+the GTK-shell chrome tests that die with the shell chrome, delete renderer-internal
+infra tests, then delete the dead renderer code while keeping every helper `webui.rs`
+calls. Slice progress:
+- **Master-chat launch re-homed** (`353db49`): `primary` rides the webui HistoryRow end to
+  end, and the React shell lands the account's master chat exactly once at launch —
+  primary row, first-row fallback, nothing for an empty account; non-navigating landing
+  so a launch never stomps a press, and a landed read is final so polls cannot re-open.
+- **Chat attachment type rule pinned in the UI suite** (this commit): a renamed non-image
+  still rides `chat.attach_blob` byte-for-byte — the app's magic-byte read decides.
+- **Ideas action notices (next slice, contract):** the GTK-only `execute_notice` /
+  `react_notice` pair has no web twin because the React Ideas page ships no action
+  presses yet. The twin is a small feature with an async-state contract: presses call
+  the app's own `idea_execute` / `idea_engagement` / `idea_feedback` ops through new
+  `ideas.execute` / `ideas.react` dispatches (mirroring the approvals decide worker
+  pattern — `page_begin`/`dispatch`/`page_accept`), the notice words stay declared
+  Rust-side (the shared `pages::` fns) and ride the ideas snapshot per-row, refusals
+  surface as the notice, and an accepted execute re-reads the roster (the idea became a
+  task). Only then do the GTK ideas tests leave.
+
 ## 7. Ordering rules (unchanged from the roadmap)
 
 Existence proof before breadth; policy before capability; reuse before new surfaces; the
