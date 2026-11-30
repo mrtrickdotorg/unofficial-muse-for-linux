@@ -63,7 +63,7 @@ evidence layer under both.
 |---|---|---|
 | `chat.stream` 16, `chat.cancel` 4, `chat.mark_seen` 5, `reactions.toggle` 4, `session.start`/`session_op` 4 | Row 1 conversation & history | parity |
 | `tasks.list` 13, `tasks.runs` 16, `tasks.delete` 4, `tasks.subscribe` 1 | Row 2 scheduled tasks | parity (14.1 adds `tasks_list_redesign` gate — surface only) |
-| `approvals.list` 1 (1 hit; `chat.decide` 0 hits — renamed/minified in 14.1, listed for the re-mine, not treated as removed) | Row 5/6 approvals, Upcoming | parity; re-mine item §5 M1 |
+| `egress.approvals`/`egress.approval`/`.decide` 17/17 present (the pin's approval routes; the older "`chat.decide`" spelling is not in the pin — approvals are `egress.approval.*`, resolved by M1) | Row 5/6 approvals, Upcoming | parity; M1 done |
 | `artifacts.list`/`pin`/`share`, `spaces.share` 21, `spaces.unshare`/`delete` 2, `spaces.export_html` 2 | Rows 12–13 Library & spaces | parity (share flow present in 14.1 UI) |
 | `goals.list` 10, `goals.get` 3, `goals.update` 3 | Goals | parity |
 | `fs.write` 3, `fs.delete` 2, `memory.search` 2 | Rows 8–11, 17 local host / memory | parity (Linux-native surface; the CVM strings show the Mac's `fs.*` targets its cloud computer, not the desktop) |
