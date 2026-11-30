@@ -6599,7 +6599,13 @@ mod tests {
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         // Round trip: the decoder undoes the encoder, padding included. The
         // empty input is left to the "malformed is a refusal" rule below.
-        for sample in [b"f", b"fo", b"foo", b"foobar", b"\x89PNG\r\n\x1a\n"] {
+        for sample in [
+            &b"f"[..],
+            &b"fo"[..],
+            &b"foo"[..],
+            &b"foobar"[..],
+            &b"\x89PNG\r\n\x1a\n"[..],
+        ] {
             assert_eq!(
                 unbase64(&base64(sample)).as_deref(),
                 Some(sample),
