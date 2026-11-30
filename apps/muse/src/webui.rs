@@ -1683,33 +1683,35 @@ pub(crate) fn handle_command_with(
                     .get("data_b64")
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
-                // 12 MB of base64 (`data:` prefix included) decodes to at
+                // 12 MB of base64 (the `data:` prefix included) decodes to at
                 // most a little over 8 MB of picture, the pipeline's own
                 // per-image cap; anything longer is refused before decoding.
-                if name.is_empty()
+                let outcome = if name.is_empty()
                     || name.len() > 200
                     || name.contains('/')
                     || name.contains('\0')
                     || encoded.is_empty()
                     || encoded.len() > 12 * 1024 * 1024
                 {
-                    return Answer::Now(serde_json::json!({
+                    Answer::Now(serde_json::json!({
                         "ok": false,
                         "error": "invalid_request"
-                    }));
-                }
-                let Some(bytes) = unbase64(encoded) else {
-                    return Answer::Now(serde_json::json!({
-                        "ok": false,
-                        "error": "the picture bytes were not valid base64"
-                    }));
-                };
-                match (routes.attach_blob)(name.to_owned(), bytes) {
-                    Ok(()) => Answer::Now(serde_json::json!({ "ok": true })),
-                    Err(sentence) => {
-                        Answer::Now(serde_json::json!({ "ok": false, "error": sentence }))
+                    }))
+                } else {
+                    match unbase64(encoded) {
+                        None => Answer::Now(serde_json::json!({
+                            "ok": false,
+                            "error": "the picture bytes were not valid base64"
+                        })),
+                        Some(bytes) => match (routes.attach_blob)(name.to_owned(), bytes) {
+                            Ok(()) => Answer::Now(serde_json::json!({ "ok": true })),
+                            Err(sentence) => {
+                                Answer::Now(serde_json::json!({ "ok": false, "error": sentence }))
+                            }
+                        },
                     }
-                }
+                };
+                outcome
             }
         },
         // The chip's ×: one staged picture dropped by name, before any send.
