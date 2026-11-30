@@ -4120,6 +4120,189 @@ class ListingTests(unittest.TestCase):
                                          "memory_uri": bad})
 
 
+class ReconReadTests(unittest.TestCase):
+    """M2/M4 reads: the 14.1 credential catalog and connector rows.
+
+    These ops are reads recorded from the 14.1 registry (credentials.catalog /
+    credentials.list, connectors.list / connectors.get); the requests are
+    never writes, and the projections never echo a secret-like field.
+    """
+
+    def test_credentials_catalog_is_a_read_and_withholds_secrets(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body, kwargs))
+                return {"catalog": [{
+                    "id": "cred-1",
+                    "title": "Example login",
+                    "domain": "example.com",
+                    "username": "user@example.com",
+                    "password": "SECRET",
+                    "extra": {"scope": "a"},
+                }]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "credentials_catalog"})
+        self.assertEqual(calls, [("credentials.catalog", None, {})])
+        row = result["rows"][0]
+        self.assertEqual(row["id"], "cred-1")
+        self.assertEqual(row["title"], "Example login")
+        self.assertEqual(row["domain"], "example.com")
+        self.assertEqual(row["username"], "user@example.com")
+        self.assertTrue(row["secret_fields_withheld"])
+        self.assertEqual(row["skipped_fields"], 2)
+        self.assertNotIn("SECRET", str(result))
+        self.assertNotIn("password", str(result))
+
+    def test_credentials_list_uses_the_same_withholding_projection(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return [{"id": "cred-2", "name": "Bank",
+                         "token": "ZZ-SECRET-ZZ"}]
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "credentials_list"})
+        self.assertEqual(calls, [("credentials.list", None)])
+        self.assertTrue(result["rows"][0]["secret_fields_withheld"])
+        self.assertNotIn("ZZ-SECRET-ZZ", str(result))
+
+    def test_connectors_list_ships_the_recorded_capabilities_shape(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return {"connectors": [
+                    {"id": "whatsapp", "name": "WhatsApp", "iconKey": "wa",
+                     "connected": True, "description": "ignored"}]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_list"})
+        self.assertEqual(calls, [("connectors.list",
+                                  {"capabilities": "credential_forms_v1"})])
+        row = result["rows"][0]
+        self.assertEqual(row["id"], "whatsapp")
+        self.assertEqual(row["name"], "WhatsApp")
+        self.assertEqual(row["icon_key"], "wa")
+        self.assertEqual(row["connected"], True)
+        self.assertEqual(row["skipped_fields"], 1)
+        self.assertNotIn("description", str(row))
+
+    def test_connectors_list_carries_a_caller_surface_token(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return {"connectors": []}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_list", "surface": "chat"})
+        self.assertEqual(calls, [("connectors.list", {
+            "capabilities": "credential_forms_v1", "surface": "chat"})])
+
+    def test_connectors_get_addresses_the_listing_id_in_the_path(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, kwargs))
+                return {"connectors": [{"id": "whatsapp", "name": "W"}]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_get", "connector_id": "whatsapp"})
+        self.assertEqual(calls, [("connectors.get",
+                                  {"path_params": {"id": "whatsapp"}})])
+        self.assertEqual(result["rows"][0]["id"], "whatsapp")
+
+    def test_recon_read_refusals_surface_as_themselves(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append(method)
+                # A 500 error body carries no connectors container; the
+                # projection sees an unshaped answer and refuses as itself.
+                return {"error": "internal_error"}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        # The P7 blocker (500 internal_error) is a refusal to surface, not a
+        # differently-shaped success: nothing connector-shaped is built on it.
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.Adapter(Client(), {}).dispatch({"op": "connectors_list"})
+        self.assertEqual(caught.exception.code, "bridge_failure")
+
+    def test_recon_read_validation(self):
+        bridge = load_bridge()
+        bridge.validate_request(
+            {"op": "credentials_catalog", "config_dir": "/unused"})
+        bridge.validate_request(
+            {"op": "connectors_list", "config_dir": "/unused"})
+        bridge.validate_request(
+            {"op": "connectors_list", "config_dir": "/unused",
+             "surface": "chat"})
+        for bad in ("a/b", "\x00", "x" * 200):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(
+                    {"op": "connectors_list", "config_dir": "/unused",
+                     "surface": bad})
+        for bad in ("a/b", "\x00", "x" * 200):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(
+                    {"op": "connectors_get", "config_dir": "/unused",
+                     "connector_id": bad})
+        with self.assertRaises(bridge.BridgeFailure):
+            bridge.validate_request(
+                {"op": "credentials_catalog", "config_dir": "/unused",
+                 "entry_id": "cred-1"})
+
+
 class StreamProbeTests(unittest.TestCase):
     def _client(self, records=None, error=None):
         from contextlib import contextmanager

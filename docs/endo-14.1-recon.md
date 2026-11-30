@@ -83,20 +83,48 @@ against 14.1 bundle literals and add a dated 14.1 column; record newly observed 
 (`/v1/asr/duplex`, `/v1/credentials/*`, `connectors.*`, resolved `chat.decide` spelling).
 Gate: every new shape is a literal from this artifact; nothing guessed; the diff names what
 disappeared from the literals as "rename candidate", never as removal.
+**M1 done (Nov 30, 2026):** the shipped method registry was extracted from the bundle
+(444 methods; full table kept in scratch, not vendored) and diffed against the pin —
+188 new methods, 2 rename candidates (`feed.ingest`, `feed.unit.share`), 1 path diff
+(`connectors.accounts_link` gains `?capabilities={capabilities}`). Evidence:
+[docs/endo-14.1-routes.md](endo-14.1-routes.md). New families of interest: `chat.delete_message`,
+`computer.preview`, `browser_task.clipboard.*`, `email.mailbox.*`, `avatar.videos`,
+`credentials.capture.update` + `external_provider.*`, `browser.lease*`, `client.runtime_state`.
 
 **M2 — Credentials & form filling.** Probe `/v1/credentials/catalog|register|capture`
 (request shapes, one probe under the existing discipline). If recorded: a credentials vault
 + autofill proposal behind fresh detail-specific approval (mirrors the Mac's credentials
 catalog; sits under safety rule 8). Exit: one real autofill completes only after approval.
+**M2 reads done (Nov 30, 2026):** bridge read ops `credentials_catalog`/`credentials_list`
+with a secret-withholding projection and 7 offline tests landed; the full recorded surface
+and the write/autofill boundaries are in [credentials-vault-proposal.md](credentials-vault-proposal.md).
+Writes stay unbuilt until a live probe records their bodies; autofill waits on the browser
+bridge grant.
 
 **M3 — Dictation streaming.** Probe `/v1/asr/duplex`; upgrade `voice.rs` from single-shot
 (`dictate` op) to streaming if the shape records, keeping the 30 s cap and the recorder
 fallback chain. Exit: an end-to-end take through the duplex route (needs a seat with a mic).
+**M3 shape recorded (Nov 30, 2026):** the bundle ships the duplex endpoint literally as
+`wss://shortwave.meta.ai/voyager/v1/asr/duplex` with `PCM_16KHZ` format, 32 ms chunks
+(3000 × 32 ms budget) and a declared server-notice vocabulary (`ingress_below_real_time`,
+`no_ingress_activity`, `audio_backlog_too_large`); the PCM capture is a separate chunk
+(`dictationPcmCapture-…`). The **auth handshake** the web app uses against that wss host is
+not recorded in the visible bundle, and per the standing rule an unrecorded shape is never
+guessed — so single-shot `voice.dictation` remains the shipped path and the duplex upgrade
+is staged behind one live probe of that handshake (needs a session and a seat with a mic).
 
 **M4 — Connectors re-probe.** `connectors.list` answered 500 in the pinned table; the 14.1
 UI ships the connector surface (`connectors.list`, `connect`, `accounts_link`), so re-probe
 once. If it answers, wire the existing CalDAV/IMAP rows to the connector-shaped UI.
 Exit: a real provider connector executes a read (not a send) end to end.
+**M4 reads done (Nov 30, 2026):** the 14.1 consumer records the exact call shapes —
+`connectors.list` sends `{surface, capabilities}` where the shipped capabilities literal is
+`"credential_forms_v1"`; `connectors.connect_info` sends `{id, capabilities}`; a link press
+sends `connectors.accounts_link` `{id, capabilities}` and answers `{link_url, action}`;
+`scope_link` sends `{id, method}` plus an optional `account_id`. Bridge read ops
+`connectors_list` (the recorded capabilities shape, surface optional) and `connectors_get`
+(listing-id in the path) landed with tests; the P7 blocker 500 surfaces as itself
+(`bridge_failure`), and nothing connector-shaped is built until it answers.
 
 **M5 — Session keyring.** Move the plaintext session jar into the Secret Service behind the
 explicit decision already recorded (matrix safety rule 5). No route work; the app's posture

@@ -770,7 +770,11 @@ def validate_request(request):
                "attach_probe": {"thread"},
                "stream_probe": {"thread"},
                "dictate": {"pcm_b64", "sample_rate_hz"},
-               "link_preview": {"url", "profile"}}
+               "link_preview": {"url", "profile"},
+               "credentials_catalog": set(),
+               "credentials_list": set(),
+               "connectors_list": {"surface"},
+               "connectors_get": {"connector_id"}}
     if not isinstance(op, str) or op not in allowed:
         raise BridgeFailure("invalid_request")
     if set(request) - ({"op", "config_dir"} | allowed[op]):
@@ -1197,6 +1201,19 @@ def validate_request(request):
             if (not isinstance(uri, str) or not uri.startswith("memory://")
                     or not 1 <= len(uri) <= 2048 or "\x00" in uri):
                 raise BridgeFailure("invalid_request")
+    if op == "connectors_list":
+        # The surface token is the app's own naming for where the
+        # connector row sits; it is one short word, never a path.
+        surface = request.get("surface")
+        if surface is not None and (not isinstance(surface, str)
+                                    or not 1 <= len(surface) <= 128
+                                    or "/" in surface or "\x00" in surface):
+            raise BridgeFailure("invalid_request")
+    if op == "connectors_get":
+        connector_id = request.get("connector_id")
+        if (not isinstance(connector_id, str) or not 1 <= len(connector_id) <= 128
+                or "/" in connector_id or "\x00" in connector_id):
+            raise BridgeFailure("invalid_request")
     if op in ("space_share", "space_unshare", "space_delete", "space_export"):
         # The slug is the service's own, taken from the Library
         # listing's open target; it is one path segment, so a
@@ -2666,6 +2683,120 @@ def search_rows(payload):
 
 MEMORY_HIT_FIELDS = ("memory_uri", "text", "path", "line_start", "line_end",
                      "source_kind", "status")
+
+
+def credential_catalog_rows(payload):
+    """Project a credentials.catalog / credentials.list answer into safe rows.
+
+    Never called live yet (M2, Nov 30, 2026): the routes are recorded in the
+    14.1 registry (`credentials.catalog` GET `/v1/credentials/catalog`,
+    `credentials.list` GET `/v1/credentials/list`, service `authd`) and the
+    container keys are taken in the same order-list convention as
+    `listing_rows` — the container the service actually answers with is
+    whichever named key is present. A row travels as display fields only:
+    ids, labels, domains, usernames and timestamps. Anything whose key looks
+    like a secret — password, token, secret, key, cookie, value — is dropped
+    before it can ride, and unknown display-ish fields are counted, not
+    echoed, so a future shape change surfaces as a count instead of a leak.
+    """
+    rows = []
+    skipped = 0
+    secret_names = ("password", "token", "secret", "cookie",
+                    "cookies", "value", "key", "credential",
+                    "auth", "payload", "raw")
+    if isinstance(payload, list):
+        entries = payload
+    elif isinstance(payload, dict):
+        entries = next((payload[k] for k in
+                        ("catalog", "credentials", "items", "entries",
+                         "data", "results")
+                        if isinstance(payload.get(k), list)), None)
+    else:
+        raise BridgeFailure("protocol_error")
+    if entries is None:
+        if isinstance(payload, dict) and "error" in payload:
+            # The service's own statement about state, passed through — the
+            # same bridge_failure vocabulary the spaces refusals use; the
+            # reader sees "refused", never a guess.
+            raise BridgeFailure("bridge_failure")
+        raise BridgeFailure("protocol_error")
+    if len(entries) > 200:
+        raise BridgeFailure("protocol_error")
+    display = ("id", "title", "name", "domain", "host", "url",
+               "username", "created_at", "updated_at", "kind",
+               "icon_key", "status")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            skipped += 1
+            continue
+        unknown = 0
+        leaked = False
+        row = {}
+        for key, value in entry.items():
+            if key in display:
+                row[key] = optional_text(value)
+            elif any(s in key.lower() for s in secret_names):
+                # A secret-like key is never projected, however it is
+                # spelled; the count below says a secret was withheld.
+                leaked = True
+                unknown += 1
+            else:
+                unknown += 1
+        if not row:
+            skipped += 1
+            continue
+        row["skipped_fields"] = unknown
+        row["secret_fields_withheld"] = leaked
+        rows.append(row)
+    return {"rows": rows, "skipped": skipped,
+            "projected_at": "14.1-recon"}
+
+
+def connectors_rows(payload):
+    """Project a connectors.list / connectors.get answer.
+
+    The row fields are recorded from the 14.1 shipped consumer, which reads
+    `e.connectors` (an array) and rows by `e.id`, `e.name`, `e.iconKey`.
+    Only those display fields ride; any other key is counted, not echoed.
+    A connector row is identity, never consent: nothing here connects,
+    unlinks or grants.
+    """
+    if isinstance(payload, list):
+        entries = payload
+    elif isinstance(payload, dict):
+        entries = payload.get("connectors")
+    else:
+        raise BridgeFailure("protocol_error")
+    if entries is None:
+        if isinstance(payload, dict) and "error" in payload:
+            # The P7 blocker (500 internal_error) is the service's
+            # statement; it surfaces as itself, never as a success.
+            raise BridgeFailure("bridge_failure")
+        raise BridgeFailure("protocol_error")
+    if not isinstance(entries, list) or len(entries) > 200:
+        raise BridgeFailure("protocol_error")
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        connector_id = required_text(entry.get("id"))
+        if not connector_id:
+            continue
+        row = {
+            "id": connector_id,
+            "name": optional_text(entry.get("name")),
+            "icon_key": optional_text(entry.get("iconKey")),
+        }
+        for key in ("connected", "status", "installed"):
+            if entry.get(key) is not None:
+                row[key] = entry[key]
+        unknown = len([k for k in entry if k not in
+                       ("id", "name", "iconKey", "connected",
+                        "status", "installed")])
+        row["skipped_fields"] = unknown
+        rows.append(row)
+    return {"rows": rows, "skipped": len(entries) - len(rows),
+            "projected_at": "14.1-recon"}
 
 
 def memory_hits(payload):
@@ -4397,6 +4528,50 @@ class Adapter:
                     "memory.get", body={"memory_uri": request["memory_uri"]},
                     timeout=25)
             return memory_entry(payload)
+        if request["op"] == "credentials_catalog":
+            # A read of the account's saved-login catalog (M2, Nov 30, 2026).
+            # The route is recorded in the 14.1 registry: GET
+            # /v1/credentials/catalog, service authd, noiseOnly. Reading is
+            # never consent: nothing here captures, registers or deletes.
+            # The projection (`credential_catalog_rows`) withholds every
+            # secret-like field and counts the rest, so a shape change
+            # surfaces as a number instead of a leak.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("credentials.catalog", timeout=20)
+            return credential_catalog_rows(payload)
+        if request["op"] == "credentials_list":
+            # The same read surface through the list route (GET
+            # /v1/credentials/list): the catalog and the list answer the
+            # same projection and the same withholding rule.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("credentials.list", timeout=20)
+            return credential_catalog_rows(payload)
+        if request["op"] == "connectors_list":
+            # A read of the service's connector marketplace (M4, Nov 30,
+            # 2026). The 14.1 shipped consumer calls connectors.list with
+            # {surface, capabilities}; the capabilities value it ships is
+            # the literal "credential_forms_v1". The surface is the
+            # caller's own token (validated above), and when none is given
+            # only the recorded capabilities half rides, so a refusal stays
+            # the service's and is surfaced as itself. The P7 blocker
+            # answer (500 internal_error) is precisely the refusal pattern
+            # this read exists to re-probe; nothing connector-shaped is
+            # built until it answers.
+            body = {"capabilities": "credential_forms_v1"}
+            if request.get("surface") is not None:
+                body["surface"] = request["surface"]
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("connectors.list", body=body,
+                                            timeout=20)
+            return connectors_rows(payload)
+        if request["op"] == "connectors_get":
+            # A read of one connector by the id a list row published
+            # (GET /connectors/{id}). Identity, never consent.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "connectors.get",
+                    path_params={"id": request["connector_id"]}, timeout=20)
+            return connectors_rows(payload)
         if request["op"] == "ideas":
             # Read-only: the idea cards the service recorded a list route
             # for. Executing or rating a card is a write and stays out of
