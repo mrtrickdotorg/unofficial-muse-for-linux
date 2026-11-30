@@ -92,6 +92,9 @@ pub(crate) struct HistoryRow {
     pub id: String,
     pub text: String,
     pub current: bool,
+    /// The service's own primary flag: the row the account treats as its
+    /// master chat, which a linked launch lands on.
+    pub primary: bool,
 }
 
 /// The words a History row prints: the untitled placeholder, the pin mark and

@@ -17,8 +17,8 @@ const shell = (over: Partial<ShellSnapshot> = {}): ShellSnapshot & { page: "shel
   account: "Muse",
   build: "build abc1234",
   history: [
-    { id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true },
-    { id: "s-2", text: "(untitled)", current: false },
+    { id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true, primary: false },
+    { id: "s-2", text: "(untitled)", current: false, primary: false },
   ],
   ...over,
 });
@@ -176,11 +176,15 @@ describe("the web shell", () => {
     const commands = installChannel(answer, (request) => seen.push(request));
 
     render(<Shell />);
+    // The launch opens the listing's first row in flight; the drawer is only
+    // pressable once that open has settled (the shell opens one at a time).
+    await waitFor(() => expect(within(drawer()).getByRole("button", { name: "New chat" })).toBeEnabled());
     fireEvent.click(within(drawer()).getByRole("button", { name: "(untitled)" }));
 
     // The row's id is the app's own session id, not a label the page invented.
+    // The launch's own open came first, so this reads the press's request.
     await waitFor(() =>
-      expect(seen.find((request) => request.cmd === "history.open")).toMatchObject({
+      expect([...seen].reverse().find((request) => request.cmd === "history.open")).toMatchObject({
         thread: "s-2",
       }),
     );
@@ -196,6 +200,55 @@ describe("the web shell", () => {
     await waitFor(() => expect(within(drawer()).getByRole("button", { name: "New chat" })).toBeEnabled());
     fireEvent.click(within(drawer()).getByRole("button", { name: "New chat" }));
     await waitFor(() => expect(commands).toContain("chat.new"));
+  });
+
+  it("lands the account's master chat once at launch, from the primary row", async () => {
+    window.__MUSE_BOOT__ = shell({
+      history: [
+        { id: "s-2", text: "(untitled)", current: false, primary: true },
+        { id: "s-1", text: "📌 A calmer inbox (2 unread)", current: false, primary: false },
+      ],
+    });
+    const seen: Record<string, unknown>[] = [];
+    installChannel(answer, (request) => seen.push(request));
+
+    render(<Shell />);
+    // The launch opens the service's own primary id, not the newest row.
+    await waitFor(() =>
+      expect(seen.find((request) => request.cmd === "history.open")).toMatchObject({
+        thread: "s-2",
+      }),
+    );
+    // The landing press happens once: later repaints do not re-open.
+    expect(seen.filter((request) => request.cmd === "history.open")).toHaveLength(1);
+  });
+
+  it("falls back to the listing's first row when nothing is the primary", async () => {
+    window.__MUSE_BOOT__ = shell({
+      history: [
+        { id: "s-1", text: "📌 A calmer inbox (2 unread)", current: false, primary: false },
+        { id: "s-2", text: "(untitled)", current: false, primary: false },
+      ],
+    });
+    const seen: Record<string, unknown>[] = [];
+    installChannel(answer, (request) => seen.push(request));
+
+    render(<Shell />);
+    await waitFor(() =>
+      expect(seen.find((request) => request.cmd === "history.open")).toMatchObject({
+        thread: "s-1",
+      }),
+    );
+  });
+
+  it("opens nothing at launch for an account with no conversations", async () => {
+    window.__MUSE_BOOT__ = shell({ history: [] });
+    const seen: Record<string, unknown>[] = [];
+    installChannel(answer, (request) => seen.push(request));
+
+    render(<Shell />);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(seen.filter((request) => request.cmd === "history.open")).toHaveLength(0);
   });
 
   it("hands the drawer's words to the Search page without reading them", async () => {
@@ -224,6 +277,10 @@ describe("the web shell", () => {
     const commands = installChannel(answer);
 
     render(<Shell />);
+    // The launch open settles first: the map is pressed from a settled shell.
+    await waitFor(() =>
+      expect(within(drawer()).getByRole("button", { name: "New chat" })).toBeEnabled(),
+    );
     const box = screen.getByRole("searchbox", { name: "Search the account" });
 
     // Ctrl+K reaches the search entry, even from a page that took the focus.
@@ -291,7 +348,7 @@ describe("the web shell", () => {
         pages: shell().pages,
         account: "Lotus",
         build: "build abc1234",
-        history: [{ id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true }],
+        history: [{ id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true, primary: false }],
       });
     });
 
@@ -316,7 +373,7 @@ describe("the web shell", () => {
         pages: shell().pages,
         build: "build abc1234",
         account: "Lotus",
-        history: [{ id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true }],
+        history: [{ id: "s-1", text: "📌 A calmer inbox (2 unread)", current: true, primary: false }],
       };
     });
 

@@ -3533,6 +3533,7 @@ impl Chat {
                 id: thread.session_id.clone(),
                 text: crate::pages::history_text(thread),
                 current: current.as_deref() == Some(thread.session_id.as_str()),
+                primary: thread.is_primary,
             })
             .collect()
     }

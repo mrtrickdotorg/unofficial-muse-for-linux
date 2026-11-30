@@ -406,7 +406,7 @@ export type ShellPage = { name: string; title: string };
 
 // One row of the drawer's History: the thread's id, the exact words the native
 // sidebar prints for it, and whether it is the open thread.
-export type HistoryRow = { id: string; text: string; current: boolean };
+export type HistoryRow = { id: string; text: string; current: boolean; primary: boolean };
 
 // The shell's own payload: the page list, the account and build stamp the
 // native drawer carries, and its History rows. Null History means the app's

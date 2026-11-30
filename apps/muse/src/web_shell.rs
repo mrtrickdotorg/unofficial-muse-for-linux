@@ -598,6 +598,7 @@ mod tests {
                     id: "s-1".to_owned(),
                     text: "A calmer inbox".to_owned(),
                     current: true,
+                    primary: true,
                 }])
             }),
             ..stub_routes()

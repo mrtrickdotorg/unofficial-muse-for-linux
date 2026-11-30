@@ -6264,6 +6264,7 @@ mod tests {
                     id: "s-1".into(),
                     text: "📌 A calmer inbox (2 unread)".into(),
                     current: true,
+                    primary: true,
                 }])
             }),
             open_thread: Rc::new(move |id: Option<&str>| {
@@ -6480,6 +6481,7 @@ mod tests {
                     id: "s-1".into(),
                     text: "(untitled)".into(),
                     current: false,
+                    primary: false,
                 }])
             }),
             ..stub_routes()

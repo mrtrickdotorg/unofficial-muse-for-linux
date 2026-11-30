@@ -180,6 +180,32 @@ export function Shell() {
     setCurrent("search");
   };
 
+  // Landing the account's master chat once at launch, the same choice the
+  // native window makes: the service's primary row, the listing's first row
+  // as fallback, nothing when the account has no conversations. The landing
+  // press opens the thread without navigating -- the shell's boot page stays
+  // -- and never repeats, so a later poll cannot re-open it and a press the
+  // reader makes while it is in flight is never stepped on.
+  const landOpen = useCallback(async (id: string) => {
+    if (openingRef.current !== null) return;
+    openingRef.current = id;
+    try {
+      await call("history.open", 15_000, { thread: id });
+    } catch {
+      // A refused launch read leaves the drawer's own rows standing.
+    } finally {
+      openingRef.current = null;
+    }
+  }, []);
+  const landedRef = useRef(false);
+  useEffect(() => {
+    if (landedRef.current) return;
+    if (!history) return; // no read yet: the launch waits for the first one
+    landedRef.current = true; // read once, decided once -- even an empty one
+    const master = history.find((row) => row.primary) ?? history[0];
+    if (master) void landOpen(master.id);
+  }, [history, landOpen]);
+
   // The app's keyboard map, on the window so a press lands wherever focus is:
   // Ctrl+K reaches search, Ctrl+N a fresh thread, Ctrl+, settings, and F6 walks
   // the three panes this window has (Ctrl on the press is the browser's own
