@@ -129,9 +129,26 @@ sends `connectors.accounts_link` `{id, capabilities}` and answers `{link_url, ac
 **M5 — Session keyring.** Move the plaintext session jar into the Secret Service behind the
 explicit decision already recorded (matrix safety rule 5). No route work; the app's posture
 change is the gate.
+**M5 done (Nov 30, 2026):** the keychain is now the durable session copy and the private
+jar the runtime channel. On every successful `connect` the bridge mirrors the session cookie
+into `org.freedesktop.secrets` (label "Unofficial Muse session", keyed by config dir);
+when the jar is missing at connect, it is materialized from the keychain — never
+overwriting an existing jar — with the exact header/row layout the login helper validates.
+Best-effort by design: seats without a Secret Service (or without secretstorage/jeepney
+installed) degrade to `no_keyring` and keep today's behavior; a refusing keyring never
+fails a session the file already proves. `keyring_clear_session` is available for the
+future revoke/clear surface. Six offline tests drive a dict-backed fake with the live
+backend's contract; the live-keychain round trip is staged for a seat with a secret service.
 
 **M6 — Shell & distribution (existing P9 remainder).** AT-SPI live read, Flatpak built and
 installed end-to-end on a real seat, native-Wayland verification.
+**M6 progress (Nov 30, 2026):** the AT-SPI read probe shipped as
+`scripts/at-spi-probe.py` (python3-gi Atspi; attaches to the running window, walks the
+accessible tree, prints names/roles/widget names, and distinguishes "probe cannot run"
+from "names not heard" by exit code — the CI Python images already carry
+`python3-gi gir1.2-atspi-2.0 at-spi2-core`). The Flatpak manifest parses and its layout is
+unchanged; the end-to-end bundle install, the live AT-SPI read and the native-Wayland run
+remain seat-gated and are recorded here as pending, exactly as before.
 
 **B1 — Calls: record as boundary.** CallKit/WebRTC RTC surface is native + service-gated
 (`ls_rtc_*` events, no client route). Building it would require evidence the service exposes

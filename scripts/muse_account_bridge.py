@@ -3754,6 +3754,220 @@ def error_response(error):
     return response
 
 
+def _session_cookie_line(config_dir, maximum=65536):
+    """Read the session jar's single cookie row (M5).
+
+    The jar is the validated private file the login helper writes (`cookies.txt`,
+    `# Netscape HTTP Cookie File` + JAR_MARKER + one `muse.ai` / `thatch_sess`
+    row). Only that row is read; anything else in the file is ignored. The
+    caller owns the directory already (secure_config), so permissions were
+    checked at open; this re-checks the row shape so a malformed file is a
+    refusal, never a guess.
+    """
+    import os
+    if (not isinstance(config_dir, str) or not config_dir.startswith("/")
+            or "\x00" in config_dir):
+        raise BridgeFailure("bridge_failure")
+    path = os.path.join(config_dir, "cookies.txt")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(maximum + 1)
+    except OSError as error:
+        raise BridgeFailure("bridge_failure", detail=repr(error)) from None
+    if len(raw) > maximum:
+        raise BridgeFailure("protocol_error")
+    lines = raw.decode("ascii", errors="replace").splitlines()
+    if not lines or lines[0] != "# Netscape HTTP Cookie File":
+        raise BridgeFailure("protocol_error")
+    for line in lines:
+        is_row = (not line.startswith("#")) or line.startswith("#HttpOnly_muse.ai")
+        if is_row and "thatch_sess" in line:
+            parts = line.split("\t")
+            if len(parts) != 7:
+                raise BridgeFailure("protocol_error")
+            return {"http_only": parts[0] == "#HttpOnly_muse.ai",
+                    "expires": parts[4], "value": parts[6]}
+    raise BridgeFailure("protocol_error")
+
+
+class _SecretServiceKeyring:
+    """Live backend over the Secret Service (org.freedesktop.secrets).
+
+    secretstorage/jeepney are optional imports: seats without them degrade to
+    `no_keyring` explicitly rather than failing the login path.
+    """
+
+    LABEL = "Unofficial Muse session"
+    ATTR = "unofficial-muse-session"
+
+    def status(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return {"available": False, "has": False}
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            return {"available": True, "has": bool(items)}
+        except Exception:
+            return {"available": True, "has": False}
+
+    def save(self, config_dir, cookie):
+        backend = self._connect()
+        if backend is None:
+            return False
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            for item in items:
+                item.delete()
+            collection.create_item(
+                self.LABEL,
+                {self.ATTR: config_dir, "http_only": "1" if cookie["http_only"] else "0",
+                 "expires": cookie["expires"]},
+                cookie["value"].encode("utf-8"), replace=True)
+            return True
+        except Exception:
+            return False
+
+    def load(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return None
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            if not items:
+                return None
+            item = items[0]
+            secret = item.get_secret()
+            if isinstance(secret, bytes):
+                secret = secret.decode("utf-8", errors="replace")
+            return {"value": secret,
+                    "http_only": item.get_attributes().get("http_only") == "1",
+                    "expires": item.get_attributes().get("expires", "0")}
+        except Exception:
+            return None
+
+    def clear(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return False
+        conn, collection = backend
+        try:
+            for item in collection.search_items({self.ATTR: config_dir}):
+                item.delete()
+            return True
+        except Exception:
+            return False
+
+    def _connect(self):
+        try:
+            import secretstorage
+            conn = secretstorage.dbus_init()
+            if not secretstorage.check_service_availability(conn):
+                return None
+            return conn, secretstorage.get_default_collection(conn)
+        except Exception:
+            return None
+
+
+def _keyring(config_dir):
+    """Best-effort live keyring, or None when the service is absent."""
+    try:
+        if not isinstance(config_dir, str) or not config_dir.startswith("/") or "\x00" in config_dir:
+            return None
+        live = _SecretServiceKeyring()
+        status = live.status(config_dir)
+        if not status.get("available"):
+            return None
+        return live
+    except Exception:
+        return None
+
+
+def keyring_mirror_session(config_dir, backend=None):
+    """Mirror the just-read session cookie into the OS keychain (M5).
+
+    The file stays the runtime channel the client reads; the keychain becomes
+    the durable copy. Best-effort by design: a keyring that refuses must never
+    fail a session the file already proves — it returns False, the caller
+    records nothing, and the next connect retries the mirror.
+    """
+    try:
+        cookie = _session_cookie_line(config_dir)
+    except BridgeFailure:
+        return False
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return False
+    try:
+        return bool(live.save(config_dir, cookie))
+    except Exception:
+        return False
+
+
+def keyring_restore_session(config_dir, backend=None):
+    """Materialize the jar from the keychain when it is missing (M5).
+
+    Returns one of: "restored" (the file now exists with the keychain's
+    secret), "no_session" (keychain has no entry for this directory),
+    "no_keyring" (no Secret Service), or "unchanged" (the jar already exists
+    and is never overwritten). Refusal states are the caller's to surface;
+    a restored file is written with the same header/row layout the login
+    helper's check_existing_jar validates, so the normal read path accepts it
+    on the next open.
+    """
+    import os
+    if (not isinstance(config_dir, str) or not config_dir.startswith("/")
+            or "\x00" in config_dir):
+        return "no_keyring"
+    path = os.path.join(config_dir, "cookies.txt")
+    if os.path.lexists(path):
+        return "unchanged"
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return "no_keyring"
+    stored = live.load(config_dir)
+    if stored is None:
+        return "no_session"
+    prefix = b"#HttpOnly_muse.ai" if stored["http_only"] else b"muse.ai"
+    data = (b"# Netscape HTTP Cookie File\n# unofficial-muse session\n"
+            + prefix + b"\tFALSE\t/\tTRUE\t"
+            + str(stored["expires"]).encode("ascii", errors="replace")
+            + b"\tthatch_sess\t"
+            + stored["value"].encode("utf-8", errors="replace") + b"\n")
+    temporary = ".cookies-" + secrets.token_hex(16)
+    directory = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, "cookies.txt", src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(directory)
+    return "restored"
+
+
+def keyring_clear_session(config_dir, backend=None):
+    """Remove the keychain entry for this directory; idempotent (M5)."""
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return "no_keyring"
+    return "cleared" if live.clear(config_dir) else "failed"
+
+
 def handle_request(request, client_factory=None):
     try:
         validate_request(request)
@@ -4033,7 +4247,14 @@ class Adapter:
 
     def _dispatch(self, request):
         if request["op"] == "connect":
+            # M5: when the jar is missing, the keychain is the durable copy —
+            # restore it before the client looks, never overwriting an
+            # existing jar. After a successful connect the session the file
+            # just proved is mirrored back (best-effort; a refusing keyring
+            # never fails a session the file already carries).
+            keyring_restore_session(request.get("config_dir"))
             facts = session_facts(self.client, self.config)
+            keyring_mirror_session(request.get("config_dir"))
             return {
                 "identity_name": facts["identity_name"],
                 "vm_id": facts["vm_id"],

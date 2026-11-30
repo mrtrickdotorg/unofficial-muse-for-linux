@@ -4303,6 +4303,150 @@ class ReconReadTests(unittest.TestCase):
                  "entry_id": "cred-1"})
 
 
+class KeyringTests(unittest.TestCase):
+    """M5: the keychain is the durable session copy, the jar the runtime one.
+
+    The live backend (secretstorage/jeepney) is optional; these tests drive a
+    dict-backed fake with the same save/load/clear/status contract, so the
+    mirror/restore/clear logic is exercised on every seat, keyring or not.
+    """
+
+    JAR = (b"# Netscape HTTP Cookie File\n"
+           b"# unofficial-muse session\n"
+           b"muse.ai\tFALSE\t/\tTRUE\t1800000000\tthatch_sess\tSESSION-VALUE\n")
+
+    class FakeKeyring:
+        def __init__(self):
+            self.items = {}
+
+        def status(self, config_dir):
+            return {"available": True, "has": config_dir in self.items}
+
+        def save(self, config_dir, cookie):
+            self.items[config_dir] = {
+                "value": cookie["value"],
+                "http_only": cookie["http_only"],
+                "expires": cookie["expires"]}
+            return True
+
+        def load(self, config_dir):
+            return dict(self.items.get(config_dir)) if config_dir in self.items else None
+
+        def clear(self, config_dir):
+            self.items.pop(config_dir, None)
+            return True
+
+    def _dir(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        return tmp, tmp.name
+
+    def test_mirror_stores_the_session_cookie(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        with open(os.path.join(directory, "cookies.txt"), "wb") as fh:
+            fh.write(self.JAR)
+        try:
+            keyring = self.FakeKeyring()
+            self.assertTrue(bridge.keyring_mirror_session(directory, backend=keyring))
+            stored = keyring.items[directory]
+            self.assertEqual(stored["value"], "SESSION-VALUE")
+            self.assertFalse(stored["http_only"])
+            self.assertEqual(stored["expires"], "1800000000")
+            self.assertFalse(bridge.keyring_mirror_session(directory, backend=None))
+        finally:
+            tmp.cleanup()
+
+    def test_restore_materializes_the_jar_when_missing(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "RESTORED", "http_only": True,
+                                     "expires": "1900000000"})
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=keyring),
+                             "restored")
+            cookie = bridge._session_cookie_line(directory)
+            self.assertEqual(cookie["value"], "RESTORED")
+            self.assertTrue(cookie["http_only"])
+            self.assertEqual(os.stat(os.path.join(directory, "cookies.txt")).st_mode & 0o777, 0o600)
+        finally:
+            tmp.cleanup()
+
+    def test_restore_never_overwrites_an_existing_jar(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        with open(os.path.join(directory, "cookies.txt"), "wb") as fh:
+            fh.write(self.JAR)
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "DIFFERENT", "http_only": False,
+                                     "expires": "0"})
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=keyring),
+                             "unchanged")
+            with open(os.path.join(directory, "cookies.txt"), "rb") as fh:
+                self.assertIn(b"SESSION-VALUE", fh.read())
+        finally:
+            tmp.cleanup()
+
+    def test_restore_states(self):
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            empty = self.FakeKeyring()
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=empty),
+                             "no_session")
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=None),
+                             "no_keyring")
+            self.assertEqual(bridge.keyring_restore_session("relative", backend=empty),
+                             "no_keyring")
+        finally:
+            tmp.cleanup()
+
+    def test_clear_removes_the_entry(self):
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "V", "http_only": False, "expires": "0"})
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=keyring),
+                             "cleared")
+            self.assertNotIn(directory, keyring.items)
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=keyring),
+                             "cleared")
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=None),
+                             "no_keyring")
+        finally:
+            tmp.cleanup()
+
+    def test_connect_restores_and_mirrors_without_a_live_keyring(self):
+        # The connect hook must be a no-op degradation on seats without the
+        # Secret Service: no keyring, no jar, still the normal client path.
+        from contextlib import contextmanager
+        import tempfile
+        bridge = load_bridge()
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            class Client(FakeClient):
+                @contextmanager
+                def _gateway(self, config):
+                    class G:
+                        vm_id = "vm-1"
+
+                        def call_json(self, method, body=None, timeout=None, **kwargs):
+                            return {"ok": True, "name": "Test User"}
+                    yield G()
+
+            result = bridge.Adapter(Client(), {}).dispatch(
+                {"op": "connect", "config_dir": tmp.name})
+            self.assertEqual(result["identity_name"], "Test User")
+        finally:
+            tmp.cleanup()
+
+
 class StreamProbeTests(unittest.TestCase):
     def _client(self, records=None, error=None):
         from contextlib import contextmanager
