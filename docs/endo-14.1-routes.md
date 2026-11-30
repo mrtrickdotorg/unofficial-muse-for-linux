@@ -18,6 +18,28 @@ Pinned table: `muse-mcp` pin `965cc2f19` with 258 routes.
 |---|---|---|
 | connectors.accounts_link | `/connectors/{id}/accounts/link` | `/connectors/{id}/accounts/link?capabilities={capabilities}` |
 
+## M1 completion sweep (Nov 30, 2026, second pass)
+
+Re-run of the diff at full coverage, seeded from the same scratch tables (`methods-14.1.json`;
+`overlaps-14.1.json` in scratch holds the full 48-row path-occupancy list).
+
+**Coverage proof: the pin closes exactly.** 258 pinned = 256 present in 14.1 with the same name
+and verb + 2 rename candidates. Verb stability: **0 HTTP-verb changes** on the 256 shared
+routes (names and paths moved, verbs never did). Pinned paths with no 14.1 match: exactly 3 —
+`/api/feed/ingest` and `/api/feed/units/{unit_id}/share` (the two rename candidates above) and
+`/connectors/{id}/accounts/link` (superseded by the query-string form, row above). Nothing else
+disappeared; nothing was renamed beyond the two candidates the first pass named.
+
+**48 path-occupancy overlaps are resource-path sharing, not renames.** The pattern is a 14.1
+name at a path the pin's *different* name also owns, while both names still exist in 14.1 —
+e.g. `goals.get`/`goals.update`/`goals.delete` all at `/goals/{id}`, `config.get`/`config.update`
+at `/config`, `model.get`/`model.set` at `/model`, `feed.prompt.get`/`feed.prompt.update` at
+`/api/feed/prompt`, `credentials.capture`/`credentials.capture.update` at
+`/v1/credentials/capture`. A path being resource-shaped (one resource, many named ops) is not a
+route change; only a gone name whose path a *new* name took would be a rename, and none of the
+48 qualifies (the dead-path list above is empty of such cases). The overlaps are checked into
+scratch as the working artifact of this classification.
+
 ## New in 14.1 (absent from the pin)
 
 | method | http | path | service | noiseOnly |
