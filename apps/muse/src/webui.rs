@@ -4957,11 +4957,12 @@ mod tests {
     /// decides the format -- the bytes do.
     #[test]
     fn an_attached_blob_arrives_decoded_and_bounded() {
-        use std::rc::Rc;
-        let mut received: Option<(String, Vec<u8>)> = None;
+        use std::{cell::RefCell, rc::Rc};
+        let received: Rc<RefCell<Option<(String, Vec<u8>)>>> = Rc::new(RefCell::new(None));
+        let probe = Rc::clone(&received);
         let routes = WebRoutes {
-            attach_blob: Rc::new(|name: String, bytes: Vec<u8>| {
-                received = Some((name, bytes));
+            attach_blob: Rc::new(move |name: String, bytes: Vec<u8>| {
+                *probe.borrow_mut() = Some((name, bytes));
                 Ok(())
             }),
             ..stub_routes()
@@ -4981,7 +4982,10 @@ mod tests {
             panic!("a staged picture answers at once")
         };
         assert_eq!(reply["ok"], serde_json::json!(true));
-        let (name, decoded) = received.expect("the route reached the app's staging");
+        let (name, decoded) = received
+            .borrow()
+            .clone()
+            .expect("the route reached the app's staging");
         assert_eq!(name, "drop.png");
         assert_eq!(decoded, bytes);
 
