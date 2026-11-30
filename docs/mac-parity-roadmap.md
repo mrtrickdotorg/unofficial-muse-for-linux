@@ -6,6 +6,15 @@ comes before the rest, and what proves it done.
 
 ## State of play — Nov 13, 2026
 
+**Nov 30, 2026 — 14.1 recon.** The `Muse-14.1.dmg` reference is frozen with its full parity
+evaluation and the resulting work order in [endo-14.1-recon.md](endo-14.1-recon.md):
+the bundle confirms the roadmap's frame (the Mac shows the inlined Hatch web app; the web
+menu is the canonical menu), the entire routed surface this client already ships is present
+in 14.1's literals, and the new 14.1 work is a re-mine against the pinned route table, a
+credentials/autofill probe, a duplex-ASR dictation probe, a `connectors.list` re-probe, the
+keyring move, and the shell/distribution remainder — with calls, channels, shopping, maps,
+CVM internals, Link and passkeys recorded as boundaries rather than backlog.
+
 This document's phase sections record the Nov 9 state and the recon evidence behind it; that
 evidence stands. Two programs have landed on top of it since, and the open work is re-grouped
 at the end of this page.
