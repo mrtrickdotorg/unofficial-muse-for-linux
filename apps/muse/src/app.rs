@@ -2909,7 +2909,7 @@ impl Chat {
                             Some(session.session_id)
                         }
                         Err(error) => {
-                            return (Err(error), images, with_images, reply_worker, None);
+                            return (Err(error), images, with_images, reply_worker, None, draft);
                         }
                     },
                 };
@@ -2935,9 +2935,11 @@ impl Chat {
                 // send restores exactly what it took, dims and all.
                 // The quote rides the same way, and so does the id of the
                 // conversation this press started, if it started one.
-                (answer, images, with_images, reply_worker, started)
+                // The draft rides back too: a failed text send returns it
+                // to the composer for inspection.
+                (answer, images, with_images, reply_worker, started, draft)
             },
-            move |chat, (answer, images, with_images, reply, started)| {
+            move |chat, (answer, images, with_images, reply, started, draft)| {
                 chat.session.borrow_mut().accept(&ticket);
                 if answer.is_err() && !with_images {
                     chat.recover_failed_words(&draft);
