@@ -535,7 +535,6 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
           </div>
         )}
         <span className="count">{data?.account ?? ""}</span>
-        <span className="chat-live">following the app</span>
       </div>
 
       {error && <div className="banner">Command failed: {error}</div>}
@@ -560,7 +559,7 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
               {/* A thread nobody has read yet is not an empty one; a new chat
                   is: the sentence follows the open thread, not the read. */}
               {!loaded && data?.thread
-                ? "The native Chat page has not read a thread yet, so there is nothing to mirror. Open a conversation in the app — this window is not claiming the thread is empty."
+                ? "No conversation has opened yet. Open one — nothing here claims a thread is empty."
                 : "No messages yet."}
             </div>
           ) : (
@@ -761,10 +760,6 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
             both.
           </div>
         </aside>
-      </div>
-
-      <div className="foot">
-        Web UI slice of the port: the same rows the native transcript holds.
       </div>
     </div>
   );

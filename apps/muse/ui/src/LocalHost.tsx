@@ -349,7 +349,7 @@ export function LocalHost() {
               {card.target && <p className="note">→ {card.target}</p>}
               {card.preview && <pre className="preview">{card.preview}</pre>}
               <p className="note">
-                {card.deciding ? "Deciding in the app…" : card.countdown}
+                {card.deciding ? "Deciding…" : card.countdown}
               </p>
               <div className="host-actions">
                 <button
@@ -458,11 +458,9 @@ export function LocalHost() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: rendered from the host's own read model — the
-        same grants, cards and log the native page paints. Every boundary press
-        is here, and each one is the app's own call: granting, starting,
-        stopping, Allow once/Deny on a card, the saved write permission and
-        Clear log.
+        Every boundary press is here, and each one is the app's own call:
+        granting, starting, stopping, Allow once/Deny on a card, the saved
+        write permission and Clear log.
       </div>
     </div>
   );

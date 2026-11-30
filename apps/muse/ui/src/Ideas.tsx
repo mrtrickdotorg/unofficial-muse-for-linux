@@ -100,7 +100,7 @@ export function Ideas() {
         <div className="empty">
           {reading
             ? "Reading your Ideas now. They will appear here when the answer lands."
-            : "The native Ideas page has not loaded yet, so there is nothing to show here. Open Ideas in the app, then press Refresh — this window is not claiming your Ideas page is empty."}
+          : "Your ideas have not loaded yet. Press Refresh to read them — nothing here claims there are none."}
         </div>
       ) : ideas.length === 0 ? (
         <div className="empty">No ideas on this account yet.</div>
@@ -120,10 +120,6 @@ export function Ideas() {
         </div>
       )}
 
-      <div className="foot">
-        Web UI slice of the port: read-only, rendered from the same rows the
-        native page holds.
-      </div>
     </div>
   );
 }

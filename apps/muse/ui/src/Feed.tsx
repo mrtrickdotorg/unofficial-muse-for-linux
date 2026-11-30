@@ -257,7 +257,7 @@ export function Feed() {
         <div className="empty">
           {reading
             ? "Reading your feed now. It will appear here when the answer lands."
-            : "The native Feed page has not loaded yet, so there is nothing to show here. Open Feed in the app, then press Refresh — this window is not claiming your feed is empty."}
+            : "Your feed has not loaded yet. Press Refresh to read it — nothing here claims it is empty."}
         </div>
       ) : cards.length === 0 ? (
         <div className="empty">No units in this edition.</div>
@@ -269,10 +269,6 @@ export function Feed() {
         </div>
       )}
 
-      <div className="foot">
-        Web UI slice of the port: read-only, rendered from the same cards the
-        native page holds.
-      </div>
     </div>
   );
 }

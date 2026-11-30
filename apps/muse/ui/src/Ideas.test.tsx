@@ -63,7 +63,7 @@ describe("the Ideas web page", () => {
 
     render(<Ideas />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText("No ideas on this account yet.")).toBeNull();
     expect(screen.queryByText(/^\d+ ideas$/)).toBeNull();
     expect(cards()).toBe(0);
@@ -117,7 +117,7 @@ describe("the Ideas web page", () => {
     await waitFor(() =>
       expect(screen.getByText("No ideas on this account yet.")).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
     expect(screen.queryByText(/^\d+ ideas$/)).toBeNull();
     expect(cards()).toBe(0);
   });

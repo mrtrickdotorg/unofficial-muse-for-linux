@@ -270,7 +270,7 @@ describe("the web shell", () => {
       await screen.findByText("this window cannot read history"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No threads in the app's listing yet."),
+      screen.queryByText("No threads in the listing yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -284,7 +284,7 @@ describe("the web shell", () => {
 
     render(<Shell />);
     expect(within(drawer()).getByText("Sign in")).toBeInTheDocument();
-    expect(screen.getByText("No threads in the app's listing yet.")).toBeInTheDocument();
+    expect(screen.getByText("No threads in the listing yet.")).toBeInTheDocument();
 
     act(() => {
       window.museShellBoot?.({
@@ -299,7 +299,7 @@ describe("the web shell", () => {
     expect(
       within(drawer()).getByRole("button", { name: "📌 A calmer inbox (2 unread)" }),
     ).toHaveAttribute("aria-current", "true");
-    expect(screen.queryByText("No threads in the app's listing yet.")).not.toBeInTheDocument();
+    expect(screen.queryByText("No threads in the listing yet.")).not.toBeInTheDocument();
   });
 
   it("recovers a payload that landed before the drawer's hook existed", async () => {
@@ -346,7 +346,7 @@ describe("the web shell", () => {
     render(<Shell />);
     expect(within(pageList()).getByRole("button", { name: "Archive" })).toBeInTheDocument();
     expect(within(drawer()).getByText("Sign in")).toBeInTheDocument();
-    expect(screen.getByText("No threads in the app's listing yet.")).toBeInTheDocument();
+    expect(screen.getByText("No threads in the listing yet.")).toBeInTheDocument();
 
     fireEvent.click(within(pageList()).getByRole("button", { name: "Archive" }));
     expect(await screen.findByText(/This page has no web view yet/)).toBeInTheDocument();

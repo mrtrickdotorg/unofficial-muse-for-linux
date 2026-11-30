@@ -161,7 +161,19 @@ desktop-route evidence; the client's job is to surface what the service offers, 
 the shapes. Passkey login is the one rebuttal candidate: `one_tap_login`/`passkey` literals
 exist, but the login path is our isolated browser — revisit only with recorded shapes.
 
-## Ordering rules (unchanged from the roadmap)
+## 6. Rendering directive — owner, Nov 30, 2026
+
+**React is the only view.** The GTK-widget page renderers (`pages.rs` / `chat_view.rs`
+drawing the same pages in GTK 4) are a retirement program, not a parallel UI to maintain:
+the GTK 4 window stays only as a shell that renders the React bundle — the fallback role
+it already plays — and the deletion proceeds in CI-verified steps, with the renderers'
+behavior tests re-homed to the webui suite first. The visible dual-draw copy is already
+gone (Nov 30, 2026): "following the app", the "Web UI slice of the port" footers, and the
+"native page / open it in the app" empty states were removed or reworded to single-view
+user copy; the remaining footers (Threads, Library, Local host, Settings) keep only
+behavioral guidance.
+
+## 7. Ordering rules (unchanged from the roadmap)
 
 Existence proof before breadth; policy before capability; reuse before new surfaces; the
 loop before the shelf; one route probe per phase, first.

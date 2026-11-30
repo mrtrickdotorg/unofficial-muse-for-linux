@@ -73,7 +73,7 @@ describe("the Goals web page", () => {
 
     render(<Goals />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText("No goals on this account yet.")).toBeNull();
     // No count at all: "0 goals" would be a claim about the service.
     expect(screen.queryByText(/^\d+ goals$/)).toBeNull();
@@ -94,7 +94,7 @@ describe("the Goals web page", () => {
     expect(
       await screen.findByText("No goals on this account yet."),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
   });
 
   it("refreshes both sections over the wire and shows what came back", async () => {

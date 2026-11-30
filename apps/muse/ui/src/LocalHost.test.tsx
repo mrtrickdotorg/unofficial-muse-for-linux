@@ -216,7 +216,7 @@ describe("the Local host web page", () => {
 
     expect(screen.getByText("rename · Scratch/notes.txt")).toBeInTheDocument();
     expect(screen.getByText("→ Archive/notes.txt")).toBeInTheDocument();
-    expect(screen.getByText(/Deciding in the app…/)).toBeInTheDocument();
+    expect(screen.getByText(/Deciding…/)).toBeInTheDocument();
   });
 
   it("follows the host's own pump: a card that arrives later appears", async () => {

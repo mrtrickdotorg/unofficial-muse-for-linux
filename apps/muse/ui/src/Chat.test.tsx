@@ -92,7 +92,7 @@ describe("the Chat web page", () => {
 
     render(<Chat />);
 
-    expect(await screen.findByText(/has not read a thread yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No conversation has opened yet/)).toBeInTheDocument();
     expect(screen.queryByText("No messages yet.")).toBeNull();
   });
 

@@ -130,7 +130,7 @@ export function Goals() {
         <div className="empty">
           {reading
             ? "Reading your Goals now. They will appear here when the answer lands."
-            : "The native Goals page has not loaded yet, so there is nothing to show here. Open Goals in the app, then press Refresh — this window is not claiming your Goals page is empty."}
+            : "Your goals have not loaded yet. Press Refresh to read them — nothing here claims they are empty."}
         </div>
       ) : (
         <>
@@ -204,11 +204,6 @@ export function Goals() {
           )}
         </>
       )}
-
-      <div className="foot">
-        Web UI slice of the port: read-only, rendered from the same rows the
-        native page holds.
-      </div>
     </div>
   );
 }

@@ -153,9 +153,9 @@ export function Search({
 
       {!loaded ? (
         <div className="empty">
-          The native Search page has not run a search yet, so there is nothing
-          to show here. Search in the app, then press Search — this window is
-          not claiming your account has no matches.
+          No search has run yet, so there is nothing
+          to show here. Nothing here claims there are no
+          matches.
         </div>
       ) : rows.length === 0 ? (
         <div className="empty">
@@ -173,10 +173,6 @@ export function Search({
         </div>
       )}
 
-      <div className="foot">
-        Web UI slice of the port: rendered from the same query and rows the
-        native search holds, and a result opens its conversation.
-      </div>
     </div>
   );
 }

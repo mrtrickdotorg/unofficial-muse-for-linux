@@ -333,7 +333,7 @@ export function Shell() {
           </p>
         ) : history.length === 0 ? (
           <p className="note shell-history-note">
-            No threads in the app's listing yet.
+            No threads in the listing yet.
           </p>
         ) : (
           <div className="shell-history">

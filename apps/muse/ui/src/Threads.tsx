@@ -350,7 +350,7 @@ export function Threads() {
         <div className="empty">
           {reading
             ? "Reading your conversations now. They will appear here when the answer lands."
-            : "The native Threads page has not loaded yet, so there is nothing to show here. Open Threads in the app, then press Refresh — this window is not claiming your account has no conversations."}
+            : "Your conversations have not loaded yet. Press Refresh to read them — nothing here claims there are none."}
         </div>
       ) : threads.length === 0 ? (
         <div className="empty">No threads yet.</div>
@@ -379,13 +379,12 @@ export function Threads() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: the same rows the native page holds, with the same presses — pin,
-        rename, archive and delete go through the app's own `session_op`, and the listing read after
-        each one is what this page paints. An archived row files under Archived and offers Unarchive:
-        the service stops listing an archived session, so the app remembers it until it comes back.
-        Delete asks twice, because a conversation the service removes is gone for good. Opening a
-        conversation marks it read the same way, and the row's own Mark read press clears a badge
-        without opening anything.
+        Pin, rename, archive and delete each go through the app's own session_op, and the
+        listing read after the press is what this page paints. An archived row files under
+        Archived and offers Unarchive: the service stops listing an archived session, so the
+        app remembers it until it comes back. Delete asks twice, because a conversation the
+        service removes is gone for good. Opening a conversation marks it read the same way,
+        and a row's own Mark read press clears a badge without opening anything.
       </div>
     </div>
   );

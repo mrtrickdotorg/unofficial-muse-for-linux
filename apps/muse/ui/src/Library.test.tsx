@@ -91,7 +91,7 @@ describe("the Library web page", () => {
 
     render(<Library />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText(/Nothing in the Library matches/)).toBeNull();
     // No count is shown at all: "0 of 0 items" would be a claim about the
     // service, and only the service's own total may make one.
@@ -110,7 +110,7 @@ describe("the Library web page", () => {
     expect(
       await screen.findByText("Nothing in the Library yet."),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
   });
 
   it("refreshes over the wire and shows the listing that comes back", async () => {
@@ -296,7 +296,7 @@ describe("the Library web page", () => {
       await screen.findByText(/did not take the press: that space is not in the held Library listing/),
     ).toBeInTheDocument();
     expect(screen.getByText("Held space")).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
     expect(screen.queryByText(/Nothing in the Library matches/)).toBeNull();
     expect(presses).toBe(1);
   });
@@ -443,6 +443,6 @@ describe("the Library web page", () => {
     });
 
     expect(await screen.findByText(/Nothing in the Library matches/)).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
   });
 });

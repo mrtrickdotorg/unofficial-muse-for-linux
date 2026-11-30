@@ -322,10 +322,8 @@ export function Settings() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: rendered from the same link, update state and
-        policy the native pages hold. A policy flip, a connector reset and Sign
-        out go through the app's own paths; check, download and restart go
-        through its own updater.
+        A policy flip, a connector reset and Sign out go through the app's own
+        paths; check, download and restart go through its own updater.
       </div>
     </div>
   );

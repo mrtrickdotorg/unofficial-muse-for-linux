@@ -51,7 +51,7 @@ describe("the Tasks web page", () => {
 
     render(<Tasks />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText("No scheduled jobs on this account.")).toBeNull();
     expect(screen.queryByText(/^\d+ scheduled/)).toBeNull();
     // Local reminders do not depend on the service read, so their own
@@ -119,7 +119,7 @@ describe("the Tasks web page", () => {
     );
     expect(screen.getByText("No runs yet.")).toBeInTheDocument();
     expect(screen.getByText("No local reminders.")).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
     expect(screen.getByText("0 scheduled · 0 recent")).toBeInTheDocument();
     expect(cards()).toBe(0);
   });

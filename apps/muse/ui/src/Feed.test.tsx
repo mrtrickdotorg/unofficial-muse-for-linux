@@ -246,7 +246,7 @@ describe("the Feed web page", () => {
 
     render(<Feed />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText(/No units in this edition/)).not.toBeInTheDocument();
     // Unread is a read owed: the page asks once, and this channel still says
     // nothing has been read.
@@ -320,6 +320,6 @@ describe("the Feed web page", () => {
     render(<Feed />);
 
     expect(await screen.findByText("No units in this edition.")).toBeInTheDocument();
-    expect(screen.queryByText(/has not loaded yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not loaded yet/)).not.toBeInTheDocument();
   });
 });
