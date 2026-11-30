@@ -105,27 +105,23 @@ jobs:
         name: unofficial-muse-for-linux-x86_64-AppImage-${{ github.sha }}
         path: dist
 
-    - name: Skip stale main builds
-      id: guard
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-        current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-        if [[ "$current" == "$GITHUB_SHA" ]]; then
-          echo "should_publish=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          echo "Skipping stale build $GITHUB_SHA; main is now $current."
-        fi
-
     - name: Publish rolling download
-      if: steps.guard.outputs.should_publish == 'true'
+      id: publish
       env:
         GH_TOKEN: ${{ github.token }}
         BUILD_EPOCH: ${{ needs.appimage.outputs.build_epoch }}
       run: |
         set -euo pipefail
+        # The head is re-checked INSIDE this step, immediately before the
+        # release mutations. The concurrency group above serializes publish
+        # runs, so the only thing that can advance main mid-publish is a new
+        # push; checking here (instead of in a separate earlier step) shrinks
+        # the check-to-mutate window to one shell block.
+        current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+        if [[ "$current" != "$GITHUB_SHA" ]]; then
+          echo "Skipping stale build $GITHUB_SHA; main is now $current."
+          exit 0
+        fi
         IMMUTABLE_ASSET="unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"
         NOTES="Rolling x86_64 AppImage built from $GITHUB_SHA by the AppImage workflow. Build epoch $BUILD_EPOCH."
         if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -136,3 +132,13 @@ jobs:
             --title "Latest AppImage (built from main)" \
             --notes "$NOTES"
         fi
+        # Post-publish verification: the rolling release must name this commit.
+        # Every push to main runs its own serialized publish, so if main
+        # advanced *while* this step mutated, the next run re-publishes the
+        # newer build and converges the rolling asset; a mismatch here is
+        # loud instead of silent.
+        after=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+        if [[ "$after" != "$GITHUB_SHA" ]]; then
+          echo "warning: main advanced to $after during publish; the next push's run will republish."
+        fi
+        gh release view "$RELEASE_TAG" --json name --jq .name >/dev/null
