@@ -209,7 +209,7 @@ fn base64(bytes: &[u8]) -> String {
 /// else, so a page that sends a bad body gets a refusal, never a guess.
 fn unbase64(encoded: &str) -> Option<Vec<u8>> {
     let bytes = encoded.as_bytes();
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
@@ -1691,7 +1691,7 @@ pub(crate) fn handle_command_with(
                 // 12 MB of base64 (the `data:` prefix included) decodes to at
                 // most a little over 8 MB of picture, the pipeline's own
                 // per-image cap; anything longer is refused before decoding.
-                let outcome = if name.is_empty()
+                if name.is_empty()
                     || name.len() > 200
                     || name.contains('/')
                     || name.contains('\0')
@@ -1715,8 +1715,7 @@ pub(crate) fn handle_command_with(
                             }
                         },
                     }
-                };
-                outcome
+                }
             }
         },
         // The chip's ×: one staged picture dropped by name, before any send.
@@ -4961,6 +4960,7 @@ mod tests {
     /// base64, the app receives the decoded bytes and the filename never
     /// decides the format -- the bytes do.
     #[test]
+    #[allow(clippy::type_complexity)] // a small probe cell is fine unboxed
     fn an_attached_blob_arrives_decoded_and_bounded() {
         use std::{cell::RefCell, rc::Rc};
         let received: Rc<RefCell<Option<(String, Vec<u8>)>>> = Rc::new(RefCell::new(None));
