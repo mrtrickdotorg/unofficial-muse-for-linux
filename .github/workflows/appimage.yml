@@ -124,11 +124,15 @@ jobs:
         fi
         IMMUTABLE_ASSET="unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"
         NOTES="Rolling x86_64 AppImage built from $GITHUB_SHA by the AppImage workflow. Build epoch $BUILD_EPOCH."
-        if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-          gh release upload "$RELEASE_TAG" "dist/$IMMUTABLE_ASSET" "$ARTIFACT" --clobber
-          gh release edit "$RELEASE_TAG" --notes "$NOTES"
+        # There is no checkout in this job, so every release command names its
+        # repo explicitly: `gh` needs a git repo or a --repo to resolve one.
+        if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$RELEASE_TAG" "dist/$IMMUTABLE_ASSET" "$ARTIFACT" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
         else
           gh release create "$RELEASE_TAG" "dist/$IMMUTABLE_ASSET" "$ARTIFACT" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Latest AppImage (built from main)" \
             --notes "$NOTES"
         fi
@@ -141,4 +145,4 @@ jobs:
         if [[ "$after" != "$GITHUB_SHA" ]]; then
           echo "warning: main advanced to $after during publish; the next push's run will republish."
         fi
-        gh release view "$RELEASE_TAG" --json name --jq .name >/dev/null
+        gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name >/dev/null
