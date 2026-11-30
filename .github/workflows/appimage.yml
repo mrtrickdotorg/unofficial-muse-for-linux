@@ -64,12 +64,13 @@ jobs:
           -e CARGO_HOME=/cargo-cache \
           -e UMFL_BUILD_SHA=${{ github.sha }} \
           -e UMFL_BUILD_EPOCH=$BUILD_EPOCH \
+          -e GITHUB_SHA=${{ github.sha }} \
           -e TMPDIR=/root/appimage-scratch \
           -v "$PWD:/workspace" \
           -v "$PWD/target/container-cargo:/cargo-cache" \
           -w /workspace \
           "$IMAGE" \
-          bash -c 'mkdir -p "$TMPDIR" && ./scripts/build-appimage.sh'
+          bash -c 'set -euo pipefail && mkdir -p "$TMPDIR" && ./scripts/build-appimage.sh && cp dist/unofficial-muse-for-linux-x86_64.AppImage "dist/unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"'
 
     - name: Verify artifact
       run: |
@@ -77,7 +78,6 @@ jobs:
         test -x "$ARTIFACT"
         file "$ARTIFACT"
         ls -lh "$ARTIFACT"
-        cp "$ARTIFACT" "dist/unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"
 
     - name: Upload workflow artifact
       uses: actions/upload-artifact@v4
