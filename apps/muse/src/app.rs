@@ -2377,17 +2377,18 @@ impl Chat {
     }
 
     /// Land a whole account read: the name, the listing, and -- on a launch
-    /// with no conversation in hand -- the newest one, which is the one a read
-    /// without a scope would have named. The link's own connect and the slow
-    /// listing beat both finish here, so the two cannot describe the account
-    /// differently.
+    /// with no conversation in hand -- the account's own master chat, which
+    /// is the primary row the service's listing names, never the newest
+    /// history row (a listing whose rows carry no primary flag falls back to
+    /// its first). The link's own connect and the slow listing beat both
+    /// finish here, so the two cannot describe the account differently.
     fn land_account(self: &Rc<Self>, snapshot: muse_account::AccountSnapshot, open_newest: bool) {
         self.session.borrow_mut().account = Some(snapshot.clone());
         self.adopt_listing(snapshot.threads);
         if open_newest {
             let opened = self.thread.borrow().clone();
-            let newest = self.threads().first().map(|row| row.session_id.clone());
-            match (opened, newest) {
+            let master = Self::master_thread_id(&snapshot.threads);
+            match (opened, master) {
                 (None, Some(id)) => self.switch_thread(Some(id)),
                 _ => self.reload_history(),
             }
@@ -2395,6 +2396,18 @@ impl Chat {
         self.render();
         self.load_model();
         self.start_live();
+    }
+
+    /// The master chat for a launch: the account's primary row, else the
+    /// listing's first. The service's own flag names the conversation the
+    /// account treats as its main one, so a launch lands there and never on
+    /// whatever history row happens to be newest.
+    fn master_thread_id(threads: &[muse_account::Thread]) -> Option<String> {
+        threads
+            .iter()
+            .find(|thread| thread.is_primary)
+            .or_else(|| threads.first())
+            .map(|thread| thread.session_id.clone())
     }
 
     /// Opening a conversation is a read on this side and a write on the
@@ -3928,6 +3941,35 @@ pub(crate) fn pump_gtk(milliseconds: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn thread(id: &str, primary: bool) -> muse_account::Thread {
+        muse_account::Thread {
+            session_id: id.to_owned(),
+            title: id.to_owned(),
+            archived: false,
+            pinned: false,
+            is_thread: true,
+            unread_count: 0,
+            snippet: None,
+            is_primary: primary,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn the_master_chat_is_the_primary_row_not_the_first_history_row() {
+        // A side chat may be newest; the launch must still land on the
+        // account's own primary conversation.
+        let threads = vec![thread("side", false), thread("master", true)];
+        assert_eq!(Chat::master_thread_id(&threads).as_deref(), Some("master"));
+    }
+
+    #[test]
+    fn a_listing_without_a_primary_falls_back_to_its_first_row() {
+        let threads = vec![thread("a", false), thread("b", false)];
+        assert_eq!(Chat::master_thread_id(&threads).as_deref(), Some("a"));
+        assert_eq!(Chat::master_thread_id(&[]), None);
+    }
 
     #[test]
     fn activity_groups_read_today_yesterday_earlier() {

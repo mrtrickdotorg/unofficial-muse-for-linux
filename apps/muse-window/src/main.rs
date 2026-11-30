@@ -157,7 +157,7 @@ fn main() {
                     tauri::Url::parse("muse://localhost/shell").expect("the window's own URL"),
                 ),
             )
-            .title("Muse")
+            .title("Unofficial Muse for Linux")
             .min_inner_size(window_state::MIN_WIDTH, window_state::MIN_HEIGHT)
             .initialization_script(SHIM)
             // Opt-in only: a normal launch has no inspector, and the window's
