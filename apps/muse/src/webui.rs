@@ -4957,6 +4957,7 @@ mod tests {
     /// decides the format -- the bytes do.
     #[test]
     fn an_attached_blob_arrives_decoded_and_bounded() {
+        use std::rc::Rc;
         let mut received: Option<(String, Vec<u8>)> = None;
         let routes = WebRoutes {
             attach_blob: Rc::new(|name: String, bytes: Vec<u8>| {
