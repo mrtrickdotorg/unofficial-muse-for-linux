@@ -2939,6 +2939,9 @@ impl Chat {
             },
             move |chat, (answer, images, with_images, reply, started)| {
                 chat.session.borrow_mut().accept(&ticket);
+                if answer.is_err() && !with_images {
+                    chat.recover_failed_words(&draft);
+                }
                 let next = chat.composer.borrow_mut().finish_send();
                 chat.composer_row.refresh(&chat.composer.borrow());
                 if answer.is_err() {
@@ -2998,8 +3001,14 @@ impl Chat {
                         if with_images {
                             chat.composer.borrow_mut().restore(images);
                             chat.paint_chips();
-                            chat.composer_row.refresh(&chat.composer.borrow());
+                        } else {
+                            // A text dispatch clears the editable draft at
+                            // press time; failures return it for inspection.
+                            // The uncertain marker stays visible so this is
+                            // never an automatic retry.
+                            chat.recover_failed_words(&draft);
                         }
+                        chat.composer_row.refresh(&chat.composer.borrow());
                         chat.say_send_note(&format!(
                             "Send failed ({:?}{}).",
                             error.code,
@@ -3028,6 +3037,9 @@ impl Chat {
                 // as any other send outcome.
                 chat.session.borrow_mut().accept(&ticket);
                 let next = chat.composer.borrow_mut().finish_send();
+                if !with_images {
+                    chat.recover_failed_words(&draft);
+                }
                 chat.composer_row.refresh(&chat.composer.borrow());
                 chat.say_send_note(
                     "The send stopped unexpectedly. The thread was re-read -- \
@@ -3196,6 +3208,7 @@ impl Chat {
         let host_stop_weak = weak.clone();
         let host_decide_weak = weak.clone();
         let host_policy_weak = weak.clone();
+        let host_clear_policy_weak = weak.clone();
         let host_clear_weak = weak.clone();
         let host_search_weak = weak.clone();
         let host_refresh_weak = weak.clone();
@@ -3291,6 +3304,10 @@ impl Chat {
             }),
             host_policy: std::rc::Rc::new(move |allow: bool| match host_policy_weak.upgrade() {
                 Some(chat) => chat.web_host_policy(allow),
+                None => Err("The app window is gone.".to_owned()),
+            }),
+            host_clear_policy: std::rc::Rc::new(move || match host_clear_policy_weak.upgrade() {
+                Some(chat) => chat.web_host_clear_policy(),
                 None => Err("The app window is gone.".to_owned()),
             }),
             host_search: std::rc::Rc::new(move |query: &str| match host_search_weak.upgrade() {
@@ -3441,6 +3458,10 @@ impl Chat {
     /// enforced on the broker's grants.
     fn web_host_policy(self: &Rc<Self>, allow: bool) -> Result<(), String> {
         self.web_host_press(|host| host.set_write_policy(allow).map_err(str::to_owned))
+    }
+
+    fn web_host_clear_policy(self: &Rc<Self>) -> Result<(), String> {
+        self.web_host_press(|host| host.clear_folder_policies().map_err(str::to_owned))
     }
 
     /// The page's filename search over the folders the person granted. The
@@ -3630,6 +3651,15 @@ impl Chat {
     fn restore_words(&self, text: &str) {
         self.composer.borrow_mut().set_text(text);
         self.composer_row.set_input_text(text);
+        self.publish_composer();
+    }
+
+    /// Return the failed text to the entry without overwriting any draft typed
+    /// while its request was in flight; both are left editable for inspection.
+    fn recover_failed_words(&self, text: &str) {
+        let recovered = self.composer.borrow_mut().recover_failed_text(text);
+        self.composer_row.set_input_text(&recovered);
+        self.publish_composer();
     }
 
     /// Dispatch the press that waited in line, if one did: the slot

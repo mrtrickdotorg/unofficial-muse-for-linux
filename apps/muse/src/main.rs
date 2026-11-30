@@ -21,6 +21,7 @@ mod scheduler;
 mod session;
 mod signin;
 mod update;
+mod update_stream;
 mod voice;
 mod web_shell;
 mod web_signin;

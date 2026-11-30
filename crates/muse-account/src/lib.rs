@@ -268,6 +268,9 @@ pub struct MessageAttachment {
     pub caption: Option<String>,
     #[serde(default)]
     pub transcription: Option<String>,
+    /// Service-stored SHA-256 when available; used to verify pasted images.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TasksSnapshot {

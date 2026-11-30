@@ -2049,6 +2049,7 @@ class AttachmentProjectionTests(unittest.TestCase):
     not cross, and ordinary rows keep their exact wire shape."""
 
     def test_attachments_project_without_path_or_hash(self):
+        import hashlib
         bridge = load_bridge()
         rows = [{
             "message_id": "m1", "seq": 3, "role": "user",
@@ -2063,7 +2064,7 @@ class AttachmentProjectionTests(unittest.TestCase):
                 "kind": "image", "bytes_len": 777, "width": 1200,
                 "height": 800, "caption": "the crawl",
                 "transcription": "a screenshot",
-                "path": "/secret/other", "sha256": "cafe",
+                "path": "/secret/other", "sha256": hashlib.sha256(b"shot").hexdigest(),
             }]}}},
         }]
         projected = bridge.history_rows(rows)
@@ -2076,6 +2077,7 @@ class AttachmentProjectionTests(unittest.TestCase):
         self.assertEqual(attachments[1]["caption"], "the crawl")
         self.assertNotIn("path", attachments[0])
         self.assertNotIn("sha256", attachments[0])
+        self.assertEqual(attachments[1]["sha256"], hashlib.sha256(b"shot").hexdigest())
         self.assertNotIn("/secret/service/path", str(projected))
 
     def test_plain_rows_have_no_attachments_key(self):
@@ -2230,6 +2232,17 @@ class SourceManifestTests(unittest.TestCase):
             with mock.patch.object(sys, "path", [str(source)]):
                 with self.assertRaises(bridge.BridgeFailure):
                     bridge.verify_source_manifests()
+
+
+class WidgetCspTests(unittest.TestCase):
+    def test_widget_document_disallows_service_scripts_and_network_fetches(self):
+        from pathlib import Path
+        widget_source = Path(__file__).resolve().parents[2] / "apps/muse/src/widget.rs"
+        shell = widget_source.read_text()
+        self.assertIn("script-src 'none'", shell)
+        self.assertIn("connect-src 'none'", shell)
+        self.assertIn("default-src 'none'", shell)
+        self.assertIn("img-src data: blob:", shell)
 
 
 class FeedVisualTests(unittest.TestCase):
@@ -4232,10 +4245,13 @@ class AttachFetchProbeTests(unittest.TestCase):
 class PasteSendTests(unittest.TestCase):
     PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
 
-    def _client(self, bridge, landed_bytes_len=None):
+    def _client(self, bridge, landed_bytes_len=None, landed_digest=None,
+                stale_match=False):
         from contextlib import contextmanager
+        import hashlib
         calls = {"writes": [], "opened": []}
         png_len = landed_bytes_len if landed_bytes_len is not None else len(self.PNG)
+        attachment_digest = landed_digest or hashlib.sha256(self.PNG).hexdigest()
 
         class Gateway:
             def call_json(self, method, body=None, timeout=None):
@@ -4252,11 +4268,30 @@ class PasteSendTests(unittest.TestCase):
 
             def history(self, **kwargs):
                 if not calls["opened"]:
+                    if stale_match:
+                        return self._stale_rows()
                     return []
+                if stale_match:
+                    return self._stale_rows() + self._new_rows(
+                        png_len, attachment_digest)
+                return self._new_rows(png_len, attachment_digest)
+
+            def _stale_rows(self):
+                return [{"message_id": "m-old", "seq": 4,
+                         "role": "user", "text": "look at this",
+                         "raw": {"payload": {"metadata": {
+                             "attachments": [{
+                                 "filename": "pasted-images/pasted-1-1.png",
+                                 "bytes_len": len(PasteSendTests.PNG),
+                                 "sha256": hashlib.sha256(PasteSendTests.PNG).hexdigest(),
+                             }]}}}}]
+
+            def _new_rows(self, png_len, attachment_digest):
                 attachments = [{
                     "filename": "pasted-images/pasted-1-1.png",
                     "mime_type": "image/png", "kind": "image",
-                    "bytes_len": png_len, "width": 4, "height": 4,
+                    "bytes_len": png_len, "sha256": attachment_digest,
+                    "width": 4, "height": 4,
                 }]
                 return [{"message_id": "m-new", "seq": 9, "role": "user",
                          "text": "look at this",
@@ -4275,6 +4310,46 @@ class PasteSendTests(unittest.TestCase):
         staging.mkdir(parents=True)
         (staging / "pasted-1-1.png").write_bytes(
             self.PNG if data is None else data)
+
+    def test_an_old_matching_message_is_not_used_as_send_confirmation(self):
+        import tempfile
+        bridge = load_bridge()
+        client, calls = self._client(bridge, stale_match=True)
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._stage(config_dir)
+            answer = bridge.Adapter(
+                client, {}, confirmation_window=0.0).dispatch({
+                    "op": "send_images", "thread": "thread-9",
+                    "message": "look at this", "images": ["pasted-1-1.png"],
+                    "config_dir": config_dir})
+        self.assertTrue(answer["sent"])
+        self.assertTrue(answer["confirmed"])
+        self.assertEqual(answer["message_id"], "m-new")
+        self.assertEqual(len(calls["opened"]), 1)
+
+    def test_a_same_size_corruption_is_detectable_by_sha256(self):
+        import base64
+        import hashlib
+        import tempfile
+        bridge = load_bridge()
+        wrong = bytes([self.PNG[0] ^ 1]) + self.PNG[1:]
+        client, calls = self._client(
+            bridge, landed_bytes_len=len(wrong),
+            landed_digest=hashlib.sha256(wrong).hexdigest())
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._stage(config_dir)
+            answer = bridge.Adapter(client, {}).dispatch({
+                "op": "send_images", "thread": "thread-9",
+                "message": "look at this", "images": ["pasted-1-1.png"],
+                "config_dir": config_dir})
+        self.assertTrue(answer["sent"])
+        self.assertFalse(answer["confirmed"])
+        self.assertTrue(answer["stored_mismatch"])
+        body = calls["writes"][0][1]
+        sent = base64.b64decode(body["data_base64"])
+        self.assertEqual(len(sent), len(wrong))
+        self.assertNotEqual(hashlib.sha256(sent).hexdigest(),
+                            hashlib.sha256(wrong).hexdigest())
 
     def test_validation_rejects_paths_and_empty_image_lists(self):
         bridge = load_bridge()

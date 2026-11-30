@@ -1097,6 +1097,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             activity_head.set_halign(gtk4::Align::Start);
             activity_head.add_css_class("muse-section");
             activity_row.append(&activity_head);
+            let clear_policy = gtk4::Button::with_label("Clear saved write permissions");
+            clear_policy.set_widget_name("localhost-clear-policy");
+            activity_row.append(&clear_policy);
             let clear = gtk4::Button::with_label("Clear log");
             clear.set_widget_name("localhost-clear");
             activity_row.append(&clear);
@@ -1476,6 +1479,22 @@ fn wire_localhost(ctx: &Ctx, page: &gtk4::Box) {
                 *chat.local_host_sync.borrow_mut() = false;
             }
             refresh_localhost(&ctx_writes, &page);
+        });
+    }
+    let ctx_clear_policy = ctx.clone();
+    let page_clear_policy = page.downgrade();
+    if let Some(clear) = named_button(page, "localhost-clear-policy") {
+        clear.connect_clicked(move |_| {
+            let Some(page) = page_clear_policy.upgrade() else {
+                return;
+            };
+            let Some(chat) = ctx_clear_policy.chat.upgrade() else {
+                return;
+            };
+            if let Err(error) = chat.host().borrow_mut().clear_folder_policies() {
+                localhost_note(&page, error);
+            }
+            refresh_localhost(&ctx_clear_policy, &page);
         });
     }
     let ctx_clear = ctx.clone();
@@ -3969,7 +3988,7 @@ pub(crate) fn held_first_run(done: bool) -> HeldFirstRun {
 
 /// The Local host page's own control words, shared with the web page so the two
 /// surfaces cannot describe the same boundary differently.
-pub(crate) const HOST_POLICY_SENTENCE: &str = "Allow writes in the folders I grant without a per-write card: a saved permission, re-applied whenever I grant the same folder again. Turning this off, or Stop & revoke all, ends it.";
+pub(crate) const HOST_POLICY_SENTENCE: &str = "Allow writes in the folders I grant without a per-write card: a saved permission, re-applied whenever I grant the same folder again. Turning this off ends it; Stop & revoke all does not clear it.";
 pub(crate) const HOST_APPROVALS_HEAD: &str =
     "Pending file approvals · review the exact path and content before allowing";
 pub(crate) const HOST_ACTIVITY_HEAD: &str = "Session activity · commands and outcomes only";

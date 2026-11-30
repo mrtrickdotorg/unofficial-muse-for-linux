@@ -431,6 +431,10 @@ def _message_attachments(payload):
             "height": _nonneg_int(item.get("height")),
             "caption": content_text(item.get("caption")),
         }
+        digest = item.get("sha256")
+        if isinstance(digest, str) and len(digest) == 64 and all(
+                char in "0123456789abcdefABCDEF" for char in digest):
+            attachment["sha256"] = digest.lower()
         transcription = content_text(item.get("transcription"))
         if transcription:
             attachment["transcription"] = transcription[:500]
@@ -5102,7 +5106,7 @@ class Adapter:
                         or _image_magic(data) != PASTE_EXTENSIONS[ext]):
                     raise BridgeFailure("invalid_request")
                 staged.append((name, "{}/{}".format(PASTE_REMOTE_DIR, name),
-                               data))
+                               data, hashlib.sha256(data).hexdigest()))
             baseline = history_rows(
                 self.client.history(thread=thread, limit=25),
                 config_dir=config_dir)
@@ -5115,7 +5119,7 @@ class Adapter:
             node_id = self.config.get("node_id")
             try:
                 with self.client._gateway(self.config) as gateway:
-                    for _name, remote, data in staged:
+                    for _name, remote, data, _digest in staged:
                         gateway.call_json(
                             "fs.write",
                             body=_binary_write_body(remote, data, node_id),
@@ -5135,7 +5139,7 @@ class Adapter:
             if message.strip():
                 items.append({"type": "text", "text": message})
             items += [{"type": "file", "path": remote}
-                      for _name, remote, _data in staged]
+                      for _name, remote, _data, _digest in staged]
             body = {"items": items, "capabilities": {}}
             if isinstance(node_id, str) and node_id:
                 body["node_id"] = node_id
@@ -5170,32 +5174,25 @@ class Adapter:
                     self.client.history(thread=thread, limit=25),
                     config_dir=config_dir)
                 for row in rows:
-                    row_files = {a.get("filename")
-                                 for a in row.get("attachments") or []}
-                    file_match = any(
-                        remote in row_files or name in row_files
-                        for name, remote, _data in staged)
-                    if (row["seq"] > baseline_seq
-                            and row["message_id"] not in baseline_ids
-                            and row["role"] == "user"
-                            and (row["text"].strip() == message.strip()
-                                 or file_match)):
-                        stored = {a.get("filename"): a
-                                  for a in row.get("attachments") or []}
-                        mismatch = False
-                        for name, remote, data in staged:
-                            found = stored.get(remote) or stored.get(name)
-                            if (found is None
-                                    or found.get("bytes_len") != len(data)):
-                                mismatch = True
-                        timing_log(config_dir,
-                                   "bridge send-images return {} ms={}".format(
-                                       "mismatch" if mismatch else "confirmed",
-                                       int((time.monotonic()
-                                            - send_began) * 1000)))
-                        return {"sent": True, "confirmed": not mismatch,
-                                "message_id": row["message_id"],
-                                "stored_mismatch": mismatch}
+                    if (row["seq"] <= baseline_seq
+                            or row["message_id"] in baseline_ids
+                            or row.get("role") != "user"
+                            or row.get("text", "").strip() != message.strip()):
+                        continue
+                    attachments = row.get("attachments") or []
+                    if not any(a.get("filename") in {remote, name}
+                               for a in attachments
+                               for name, remote, _data, _digest in staged):
+                        continue
+                    stored = {a.get("filename"): a for a in attachments}
+                    mismatch = any(
+                        (found := stored.get(remote) or stored.get(name)) is None
+                        or found.get("bytes_len") != len(data)
+                        or found.get("sha256") != digest
+                        for name, remote, data, digest in staged)
+                    return {"sent": True, "confirmed": not mismatch,
+                            "message_id": row.get("message_id"),
+                            "stored_mismatch": mismatch}
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.2)

@@ -51,7 +51,10 @@ pub fn path() -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|home| home.join(".config"))
         })?;
-    Some(base.join("unofficial-muse-for-linux").join("window-state.json"))
+    Some(
+        base.join("unofficial-muse-for-linux")
+            .join("window-state.json"),
+    )
 }
 
 /// The file's own text as geometry. A size below the window's minimum is not

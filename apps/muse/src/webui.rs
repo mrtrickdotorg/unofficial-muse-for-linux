@@ -935,6 +935,7 @@ pub(crate) type WebHostDecide = std::rc::Rc<dyn Fn(&str, bool) -> Result<(), Str
 /// The saved write permission: writes in granted read-write folders without a
 /// per-write card, saved durably first and enforced after.
 pub(crate) type WebHostPolicy = std::rc::Rc<dyn Fn(bool) -> Result<(), String>>;
+pub(crate) type WebHostClearPolicy = std::rc::Rc<dyn Fn() -> Result<(), String>>;
 /// Clear the session log. Display only: cards and grants are untouched.
 pub(crate) type WebHostClearLog = std::rc::Rc<dyn Fn() -> Result<(), String>>;
 /// The page's filename search over the granted folders: the app validates the
@@ -1016,6 +1017,7 @@ pub(crate) struct WebRoutes {
     pub host_stop: WebHostStop,
     pub host_decide: WebHostDecide,
     pub host_policy: WebHostPolicy,
+    pub host_clear_policy: WebHostClearPolicy,
     pub host_clear_log: WebHostClearLog,
     /// The local host page's filename search and one hit's preview: the app's
     /// own reads over the folders the person granted.
@@ -1777,6 +1779,7 @@ pub(crate) fn handle_command_with(
                 .unwrap_or(false);
             route_answer(routes.map(|routes| (routes.host_policy)(allow)))
         }
+        "localhost.clear_policy" => route_answer(routes.map(|routes| (routes.host_clear_policy)())),
         "localhost.clear_log" => route_answer(routes.map(|routes| (routes.host_clear_log)())),
         // The page's own filename search: a read over the folders the person
         // granted. The app validates the query (an empty one, a path-shaped
@@ -2770,6 +2773,7 @@ pub(crate) fn signin_surface(press: WebSigninPress) -> WebRoutes {
         host_stop: std::rc::Rc::new(no_send),
         host_decide: std::rc::Rc::new(|_: &str, _: bool| no_send()),
         host_policy: std::rc::Rc::new(|_: bool| no_send()),
+        host_clear_policy: std::rc::Rc::new(no_send),
         host_clear_log: std::rc::Rc::new(no_send),
         host_search: std::rc::Rc::new(|_: &str| no_send()),
         host_refresh: std::rc::Rc::new(no_send),
@@ -2847,6 +2851,7 @@ pub(crate) fn stub_routes() -> WebRoutes {
         host_stop: Rc::new(|| Ok(())),
         host_decide: Rc::new(|_: &str, _: bool| Ok(())),
         host_policy: Rc::new(|_: bool| Ok(())),
+        host_clear_policy: Rc::new(|| Ok(())),
         host_clear_log: Rc::new(|| Ok(())),
         host_search: Rc::new(|_: &str| Ok(())),
         host_refresh: Rc::new(|| Ok(())),

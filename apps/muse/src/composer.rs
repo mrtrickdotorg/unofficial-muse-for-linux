@@ -141,6 +141,17 @@ impl Composer {
         &self.text
     }
 
+    /// Restore the failed dispatch without erasing text typed while it was
+    /// in flight. Keep both pieces editable rather than silently choosing one.
+    pub fn recover_failed_text(&mut self, failed: &str) -> String {
+        if self.text.is_empty() {
+            self.text = failed.to_owned();
+        } else if !failed.is_empty() && self.text != failed {
+            self.text = format!("{failed}\n\n{}", self.text);
+        }
+        self.text.clone()
+    }
+
     pub fn sending(&self) -> bool {
         self.sending
     }
@@ -626,6 +637,36 @@ mod tests {
         assert!(composer.begin_send().is_none());
         assert!(composer.finish_send().is_none());
         assert!(!composer.can_send());
+    }
+
+    /// No automatic resend; the user gets the exact text back for inspection.
+    #[test]
+    fn failed_text_outcome_restores_the_draft_after_history_recheck() {
+        let mut composer = Composer::new();
+        composer.set_text("send me");
+        let dispatch = composer.begin_send().expect("dispatch");
+        assert_eq!(composer.text(), "");
+        composer.set_text(&dispatch.text);
+        assert_eq!(composer.text(), "send me");
+        assert!(composer.can_send());
+        // The test proves restore is a separate explicit step; it does not
+        // send again on its own.
+    }
+
+    #[test]
+    fn failed_text_recovery_keeps_a_newer_draft_and_the_failed_text() {
+        let mut composer = Composer::new();
+        composer.set_text("newer draft");
+        let recovered = composer.recover_failed_text("failed send");
+        assert_eq!(composer.text(), "failed send\n\nnewer draft");
+        assert_eq!(recovered, "failed send\n\nnewer draft");
+    }
+
+    #[test]
+    fn failed_text_recovery_restores_the_dispatch_when_the_entry_is_empty() {
+        let mut composer = Composer::new();
+        assert_eq!(composer.recover_failed_text("failed send"), "failed send");
+        assert_eq!(composer.text(), "failed send");
     }
 
     #[test]

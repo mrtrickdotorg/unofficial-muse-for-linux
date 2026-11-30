@@ -77,10 +77,8 @@ fn inspector_enabled() -> bool {
 }
 
 fn page() -> &'static str {
-    PAGE.get_or_init(|| {
-        page_from_env(std::env::var("MUSE_WINDOW_PAGE").ok().as_deref()).to_owned()
-    })
-    .as_str()
+    PAGE.get_or_init(|| page_from_env(std::env::var("MUSE_WINDOW_PAGE").ok().as_deref()).to_owned())
+        .as_str()
 }
 
 fn elapsed_ms() -> u128 {
@@ -215,6 +213,8 @@ fn main() {
             remember(&view);
             let _ = view.show();
             let _ = handle_tx.send(app.handle().clone());
+            send(&json!({ "ready": true })).map_err(|error| error.to_string())?;
+            eprintln!("muse-window: ready at {}ms", elapsed_ms());
             Ok(())
         })
         .build(tauri::generate_context!("tauri.conf.json"))
@@ -724,16 +724,19 @@ mod tests {
         assert_eq!(page_from_env(Some("shell")), "shell");
         assert_eq!(page_from_env(None), "shell");
         assert_eq!(page_from_env(Some("settings")), "shell");
-        assert_eq!(boot_with_page(json!({ "ok": true }), "signin")["page"], "signin");
+        assert_eq!(
+            boot_with_page(json!({ "ok": true }), "signin")["page"],
+            "signin"
+        );
     }
 
     /// A page switch is a control line carrying the app's payload for the new
     /// page, and nothing else: the page inside it is what the document renders.
     #[test]
     fn a_show_line_carries_the_page_it_switches_to() {
-        let FromApp::Show(boot) = parse(
-            r#"{"show":{"page":"shell","pages":[{"name":"chat","title":"Chat"}]}}"#,
-        ) else {
+        let FromApp::Show(boot) =
+            parse(r#"{"show":{"page":"shell","pages":[{"name":"chat","title":"Chat"}]}}"#)
+        else {
             panic!("a show line is a page switch");
         };
         assert_eq!(boot["page"], "shell");

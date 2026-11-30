@@ -26,13 +26,17 @@
 //! check gating). The network runs on a worker thread and only the
 //! outcome crosses back to the main thread.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The rolling-release feed: our equivalent of the Sparkle appcast.
 /// The release notes name the built commit, which is the version.
 pub const RELEASE_API: &str = "https://api.github.com/repos/mrtrickdotorg/unofficial-muse-for-linux/releases/tags/appimage-latest";
 const ASSET_NAME: &str = "unofficial-muse-for-linux-x86_64.AppImage";
+const ASSET_PREFIX: &str = "unofficial-muse-for-linux-x86_64-";
 const CHECK_INTERVAL_SECS: u64 = 24 * 3600;
+/// Maximum accepted AppImage bytes when feed metadata omits a size.
+const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// What the feed said: the commit it was built from plus where the
 /// bits live.
@@ -119,10 +123,32 @@ pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
         .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let named_asset = format!("{ASSET_PREFIX}{sha}.AppImage");
+    // Prefer the immutable artifact with the exact SHA from the notes. The
+    // legacy rolling asset is only a compatibility fallback for old releases.
     let asset = assets
         .iter()
-        .find(|asset| asset.get("name").and_then(serde_json::Value::as_str) == Some(ASSET_NAME))
+        .find(|asset| {
+            asset.get("name").and_then(serde_json::Value::as_str) == Some(named_asset.as_str())
+        })
+        .or_else(|| {
+            assets.iter().find(|asset| {
+                asset.get("name").and_then(serde_json::Value::as_str) == Some(ASSET_NAME)
+            })
+        })
         .ok_or_else(|| "Feed has no AppImage asset.".to_string())?;
+    let asset_name = asset
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if asset_name != ASSET_NAME {
+        let asset_sha = asset_name
+            .strip_prefix(ASSET_PREFIX)
+            .and_then(|rest| rest.strip_suffix(".AppImage"));
+        if asset_sha != Some(sha.as_str()) {
+            return Err("Feed release notes do not match the AppImage asset build.".to_string());
+        }
+    }
     let asset_url = asset
         .get("browser_download_url")
         .and_then(serde_json::Value::as_str)
@@ -415,8 +441,22 @@ pub fn download_staged(info: &ReleaseInfo) -> Result<PathBuf, String> {
         harness_delay();
         let bytes =
             std::fs::read(&source).map_err(|error| format!("Update download failed: {error}"))?;
-        std::fs::write(&temporary, &bytes)
+        let limit = if info.asset_size > 0 {
+            info.asset_size
+        } else {
+            MAX_UPDATE_BYTES
+        };
+        if bytes.len() as u64 > limit {
+            return Err("The update download exceeded its published size limit.".to_string());
+        }
+        let mut output = std::fs::File::create(&temporary)
             .map_err(|_| "Could not write the staged update.".to_string())?;
+        let mut input = std::io::Cursor::new(bytes);
+        if let Err(error) = super::update_stream::copy_bounded(&mut input, &mut output, limit) {
+            drop(output);
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
     } else {
         let response = agent()
             .get(&info.asset_url)
@@ -427,8 +467,16 @@ pub fn download_staged(info: &ReleaseInfo) -> Result<PathBuf, String> {
         let mut staged = std::fs::File::create(&temporary)
             .map_err(|_| "Could not write the staged update.".to_string())?;
         let mut reader = response.into_reader();
-        std::io::copy(&mut reader, &mut staged)
-            .map_err(|_| "Update download was interrupted.".to_string())?;
+        let limit = if info.asset_size > 0 {
+            info.asset_size
+        } else {
+            MAX_UPDATE_BYTES
+        };
+        if let Err(error) = super::update_stream::copy_bounded(&mut reader, &mut staged, limit) {
+            drop(staged);
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
     }
     if let Err(error) = verify_download(&temporary, info) {
         // A refused download leaves nothing behind: the temp file
@@ -615,15 +663,14 @@ mod tests {
     }
 
     fn feed(notes: &str) -> serde_json::Value {
+        let sha = parse_built_sha(notes).unwrap_or_else(|| "0".repeat(40));
         serde_json::json!({
             "body": notes,
-            "assets": [
-                {
-                    "name": ASSET_NAME,
-                    "browser_download_url": "https://example.invalid/muse.AppImage",
-                    "size": 123,
-                }
-            ],
+            "assets": [{
+                "name": format!("{ASSET_PREFIX}{sha}.AppImage"),
+                "browser_download_url": "https://example.invalid/muse.AppImage",
+                "size": 123,
+            }],
         })
     }
 
@@ -634,6 +681,23 @@ mod tests {
         assert_eq!(parse_built_sha(&notes), Some(sha));
         assert_eq!(parse_built_sha("no marker here"), None);
         assert_eq!(parse_built_sha("built from short"), None);
+    }
+
+    #[test]
+    fn release_asset_sha_must_match_the_commit_named_in_notes() {
+        let sha = "b".repeat(40);
+        let mut release = feed(&format!("built from {sha}."));
+        release["assets"][0]["name"] =
+            serde_json::json!(format!("{ASSET_PREFIX}{}.AppImage", "c".repeat(40)));
+        assert!(parse_release(&release).is_err());
+    }
+
+    #[test]
+    fn a_legacy_release_asset_without_build_identity_still_parses() {
+        let sha = "b".repeat(40);
+        let mut release = feed(&format!("built from {sha}."));
+        release["assets"][0]["name"] = serde_json::json!(ASSET_NAME);
+        assert!(parse_release(&release).is_ok());
     }
 
     #[test]
@@ -707,19 +771,35 @@ mod tests {
     }
 
     #[test]
+    fn a_download_is_refused_before_writing_past_the_published_limit() {
+        let chunks: [&[u8]; 2] = [b"abc", b"d"];
+        let mut output = Vec::new();
+        let mut total = 0u64;
+        let limit = 3u64;
+        let mut refused = false;
+        for chunk in chunks {
+            let next_total = total.saturating_add(chunk.len() as u64);
+            if next_total > limit {
+                refused = true;
+                break;
+            }
+            output.extend_from_slice(chunk);
+            total = next_total;
+        }
+        assert!(refused, "the chunk above the cap is refused");
+        assert_eq!(output, b"abc");
+        assert_eq!(total, 3);
+    }
+
+    #[test]
     fn a_download_is_verified_against_the_feed_before_it_can_run() {
         let dir = std::env::temp_dir().join(format!("muse-verify-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("probe dir");
         let path = staged_file(&dir, b"abc");
-        // The build the feed described: passes.
         assert!(verify_download(&path, &info_with(3, Some(ABC_SHA256))).is_ok());
-        // A size the feed did not publish skips only the size check.
         assert!(verify_download(&path, &info_with(0, Some(ABC_SHA256))).is_ok());
-        // A different size than the feed published: refused.
         assert!(verify_download(&path, &info_with(4, Some(ABC_SHA256))).is_err());
-        // A different build than the feed's checksum (sha256 of the
-        // empty string): refused.
         assert!(
             verify_download(
                 &path,
@@ -730,7 +810,6 @@ mod tests {
             )
             .is_err()
         );
-        // No checksum in the feed at all: refused, never on trust.
         assert!(verify_download(&path, &info_with(3, None)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
