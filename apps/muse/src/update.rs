@@ -26,7 +26,6 @@
 //! check gating). The network runs on a worker thread and only the
 //! outcome crosses back to the main thread.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The rolling-release feed: our equivalent of the Sparkle appcast.

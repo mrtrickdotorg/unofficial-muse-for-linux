@@ -3034,12 +3034,11 @@ impl Chat {
                 // flag, and the press waiting in line would strand
                 // with them. The send itself may or may not have
                 // landed -- the re-read is what proves it, the same
-                // as any other send outcome.
+                // as any other send outcome. Unlike a confirmed
+                // failure, nothing is restored here: restoring the
+                // draft could duplicate a send that did land.
                 chat.session.borrow_mut().accept(&ticket);
                 let next = chat.composer.borrow_mut().finish_send();
-                if !with_images {
-                    chat.recover_failed_words(&draft);
-                }
                 chat.composer_row.refresh(&chat.composer.borrow());
                 chat.say_send_note(
                     "The send stopped unexpectedly. The thread was re-read -- \

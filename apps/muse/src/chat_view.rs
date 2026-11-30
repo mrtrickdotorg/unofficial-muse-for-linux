@@ -562,6 +562,7 @@ mod tests {
                     height: None,
                     caption: None,
                     transcription: None,
+                    sha256: None,
                 }],
                 reply_to_message_id: None,
                 reply_to_text: None,
