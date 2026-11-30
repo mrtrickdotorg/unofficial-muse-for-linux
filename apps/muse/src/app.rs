@@ -2855,9 +2855,11 @@ impl Chat {
                         && marker != 0xC8
                         && marker != 0xCC
                     {
+                        // SOF segments order height before width; every other
+                        // branch returns width first.
                         return (
-                            u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i32,
                             u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as i32,
+                            u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i32,
                         );
                     }
                     i += 2 + length;
