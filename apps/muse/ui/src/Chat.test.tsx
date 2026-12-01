@@ -1,7 +1,7 @@
 // The Chat page's DOM tests: the transcript the native list built, the states
 // that keep an unread thread from reading as an empty one, and -- the reason
 // this page exists -- a reply that grows keeping its element.
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Chat } from "./Chat";
 import { installChannel } from "./testChannel";
@@ -501,6 +501,26 @@ describe("the Chat web page", () => {
     const ask = seen.find((request) => request.cmd === "chat.attach_blob");
     expect(ask?.name).toBe("secret.png");
     expect(ask?.data_b64).toBe("aGVsbG8gd29ybGQ=");
+  });
+
+  it("re-asks its snapshot on the app's nudge and takes the hook away on close", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    const commands = installChannel(() => ({ ok: true, ...snapshot([]) }));
+
+    const { unmount } = render(<Chat pollMs={60_000} />);
+    // The app's cache-write nudge names this hook; the page answers by
+    // asking again -- no poll tick, no guessed interval.
+    await waitFor(() => expect(typeof window.museChatReady).toBe("function"));
+    const before = commands.filter((command) => command === "chat.snapshot").length;
+    act(() => window.museChatReady?.());
+    await waitFor(() =>
+      expect(commands.filter((command) => command === "chat.snapshot").length).toBeGreaterThan(
+        before,
+      ),
+    );
+    // A closed window stops answering nudges.
+    unmount();
+    expect(window.museChatReady).toBeUndefined();
   });
 
   it("does not offer the picker while a send is in flight", async () => {

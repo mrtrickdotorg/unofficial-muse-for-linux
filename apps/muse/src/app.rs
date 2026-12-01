@@ -2190,6 +2190,11 @@ impl Chat {
         if named {
             crate::web_shell::account_named();
         }
+        // Every cache write is a new story to tell: a switched thread, a
+        // growing reply, a decided approval. The shell window is one pipe
+        // away (the same route the Settings cards' nudges ride), so the page
+        // re-asks on the nudge instead of sitting out its poll tick.
+        crate::web_shell::page_changed("chat");
     }
 
     /// The open thread's unread count from the service listing: the number
@@ -2572,7 +2577,10 @@ impl Chat {
                 {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                // One second between polls: the wake timer rounds at one
+                // second too, so a tighter subscribe beat shortens the
+                // service-event-to-refresh trip without out-racing it.
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         });
     }

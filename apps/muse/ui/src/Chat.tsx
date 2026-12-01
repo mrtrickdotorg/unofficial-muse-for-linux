@@ -242,6 +242,21 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
     }
   }, []);
 
+  // Every cache write the app makes is a new story for the transcript: a
+  // switched thread, a growing reply, a decided approval. The app says when
+  // its paint changed and the page reads again -- no waiting out the poll
+  // tick, no guessed interval.
+  useEffect(() => {
+    window.museChatReady = () => {
+      void loadSnapshot();
+    };
+    return () => {
+      delete window.museChatReady;
+    };
+  }, [loadSnapshot]);
+
+  // The mount read and the safety-net beat: events also arrive as nudges,
+  // so this is the fallback, not the clock.
   useEffect(() => {
     void loadSnapshot();
     const timer = setInterval(() => void loadSnapshot(), pollMs);

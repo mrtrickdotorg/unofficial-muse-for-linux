@@ -2514,11 +2514,18 @@ fn open_window_with(
     if let Some(settings) = WebViewExt::settings(&view) {
         settings.set_enable_javascript(true);
         settings.set_enable_developer_extras(false);
-        // A local, static page gains nothing from the accelerated path, and
-        // this is the one setting that keeps it visible on a seat with no
-        // working GL (an Xvfb check, a VM, a broken driver). It also makes
-        // the window capturable, which the accelerated surface is not.
-        settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
+        // The whole daily surface is these webviews, so they render
+        // accelerated by default -- software compositing is what makes
+        // switching chats and reading replies feel heavy, and this is the
+        // setting that fixes it. `MUSE_SOFTWARE_UI=1` restores the
+        // software path for a seat with no working GL (an Xvfb check, a VM,
+        // a broken driver), where an accelerated view can stay blank.
+        let software = std::env::var_os("MUSE_SOFTWARE_UI").is_some_and(|v| v != "0");
+        settings.set_hardware_acceleration_policy(if software {
+            webkit6::HardwareAccelerationPolicy::Never
+        } else {
+            webkit6::HardwareAccelerationPolicy::Always
+        });
     }
 
     // Commands: parse, answer, hand the answer back on this same main loop.
