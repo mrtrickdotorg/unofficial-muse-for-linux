@@ -80,12 +80,16 @@ where
     });
 }
 
+/// One filled preview card: the url, the service's card, and the cached
+/// thumbnail file when the artwork fetched.
+type PreviewCard = (String, muse_account::LinkPreview, Option<std::path::PathBuf>);
+
 /// One preview pump's answer: the cards it filled and the urls the service
 /// refused. They travel together so a refusal can be remembered instead of
 /// re-requested on the next transcript tick.
 #[derive(Default)]
 struct PreviewFill {
-    cards: Vec<(String, muse_account::LinkPreview, Option<std::path::PathBuf>)>,
+    cards: Vec<PreviewCard>,
     refused: Vec<String>,
 }
 
