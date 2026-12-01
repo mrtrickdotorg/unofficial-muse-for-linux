@@ -80,6 +80,15 @@ where
     });
 }
 
+/// One preview pump's answer: the cards it filled and the urls the service
+/// refused. They travel together so a refusal can be remembered instead of
+/// re-requested on the next transcript tick.
+#[derive(Default)]
+struct PreviewFill {
+    cards: Vec<(String, muse_account::LinkPreview, Option<std::path::PathBuf>)>,
+    refused: Vec<String>,
+}
+
 thread_local! {
     /// The chat panel the app is showing. The panel's signal handlers and timers
     /// hold only weak references, so this slot is the panel's owner: nothing
@@ -1310,6 +1319,7 @@ impl Chat {
                         break;
                     }
                     if !session.previews.contains_key(&link)
+                        && !session.preview_refused.contains(&link)
                         && !missing.iter().any(|known| known == &link)
                     {
                         missing.push(link);
@@ -1328,26 +1338,33 @@ impl Chat {
         dispatch(
             self,
             move || {
-                let mut filled = Vec::new();
+                let mut fill = PreviewFill::default();
                 for url in missing {
                     let Ok(preview) = client.preview_link(&url) else {
+                        fill.refused.push(url);
                         continue;
                     };
                     let thumb = preview
                         .image_url
                         .as_deref()
                         .and_then(super::images::fetch_hero);
-                    filled.push((url, preview, thumb));
+                    fill.cards.push((url, preview, thumb));
                 }
-                filled
+                fill
             },
-            move |chat,
-                  filled: Vec<(
-                String,
-                muse_account::LinkPreview,
-                Option<std::path::PathBuf>,
-            )>| {
+            move |chat, fill: PreviewFill| {
                 *chat.preview_fetch.borrow_mut() = false;
+                // A refusal sticks: the url is remembered as un-previewable so
+                // the next transcript tick does not pay for it again.
+                if !fill.refused.is_empty() {
+                    let mut session = chat.session.borrow_mut();
+                    // Bounded: a session that walks through hundreds of urls
+                    // must not grow this without limit.
+                    if session.preview_refused.len() + fill.refused.len() <= 256 {
+                        session.preview_refused.extend(fill.refused);
+                    }
+                }
+                let filled = fill.cards;
                 if filled.is_empty() {
                     return;
                 }

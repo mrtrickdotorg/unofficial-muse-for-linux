@@ -187,6 +187,12 @@ pub struct Session {
     /// repaints rows that already showed text-only.
     pub previews:
         std::collections::HashMap<String, (muse_account::LinkPreview, Option<std::path::PathBuf>)>,
+    /// Urls the service refused to preview. A refusal is remembered so
+    /// the pump stops asking: every transcript tick re-derived the same
+    /// links and paid a fresh round trip for each one (op-timing,
+    /// Dec 1, 2026: eleven refusals in two minutes, six seconds each,
+    /// none of them ever going to succeed).
+    pub preview_refused: std::collections::HashSet<String>,
     pub preview_version: u64,
 }
 
@@ -204,6 +210,7 @@ impl Session {
             selected_model: None,
             available_models: Vec::new(),
             previews: std::collections::HashMap::new(),
+            preview_refused: std::collections::HashSet::new(),
             preview_version: 0,
         }
     }

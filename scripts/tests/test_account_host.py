@@ -69,6 +69,7 @@ class FakeBridge:
         self.classify_exception = self.bridge.classify_exception
         self.error_response = self.bridge.error_response
         self.validate_request = self.bridge.validate_request
+        self.__dict__["validate_request"] = self.validate_request
         self.Adapter = self.bridge.Adapter
 
     def secure_config(self, config_dir):
@@ -150,6 +151,29 @@ class HostTests(unittest.TestCase):
         host.handle_line(json.dumps({"op": "history", "limit": 20}).encode())
         host.handle_line(json.dumps({"op": "watch", "limit": 20, "timeout": 1}).encode())
         self.assertEqual(fake.clients, 2)
+
+    def test_chat_status_subscribe_uses_the_background_connection(self):
+        _, host, fake, _jar, _ = self.host()
+
+        class OkAdapter:
+            def __init__(self, client, config):
+                pass
+
+            def dispatch(self, request):
+                return {"ok": True}
+
+        fake.Adapter = OkAdapter
+        fake.validate_request = lambda request: None
+        reply = host.handle_line(json.dumps({
+            "op": "subscribe", "method": "chat.subscribe",
+            "body": {"capabilities": {}}, "limit": 20,
+        }).encode())
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(fake.clients, 1)
+        self.assertIs(host.connection("subscribe"), host.stream)
+        self.assertIsNot(host.connection("subscribe"), host.control)
+        self.assertIsNot(host.connection("subscribe"), host.background)
+        self.assertIs(host.connection("activity"), host.background)
 
     def test_a_background_poll_gets_its_own_connection_so_a_click_never_queues_behind_it(self):
         # op-timing-7 (Nov 13, 2026): an activity answer holds the

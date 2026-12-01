@@ -33,7 +33,8 @@ WAIT_OPS = frozenset({"watch"})
 # read behind a four-second activity poll), the user's request goes
 # first -- see PriorityGate. An op already running is never
 # interrupted; priority only orders the queue.
-BACKGROUND_OPS = frozenset({"activity", "stream_probe"})
+BACKGROUND_OPS = frozenset({"activity"})
+STREAM_OPS = frozenset({"subscribe", "stream_probe"})
 RETRY_CODES = frozenset({"bridge_failure", "timeout", "auth_required"})
 REFUSED = {"ok": False, "error": {"code": "invalid_request", "uncertain": False}}
 
@@ -273,9 +274,10 @@ class Host:
     def __init__(self, config_dir, bridge=None):
         self.bridge = bridge or bridge_module()
         self.config_dir = config_dir
+        self.background = Connection(self.bridge, config_dir)
         self.control = Connection(self.bridge, config_dir)
         self.waiting = Connection(self.bridge, config_dir)
-        self.background = Connection(self.bridge, config_dir)
+        self.stream = Connection(self.bridge, config_dir)
         self.touched = time.monotonic()
 
     def touch(self):
@@ -297,6 +299,13 @@ class Host:
         # tripling in the same log. Background work gets its own
         # held connection, the way the wait already does; the gate
         # stays as the one-holder rule on each connection.
+        # Chat status subscriptions are not message reads, but the session keeps
+        # one open: each bounded listen holds a gateway 4-10s (op-timing,
+        # Dec 1, 2026: 18 listens in two minutes, 103s of gateway time). On the
+        # shared connection a send or a transcript read waited behind one, so
+        # the tap gets a connection of its own.
+        if op in STREAM_OPS:
+            return self.stream
         if op in BACKGROUND_OPS:
             return self.background
         return self.control
@@ -304,6 +313,8 @@ class Host:
     def connection_name(self, connection):
         if connection is self.waiting:
             return "waiting"
+        if connection is self.stream:
+            return "stream"
         if connection is self.background:
             return "background"
         return "control"
@@ -350,6 +361,7 @@ class Host:
         self.control.close()
         self.waiting.close()
         self.background.close()
+        self.stream.close()
 
 
 def encode(reply):
