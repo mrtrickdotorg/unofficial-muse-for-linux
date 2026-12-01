@@ -2507,6 +2507,9 @@ impl Chat {
     /// old thread) and the new thread loads. Never mixes two threads'
     /// rows in one transcript.
     pub fn switch_thread(self: &Rc<Self>, thread: Option<String>) {
+        // The incoming id keeps its own copy: the thread cell takes the
+        // value below, and the memo's instant paint still needs the name.
+        let target = thread.clone();
         if let Some(id) = thread.as_deref() {
             self.mark_opened_seen(id);
         }
@@ -2533,7 +2536,7 @@ impl Chat {
         // A thread the reader has seen before paints its last-known rows at
         // once, ahead of the fresh read that replaces them: switching never
         // blanks behind a service round trip.
-        if let Some(id) = thread.as_deref() {
+        if let Some(id) = target.as_deref() {
             if let Some(held) = self.thread_memo.borrow().recall(id) {
                 crate::pages::chat_cache(held);
                 crate::web_shell::page_changed("chat");

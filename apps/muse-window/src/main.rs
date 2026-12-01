@@ -470,6 +470,10 @@ fn read_loop(mut answers: BufReader<std::io::Stdin>, app: AppHandle) {
 /// unknown control line is.
 fn nudge_script(page: &str) -> Option<&'static str> {
     match page {
+        // The chat page re-asks its own snapshot on every cache write: a
+        // switched thread or a growing reply lands on the page's clock, never
+        // on its next poll tick.
+        "chat" => Some("window.museChatReady && window.museChatReady();"),
         "upcoming" => Some("window.museUpcomingReady && window.museUpcomingReady();"),
         // Both Settings cards read one snapshot, and either can be the one that
         // changed: the updater's answer lands after a press, and the policy
@@ -611,7 +615,13 @@ mod tests {
         let settings = nudge_script("settings").expect("settings has a hook");
         assert!(settings.contains("museUpdatesReady"));
         assert!(settings.contains("musePolicyReady"));
-        assert_eq!(nudge_script("chat"), None);
+        // A chat nudge names the transcript's own hook: a cache write lands
+        // on the page's clock, not its next poll tick.
+        assert_eq!(
+            nudge_script("chat"),
+            Some("window.museChatReady && window.museChatReady();")
+        );
+        assert_eq!(nudge_script("nope"), None);
     }
 
     /// The app's push is its payload and nothing else: an object, adopted as a
