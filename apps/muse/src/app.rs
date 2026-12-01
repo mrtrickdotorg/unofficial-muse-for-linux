@@ -2536,11 +2536,11 @@ impl Chat {
         // A thread the reader has seen before paints its last-known rows at
         // once, ahead of the fresh read that replaces them: switching never
         // blanks behind a service round trip.
-        if let Some(id) = target.as_deref() {
-            if let Some(held) = self.thread_memo.borrow().recall(id) {
-                crate::pages::chat_cache(held);
-                crate::web_shell::page_changed("chat");
-            }
+        if let Some(id) = target.as_deref()
+            && let Some(held) = self.thread_memo.borrow().recall(id)
+        {
+            crate::pages::chat_cache(held);
+            crate::web_shell::page_changed("chat");
         }
         self.reload_history();
     }
