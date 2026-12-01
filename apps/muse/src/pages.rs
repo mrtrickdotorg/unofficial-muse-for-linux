@@ -3506,10 +3506,6 @@ impl TranscriptMemo {
             .find(|(id, _)| id == thread)
             .map(|(_, held)| held.clone())
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 /// The chat's turn menu as the page offers it. The label is the native
