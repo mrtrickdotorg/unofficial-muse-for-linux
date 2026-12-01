@@ -784,6 +784,17 @@ impl Chat {
             });
         }
         chat.wire();
+        // The conversation the reader left paints at once from its own last
+        // rows, ahead of the first read: a cold start used to show an empty
+        // window for as long as the service took to warm (op-timing, Dec 1,
+        // 2026: the first transcript read took 2-10s, then 0.1s once warm).
+        // The read that follows replaces these rows; nothing here is claimed
+        // as fresh.
+        if let Some((id, rows)) = super::session::held_launch_rows() {
+            *chat.thread.borrow_mut() = Some(id);
+            chat.session.borrow_mut().history = rows;
+            chat.render();
+        }
         chat
     }
 
@@ -2555,6 +2566,14 @@ impl Chat {
         self.session.borrow_mut().abandon(Op::History);
         self.session.borrow_mut().history.clear();
         self.session.borrow_mut().latest_quota = None;
+        // The thread the last session left open is the one the held file
+        // names: it paints at once here too, not only at launch.
+        if let Some(id) = target.as_deref() {
+            let held = super::session::held_rows(id);
+            if !held.is_empty() {
+                self.session.borrow_mut().history = held;
+            }
+        }
         *self.older_exhausted.borrow_mut() = false;
         *self.armed_delete.borrow_mut() = None;
         self.render();
@@ -4012,11 +4031,32 @@ impl Chat {
             self.session.borrow_mut().accept(&ticket);
             return;
         };
+        let store_thread = scope.clone();
         dispatch(
             self,
             move || client.history(Some(&scope), 32),
             move |chat, answer| {
                 if chat.session.borrow_mut().finish_history(&ticket, answer) {
+                    // What this window now shows is what a relaunch paints:
+                    // the read is the only writer, so the file cannot disagree
+                    // with the transcript it stands in for.
+                    let (rows, master) = {
+                        let session = chat.session.borrow();
+                        let master = session
+                            .account
+                            .as_ref()
+                            .and_then(|account| {
+                                account
+                                    .threads
+                                    .iter()
+                                    .find(|thread| thread.is_primary)
+                                    .or_else(|| account.threads.first())
+                                    .map(|thread| thread.session_id.clone())
+                            })
+                            .unwrap_or_default();
+                        (session.history.clone(), master)
+                    };
+                    super::session::remember_transcript(&store_thread, &master, &rows);
                     chat.render();
                 }
             },
