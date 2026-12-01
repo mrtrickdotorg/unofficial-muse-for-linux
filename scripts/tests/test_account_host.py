@@ -425,7 +425,7 @@ class HostTests(unittest.TestCase):
 
         queued_poll = threading.Thread(target=run, args=({"op": "activity"},))
         queued_poll.start()
-        user_read = threading.Thread(target=run, args=({"op": "history"},))
+        user_read = threading.Thread(target=run, args=({"op": "policy_settings"},))
         user_read.start()
         # Both must be parked on the gate before the holder lets go,
         # or the order asserted below proves nothing.
@@ -440,7 +440,58 @@ class HostTests(unittest.TestCase):
         first_release.set()
         for thread in (holder, queued_poll, user_read):
             thread.join(5)
-        self.assertEqual(order, ["activity", "history", "activity"])
+        self.assertEqual(order, ["activity", "policy_settings", "activity"])
+
+    def test_a_transcript_read_jumps_a_queued_panel_fill(self):
+        # op-timing (Dec 1, 2026): at launch the app queued tasks, policy and
+        # identity ahead of the chat's own history read. The transcript read is
+        # what the reader is looking at, so it takes the connection next.
+        _module, host, fake, _jar, _root = self.host()
+        order = []
+        first_release = threading.Event()
+
+        class RecordingAdapter:
+            def __init__(self, client, config):
+                pass
+
+            def dispatch(self, request):
+                order.append(request["op"])
+                if len(order) == 1:
+                    first_release.wait(5)
+                return {"ok": True}
+
+        fake.Adapter = RecordingAdapter
+        connection = host.control
+
+        def run(request):
+            try:
+                connection.dispatch(request)
+            except Exception:
+                pass
+
+        holder = threading.Thread(target=run, args=({"op": "policy_settings"},))
+        holder.start()
+        deadline = time.monotonic() + 5
+        while len(order) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(order, ["policy_settings"], "the holder never dispatched")
+
+        panel = threading.Thread(target=run, args=({"op": "tasks"},))
+        panel.start()
+        transcript = threading.Thread(target=run, args=({"op": "history"},))
+        transcript.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if (connection.gate.user_waiting == 1
+                    and connection.gate.realtime_waiting == 1):
+                break
+            time.sleep(0.01)
+        self.assertEqual(connection.gate.user_waiting, 1)
+        self.assertEqual(connection.gate.realtime_waiting, 1)
+        first_release.set()
+        for thread in (holder, panel, transcript):
+            thread.join(5)
+        self.assertEqual(order, ["policy_settings", "history", "tasks"])
 
     def test_the_host_survives_a_null_stdin_and_removes_its_socket_on_sigterm(self):
         # The launcher gives the host /dev/null for stdin, so stdin EOF must not

@@ -25,7 +25,10 @@ import time
 from contextlib import ExitStack
 
 MAX_LINE = 1024 * 1024
-MAX_IDLE = 300.0
+# Long enough that a break in use does not cold-start the gateway: every
+# restart pays the VM handshake again (op-timing, Dec 1, 2026: the first
+# reads of a session took 2-10s, then 0.1s once warm).
+MAX_IDLE = 1800.0
 RUNTIME_DIR_NAME = "unofficial-muse-for-linux"
 WAIT_OPS = frozenset({"watch"})
 # Background work: polls nobody is staring at. When one of these is
@@ -35,6 +38,20 @@ WAIT_OPS = frozenset({"watch"})
 # interrupted; priority only orders the queue.
 BACKGROUND_OPS = frozenset({"activity"})
 STREAM_OPS = frozenset({"subscribe", "stream_probe"})
+# What the reader's screen is waiting for right now: the transcript read, the
+# send, and the session check a send preflights with. These jump the queued
+# panel fills (tasks, policy, approvals, model) instead of waiting behind them.
+REALTIME_OPS = frozenset({"history", "send", "identity", "connect"})
+
+
+def lane_for(op):
+    if op in REALTIME_OPS:
+        return "realtime"
+    if op in BACKGROUND_OPS:
+        return "background"
+    return "user"
+
+
 RETRY_CODES = frozenset({"bridge_failure", "timeout", "auth_required"})
 REFUSED = {"ok": False, "error": {"code": "invalid_request", "uncertain": False}}
 
@@ -121,34 +138,46 @@ def op_budget(op):
 class PriorityGate:
     """One holder at a time, but the queue is not first-come-first-served.
 
-    A background request (an activity poll) that arrives while a user
-    request is waiting must not take the connection first: the poll's
-    answer is worth nothing until the next poll cycle, while the user
-    is watching a spinner. A background holder is never preempted --
-    priority orders only who goes NEXT. Sustained user traffic can
-    delay background work; that is the intent, and the client's own
-    deadline retires a starved poll cleanly.
+    Three lanes. `realtime` is what the reader's screen is waiting for right
+    now: the transcript read and the send. `user` is a press that fills a
+    panel. `background` is a poll nobody is staring at. A background request
+    that arrives while user work waits must not take the connection first,
+    and neither may a panel fill jump a transcript read: op-timing (Dec 1,
+    2026) shows a launch firing tasks/policy/identity/connect ahead of the
+    chat's own history read, which then started seconds late. A holder is
+    never preempted -- priority orders only who goes NEXT. Sustained
+    realtime traffic can delay the other lanes; that is the intent, and each
+    caller's own deadline retires a starved request cleanly.
     """
 
     def __init__(self):
         self._condition = threading.Condition()
         self._held = False
+        self.realtime_waiting = 0
         self.user_waiting = 0
         self.background_waiting = 0
 
-    def acquire(self, background):
+    def acquire(self, lane):
         with self._condition:
-            if background:
+            if lane == "realtime":
+                self.realtime_waiting += 1
+                try:
+                    while self._held:
+                        self._condition.wait()
+                finally:
+                    self.realtime_waiting -= 1
+            elif lane == "background":
                 self.background_waiting += 1
                 try:
-                    while self._held or self.user_waiting > 0:
+                    while (self._held or self.user_waiting > 0
+                           or self.realtime_waiting > 0):
                         self._condition.wait()
                 finally:
                     self.background_waiting -= 1
             else:
                 self.user_waiting += 1
                 try:
-                    while self._held:
+                    while self._held or self.realtime_waiting > 0:
                         self._condition.wait()
                 finally:
                     self.user_waiting -= 1
@@ -189,7 +218,7 @@ class Connection:
                 pass
 
     def dispatch(self, request):
-        self.gate.acquire(request.get("op") in BACKGROUND_OPS)
+        self.gate.acquire(lane_for(request.get("op")))
         try:
             token = object()
             self.active_token = token
