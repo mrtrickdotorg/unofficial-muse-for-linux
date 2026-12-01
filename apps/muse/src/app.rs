@@ -354,6 +354,9 @@ pub struct Chat {
     painted: RefCell<Option<super::session::HistoryFingerprint>>,
     follow_after_render: RefCell<bool>,
     thread: RefCell<Option<String>>,
+    /// Last-known transcripts per thread, so a switch back paints at once
+    /// ahead of the fresh read (see `pages::TranscriptMemo`).
+    thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
     model_combo: gtk4::ComboBoxText,
     recording: RefCell<Option<super::voice::Recording>>,
     preview_fetch: RefCell<bool>,
@@ -661,6 +664,7 @@ impl Chat {
             painted: RefCell::new(None),
             follow_after_render: RefCell::new(false),
             thread: RefCell::new(None),
+            thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
             model_combo,
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
@@ -2168,7 +2172,7 @@ impl Chat {
         };
         let unread = self.thread_unread();
         let named = account.is_some();
-        crate::pages::chat_cache(crate::pages::HeldChat {
+        let held = crate::pages::HeldChat {
             thread,
             title,
             // Empty until the app has a name for the session: the pages print
@@ -2183,7 +2187,18 @@ impl Chat {
             loaded,
             error: None,
             ..crate::pages::HeldChat::default()
-        });
+        };
+        // The last-known rows stay warm per thread: switch back and they
+        // paint at once, ahead of the fresh read. A mid-switch paint with
+        // no read behind it (history cleared, rows empty) is not a story
+        // worth keeping -- remembering it would make a switch back paint
+        // the blank it left behind.
+        if let Some(id) = self.thread.borrow().as_deref()
+            && !self.session.borrow().history.is_empty()
+        {
+            self.thread_memo.borrow_mut().remember(id, held.clone());
+        }
+        crate::pages::chat_cache(held);
         // The name the pages print is this read's, and the shell window's boot
         // payload was painted before it: the window is told once, here, rather
         // than left asking the app until the drawer looks complete.
@@ -2495,6 +2510,15 @@ impl Chat {
         if let Some(id) = thread.as_deref() {
             self.mark_opened_seen(id);
         }
+        // The rows being left stay warm under their own id, painted from the
+        // display the reader last saw: come back to them and they paint at
+        // once, ahead of the fresh read.
+        if let Some(old) = self.thread.borrow().as_deref() {
+            let leaving = crate::pages::chat_snapshot();
+            if leaving.loaded {
+                self.thread_memo.borrow_mut().remember(old, leaving);
+            }
+        }
         *self.thread.borrow_mut() = thread;
         *self.follow_after_render.borrow_mut() = true;
         // The read in flight was for the transcript being left: its answer must
@@ -2506,6 +2530,15 @@ impl Chat {
         *self.older_exhausted.borrow_mut() = false;
         *self.armed_delete.borrow_mut() = None;
         self.render();
+        // A thread the reader has seen before paints its last-known rows at
+        // once, ahead of the fresh read that replaces them: switching never
+        // blanks behind a service round trip.
+        if let Some(id) = thread.as_deref() {
+            if let Some(held) = self.thread_memo.borrow().recall(id) {
+                crate::pages::chat_cache(held);
+                crate::web_shell::page_changed("chat");
+            }
+        }
         self.reload_history();
     }
 

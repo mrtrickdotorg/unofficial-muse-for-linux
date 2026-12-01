@@ -7,6 +7,7 @@
 //! The surfaces land in route order across this milestone; this file
 //! grows one page at a time.
 
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -3471,6 +3472,44 @@ pub(crate) struct HeldChat {
     pub rows: Vec<ChatRow>,
     pub loaded: bool,
     pub error: Option<String>,
+}
+
+/// Last-known transcripts per thread, so a switch back paints the rows the
+/// reader already saw, ahead of the fresh read that replaces them — the way
+/// the web keeps the conversations it has opened. Bounded to the most recent
+/// few threads; the oldest leaves when the cap is over. A write with no read
+/// behind it (loaded false — mid-switch, before the read lands) is never
+/// remembered, or a switch back would paint the blank it left behind.
+#[derive(Default)]
+pub(crate) struct TranscriptMemo {
+    entries: VecDeque<(String, HeldChat)>,
+}
+
+impl TranscriptMemo {
+    const CAP: usize = 6;
+
+    pub fn remember(&mut self, thread: &str, held: HeldChat) {
+        if !held.loaded {
+            return;
+        }
+        self.entries.retain(|(id, _)| id != thread);
+        self.entries.push_front((thread.to_owned(), held));
+        self.entries.truncate(Self::CAP);
+    }
+
+    /// The last rows the thread held, if any. The entry stays warm: the fresh
+    /// read re-remembers it, and a thread switched to twice in a row still
+    /// paints instantly the second time.
+    pub fn recall(&self, thread: &str) -> Option<HeldChat> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == thread)
+            .map(|(_, held)| held.clone())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// The chat's turn menu as the page offers it. The label is the native
@@ -9774,6 +9813,37 @@ pub(crate) mod tests {
             react_notice("👍", false),
             "The service did not record it. Nothing changed."
         );
+    }
+
+    #[test]
+    fn the_transcript_memo_keeps_loaded_threads_and_drops_the_oldest() {
+        let mut memo = TranscriptMemo::default();
+        let held = |id: &str, loaded: bool| HeldChat {
+            thread: Some(id.to_owned()),
+            title: id.to_owned(),
+            loaded,
+            ..HeldChat::default()
+        };
+
+        memo.remember("a", held("a", true));
+        memo.remember("b", held("b", true));
+        assert!(memo.recall("b").is_some());
+        // The most recent stays on top; a recall does not un-warm it.
+        assert!(memo.recall("a").is_some());
+
+        // A write with no read behind it is not a story worth keeping.
+        memo.remember("b", held("b", false));
+        let recalled = memo.recall("b").expect("the loaded entry survives");
+        assert!(recalled.loaded);
+        assert_eq!(recalled.title, "b");
+
+        // The cap is a few recent threads, oldest first out.
+        for id in ["c", "d", "e", "f", "g", "h"] {
+            memo.remember(id, held(id, true));
+        }
+        assert!(memo.recall("a").is_none(), "the oldest left the memo");
+        assert!(memo.recall("h").is_some());
+        assert_eq!(memo.entries.len(), TranscriptMemo::CAP);
     }
 
     #[test]
