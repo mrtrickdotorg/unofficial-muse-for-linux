@@ -12502,12 +12502,17 @@ pub(crate) mod tests {
     /// "Read this unit" button and a search-result row both start that read,
     /// a refusal shows both, and a card with no unit id gets no button.
     ///
-    /// GTK needs a display. The workspace forbids mutating this process's
-    /// environment, so when no display is reachable the check re-runs itself
-    /// in a child process whose DISPLAY points at the first X (or Wayland)
-    /// socket this machine owns; the child runs the assertions. If no display
-    /// can be brought up the check fails with every attempt named.
+    /// GTK needs a display, and it initializes only once per process,
+    /// from a single thread, so this check never initializes it here: it
+    /// re-runs itself in a child process -- with this shell's own display
+    /// variables when it has them, else with DISPLAY pointed at the first
+    /// X (or Wayland) socket this machine owns -- and the child runs the
+    /// assertions. If no display can be brought up the check fails with
+    /// every attempt named.
+    /// Ignored in the plain suite, which has no display: CI runs it in
+    /// the workflow's `xvfb-run` ignored-tests step.
     #[test]
+    #[ignore]
     fn native_feed_unit_detail_is_hidden_until_a_read_and_reachable_from_cards() {
         const CHILD: &str = "MUSE_FEED_DETAIL_CHECK_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -12515,13 +12520,24 @@ pub(crate) mod tests {
             feed_unit_detail_widget_assertions();
             return;
         }
-        if gtk4::init().is_ok() {
-            feed_unit_detail_widget_assertions();
-            return;
-        }
-        let mut tried: Vec<String> = vec!["the ambient environment".to_owned()];
+        // Never initialize GTK in this process: gtk4 initializes only
+        // once per process, from a single thread, and another check may
+        // own that thread. Every attempt here is a fresh child process.
+        let mut tried: Vec<String> = Vec::new();
         let mut opened = false;
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match feed_unit_check_child(|command| command) {
+                Ok(true) => opened = true,
+                Ok(false) => {
+                    tried.push("the ambient environment (the child check failed)".to_owned())
+                }
+                Err(error) => tried.push(format!("the ambient environment ({error})")),
+            }
+        }
         for display in 0..10 {
+            if opened {
+                break;
+            }
             if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
                 continue;
             }
@@ -12869,7 +12885,11 @@ pub(crate) mod tests {
     /// press emits exactly the request its bridge op takes -- one per press
     /// for Save, one per armed pair for Remove saved, and neither write's
     /// arm is spent by the other.
+    ///
+    /// Ignored in the plain suite, which has no display: CI runs it in
+    /// the workflow's `xvfb-run` ignored-tests step.
     #[test]
+    #[ignore]
     fn native_library_space_writes_are_single_shot_and_armed() {
         const CHILD: &str = "MUSE_LIBRARY_WRITE_CHECK_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -12877,8 +12897,9 @@ pub(crate) mod tests {
             library_space_write_widget_assertions();
             return;
         }
-        // Never initialize GTK in this process: the Feed check owns that
-        // initialization on its own thread, and gtk4 refuses a second one.
+        // Never initialize GTK in this process: gtk4 initializes only
+        // once per process, from a single thread, and another check may
+        // own that thread.
         // Every attempt here is a fresh child process.
         let mut tried: Vec<String> = Vec::new();
         let mut opened = false;
@@ -13575,7 +13596,11 @@ pub(crate) mod tests {
     /// the real page paints two connector rows and the Disconnect press only
     /// sends on the second press of the same row, never twice, and arming one
     /// row moves the arm rather than confirming another.
+    ///
+    /// Ignored in the plain suite, which has no display: CI runs it in
+    /// the workflow's `xvfb-run` ignored-tests step.
     #[test]
+    #[ignore]
     fn native_connectors_disconnect_is_armed_and_single_shot() {
         const CHILD: &str = "MUSE_CONNECTOR_WRITE_CHECK_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -13583,8 +13608,9 @@ pub(crate) mod tests {
             connector_disconnect_widget_assertions();
             return;
         }
-        // Never initialize GTK in this process: the Feed check owns that
-        // initialization on its own thread, and gtk4 refuses a second one.
+        // Never initialize GTK in this process: gtk4 initializes only
+        // once per process, from a single thread, and another check may
+        // own that thread.
         let mut tried: Vec<String> = Vec::new();
         let mut opened = false;
         if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -13809,11 +13835,15 @@ pub(crate) mod tests {
     /// window.
     ///
     /// Needs a display, and always runs in a child process: GTK may be
-    /// initialized only once per process, and the workspace's Feed detail
-    /// check may already own this one's GTK -- a second `gtk4::init` on another
-    /// test thread aborts. The child also keeps this process's environment
-    /// untouched, as the workspace's `env_guard` requires.
+    /// initialized only once per process, from one thread -- a second
+    /// `gtk4::init` on another test thread aborts. The child also keeps
+    /// this process's environment untouched, as the workspace's
+    /// `env_guard` requires.
+    ///
+    /// Ignored in the plain suite, which has no display: CI runs it in
+    /// the workflow's `xvfb-run` ignored-tests step.
     #[test]
+    #[ignore]
     fn native_quick_chat_sends_once_and_follows_the_stream() {
         const CHILD: &str = "MUSE_QUICK_CHAT_CHECK_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -14019,9 +14049,102 @@ pub(crate) mod tests {
     ///   native_settings_voice_section_smoke --locked -- --ignored \
     ///   --test-threads=1 --nocapture
     /// ```
+    ///
+    /// The assertions run in a child process, like the other native
+    /// checks: GTK initializes only once per process, from one thread.
     #[test]
     #[ignore]
     fn native_settings_voice_section_smoke() {
+        const CHILD: &str = "MUSE_SETTINGS_VOICE_CHECK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            settings_voice_section_smoke_assertions();
+            return;
+        }
+        // Never initialize GTK in this process: gtk4 initializes only
+        // once per process, from a single thread, and another check may
+        // own that thread. Every attempt here is a fresh child process.
+        let mut tried: Vec<String> = Vec::new();
+        let mut opened = false;
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match settings_voice_check_child(|command| command) {
+                Ok(true) => opened = true,
+                Ok(false) => {
+                    tried.push("the ambient environment (the child check failed)".to_owned())
+                }
+                Err(error) => tried.push(format!("the ambient environment ({error})")),
+            }
+        }
+        for display in 0..10 {
+            if opened {
+                break;
+            }
+            if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
+                continue;
+            }
+            match settings_voice_check_child(|command| {
+                command
+                    .env("DISPLAY", format!(":{display}"))
+                    .env("GDK_BACKEND", "x11")
+            }) {
+                Ok(true) => {
+                    opened = true;
+                    break;
+                }
+                Ok(false) => tried.push(format!("X display :{display} (the child check failed)")),
+                Err(error) => tried.push(format!("X display :{display} ({error})")),
+            }
+        }
+        if !opened && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            for display in 0..4 {
+                let name = format!("wayland-{display}");
+                if !std::path::Path::new(&runtime).join(&name).exists() {
+                    continue;
+                }
+                match settings_voice_check_child(|command| {
+                    command
+                        .env("WAYLAND_DISPLAY", &name)
+                        .env("GDK_BACKEND", "wayland")
+                }) {
+                    Ok(true) => {
+                        opened = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        tried.push(format!("Wayland socket {name} (the child check failed)"))
+                    }
+                    Err(error) => tried.push(format!("Wayland socket {name} ({error})")),
+                }
+            }
+        }
+        assert!(
+            opened,
+            "GTK could not be brought up for the Settings voice check; tried: {}. \
+             No usable X or Wayland display was reachable from this shell and \
+             the child runs failed. CI supplies one with `xvfb-run`, which \
+             exports DISPLAY before `cargo test`.",
+            tried.join(", ")
+        );
+    }
+
+    /// Run this test again as a child with the display variables `set` gives
+    /// it, so the parent's environment is never mutated. `Ok(true)` means the
+    /// child ran the smoke assertions and passed.
+    fn settings_voice_check_child(
+        set: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+    ) -> std::io::Result<bool> {
+        const CHILD: &str = "MUSE_SETTINGS_VOICE_CHECK_CHILD";
+        const NAME: &str = "pages::tests::native_settings_voice_section_smoke";
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
+        command
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1");
+        set(&mut command);
+        Ok(command.status()?.success())
+    }
+
+    /// The assertions themselves, in whichever process owns a GTK display.
+    fn settings_voice_section_smoke_assertions() {
         let _ = gtk4::init();
         voices_cache(HeldVoices::default());
         let ctx = Ctx {
