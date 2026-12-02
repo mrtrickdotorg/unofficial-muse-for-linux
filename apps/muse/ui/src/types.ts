@@ -616,14 +616,29 @@ export type BillingAnswer = {
 
 // The Settings surface as this window opens it: four things the page cannot
 // read on its own.
+/// One Settings pane's read: the app projects the route to this one line, so
+/// the page prints the app's words instead of shaping a payload of its own.
+/// The route-less panes' reason travels in the snapshot, not here.
+export type SettingsPaneAnswer = {
+  ok: boolean;
+  line: string;
+};
+
 export type SettingsSnapshot = {
   link: SettingsLink;
   updates: SettingsUpdates;
   policy: SettingsPolicy;
+  /// The reason a pane with no route in the pinned table gives, word for word
+  /// on both surfaces.
+  pane_note?: string;
   // Optional only for a fixture that predates the picker: the native payload
   // always carries it, and a snapshot without one paints "not read yet".
   voices?: SettingsVoices;
 };
+
+/// The voice pane's read: the whole settings surface plus the one line the
+/// pane prints -- the app's own sentence, the same one the native page paints.
+export type SettingsVoicesAnswer = SettingsSnapshot & SettingsPaneAnswer;
 
 // One granted folder as the Local host page shows it: the native row's own
 // wording, plus the flags behind it.

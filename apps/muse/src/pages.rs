@@ -1677,26 +1677,103 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 });
             }
             inner.append(&head_row);
+            // Muse 14.1's Settings is ten panes, not one long scroll. The
+            // list names them in the client's own order; a pane backed by a
+            // route asks that route once per press, and the four the pinned
+            // table has no route for say exactly that.
+            // A FlowBox, not a row that clips: ten pills do not fit a narrow
+            // window, so the row takes another line instead of hiding panes
+            // past the edge. The tab whose pane is on screen carries
+            // `current`, the class the shell's page puts on its own pill.
+            let panes = gtk4::FlowBox::new();
+            panes.set_widget_name("settings-panes");
+            panes.set_selection_mode(gtk4::SelectionMode::None);
+            panes.set_homogeneous(false);
+            panes.set_min_children_per_line(1);
+            panes.set_max_children_per_line(10);
+            panes.set_column_spacing(6);
+            panes.set_row_spacing(6);
+            panes.set_halign(gtk4::Align::Fill);
+            panes.set_valign(gtk4::Align::Start);
+            inner.append(&panes);
+            let pane_stack = gtk4::Stack::new();
+            pane_stack.set_widget_name("settings-pane-stack");
+            pane_stack.set_transition_type(gtk4::StackTransitionType::None);
+            inner.append(&pane_stack);
+            let (account_tab, account_pane) =
+                settings_pane(&pane_stack, &panes, "account", "Account");
+            let (activity_tab, activity_pane) =
+                settings_pane(&pane_stack, &panes, "activity", "Activity");
+            let (general_tab, general_pane) =
+                settings_pane(&pane_stack, &panes, "general", "General");
+            let (identity_tab, identity_pane) =
+                settings_pane(&pane_stack, &panes, "identity", "Identity");
+            let (media_tab, media_pane) = settings_pane(&pane_stack, &panes, "media", "Media");
+            let (models_tab, models_pane) = settings_pane(&pane_stack, &panes, "models", "Models");
+            let (notifications_tab, notifications_pane) =
+                settings_pane(&pane_stack, &panes, "notifications", "Notifications");
+            let (privacy_tab, privacy_pane) =
+                settings_pane(&pane_stack, &panes, "privacy", "Privacy");
+            let (spaces_tab, spaces_pane) = settings_pane(&pane_stack, &panes, "spaces", "Spaces");
+            let (voice_tab, voice_pane) = settings_pane(&pane_stack, &panes, "voice", "Voice");
+            pane_stack.set_visible_child_name("pane-account");
+            let pane_tabs = vec![
+                account_tab.clone(),
+                activity_tab.clone(),
+                general_tab.clone(),
+                identity_tab.clone(),
+                media_tab.clone(),
+                models_tab.clone(),
+                notifications_tab.clone(),
+                privacy_tab.clone(),
+                spaces_tab.clone(),
+                voice_tab.clone(),
+            ];
+            for tab in &pane_tabs {
+                let peers = pane_tabs.clone();
+                let current = tab.clone();
+                tab.connect_clicked(move |_| mark_current_pane(&peers, &current));
+            }
+            mark_current_pane(&pane_tabs, &account_tab);
+            // The four route-less panes carry the table's own answer, the same
+            // sentence the shell's Settings page prints.
+            for (slug, pane) in [
+                ("general", &general_pane),
+                ("media", &media_pane),
+                ("notifications", &notifications_pane),
+                ("privacy", &privacy_pane),
+            ] {
+                let note = gtk4::Label::new(Some(SETTINGS_PANE_NO_ROUTE));
+                note.set_widget_name(&format!("settings-pane-{slug}-note"));
+                note.set_wrap(true);
+                note.set_xalign(0.0);
+                note.add_css_class("dim-label");
+                pane.append(&note);
+            }
+            let account_label = settings_pane_read(&account_pane, "account");
+            let activity_label = settings_pane_read(&activity_pane, "activity");
+            let models_label = settings_pane_read(&models_pane, "models");
+            let spaces_label = settings_pane_read(&spaces_pane, "spaces");
             let info = gtk4::Label::new(None);
             info.set_widget_name("settings-info");
             info.set_wrap(true);
             info.set_xalign(0.0);
-            inner.append(&info);
+            account_pane.append(&info);
             let updates_title = gtk4::Label::new(Some("Updates"));
             updates_title.set_widget_name("updates-title");
             updates_title.set_xalign(0.0);
-            inner.append(&updates_title);
+            general_pane.append(&updates_title);
             let updates_status = gtk4::Label::new(None);
             updates_status.set_widget_name("updates-status");
             updates_status.set_wrap(true);
             updates_status.set_xalign(0.0);
-            inner.append(&updates_status);
+            general_pane.append(&updates_status);
             let check = gtk4::Button::with_label("Check for updates");
             check.set_widget_name("updates-check");
-            inner.append(&check);
+            general_pane.append(&check);
             let action = gtk4::Button::with_label("Download update");
             action.set_widget_name("updates-action");
-            inner.append(&action);
+            general_pane.append(&action);
             let ctx_check = ctx.clone();
             let page_weak = inner.downgrade();
             check.connect_clicked(move |_| {
@@ -1719,17 +1796,17 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let voices_title = gtk4::Label::new(Some("Voice"));
             voices_title.set_widget_name("settings-voices-title");
             voices_title.set_xalign(0.0);
-            inner.append(&voices_title);
+            voice_pane.append(&voices_title);
             let voices_status = gtk4::Label::new(None);
             voices_status.set_widget_name("settings-voices-status");
             voices_status.set_wrap(true);
             voices_status.set_xalign(0.0);
-            inner.append(&voices_status);
+            voice_pane.append(&voices_status);
             let voices_rows = gtk4::Label::new(None);
             voices_rows.set_widget_name("settings-voices-rows");
             voices_rows.set_wrap(true);
             voices_rows.set_xalign(0.0);
-            inner.append(&voices_rows);
+            voice_pane.append(&voices_rows);
             // The page's controls are grouped by what a press does: reads
             // under Account reads, reversible writes under Maintenance, and
             // the two armed wipes under Destructive actions. Each section
@@ -1740,21 +1817,21 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             reads_title.set_xalign(0.0);
             reads_title.add_css_class("heading");
             reads_section.append(&reads_title);
-            inner.append(&reads_section);
+            account_pane.append(&reads_section);
             let maintenance_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
             maintenance_section.set_widget_name("settings-maintenance");
             let maintenance_title = gtk4::Label::new(Some("Maintenance"));
             maintenance_title.set_xalign(0.0);
             maintenance_title.add_css_class("heading");
             maintenance_section.append(&maintenance_title);
-            inner.append(&maintenance_section);
+            general_pane.append(&maintenance_section);
             let destructive_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
             destructive_section.set_widget_name("settings-destructive");
             let destructive_title = gtk4::Label::new(Some("Destructive actions"));
             destructive_title.set_xalign(0.0);
             destructive_title.add_css_class("heading");
             destructive_section.append(&destructive_title);
-            inner.append(&destructive_section);
+            general_pane.append(&destructive_section);
             // Two account signals, read one press at a time: the invite
             // badge counters and the training preference.
             let signals = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -1892,16 +1969,16 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let onboarding_title = gtk4::Label::new(Some("Onboarding and chat state"));
             onboarding_title.set_xalign(0.0);
             onboarding_title.add_css_class("dim-label");
-            reads_section.append(&onboarding_title);
+            identity_pane.append(&onboarding_title);
             let onboarding_state_read = gtk4::Button::with_label("Onboarding state");
             onboarding_state_read.set_widget_name("settings-onboarding-state-read");
             onboarding_state_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&onboarding_state_read);
+            identity_pane.append(&onboarding_state_read);
             let onboarding_state_label = gtk4::Label::new(Some("Not read yet."));
             onboarding_state_label.set_widget_name("settings-onboarding-state");
             onboarding_state_label.set_xalign(0.0);
             onboarding_state_label.add_css_class("dim-label");
-            reads_section.append(&onboarding_state_label);
+            identity_pane.append(&onboarding_state_label);
             connect_account_read(
                 &onboarding_state_read,
                 ctx,
@@ -1919,41 +1996,31 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let identity_read = gtk4::Button::with_label("Assistant names");
             identity_read.set_widget_name("settings-onboarding-identity-read");
             identity_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&identity_read);
+            identity_pane.append(&identity_read);
             let identity_label = gtk4::Label::new(Some("Not read yet."));
             identity_label.set_widget_name("settings-onboarding-identity");
             identity_label.set_xalign(0.0);
             identity_label.set_wrap(true);
             identity_label.add_css_class("dim-label");
-            reads_section.append(&identity_label);
+            identity_pane.append(&identity_label);
             connect_account_read(
                 &identity_read,
                 ctx,
                 &identity_label,
                 SignalRead::OnboardingIdentity,
                 |client| client.onboarding_identity(),
-                |identity| {
-                    format!(
-                        "{} names, e.g. {}",
-                        identity.name_count,
-                        identity
-                            .assistant_names
-                            .first()
-                            .map(String::as_str)
-                            .unwrap_or("none")
-                    )
-                },
+                settings_identity_line,
             );
             let questions_read = gtk4::Button::with_label("Onboarding questions");
             questions_read.set_widget_name("settings-onboarding-questions-read");
             questions_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&questions_read);
+            identity_pane.append(&questions_read);
             let questions_label = gtk4::Label::new(Some("Not read yet."));
             questions_label.set_widget_name("settings-onboarding-questions");
             questions_label.set_xalign(0.0);
             questions_label.set_wrap(true);
             questions_label.add_css_class("dim-label");
-            reads_section.append(&questions_label);
+            identity_pane.append(&questions_label);
             connect_account_read(
                 &questions_read,
                 ctx,
@@ -1975,13 +2042,13 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let tasks_read = gtk4::Button::with_label("Onboarding tasks");
             tasks_read.set_widget_name("settings-onboarding-tasks-read");
             tasks_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&tasks_read);
+            identity_pane.append(&tasks_read);
             let tasks_label = gtk4::Label::new(Some("Not read yet."));
             tasks_label.set_widget_name("settings-onboarding-tasks");
             tasks_label.set_xalign(0.0);
             tasks_label.set_wrap(true);
             tasks_label.add_css_class("dim-label");
-            reads_section.append(&tasks_label);
+            identity_pane.append(&tasks_label);
             connect_account_read(
                 &tasks_read,
                 ctx,
@@ -1999,13 +2066,13 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let variants_read = gtk4::Button::with_label("Onboarding variants");
             variants_read.set_widget_name("settings-onboarding-variants-read");
             variants_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&variants_read);
+            identity_pane.append(&variants_read);
             let variants_label = gtk4::Label::new(Some("Not read yet."));
             variants_label.set_widget_name("settings-onboarding-variants");
             variants_label.set_xalign(0.0);
             variants_label.set_wrap(true);
             variants_label.add_css_class("dim-label");
-            reads_section.append(&variants_label);
+            identity_pane.append(&variants_label);
             connect_account_read(
                 &variants_read,
                 ctx,
@@ -2027,12 +2094,12 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let themes_read = gtk4::Button::with_label("Chat theme");
             themes_read.set_widget_name("settings-chat-themes-read");
             themes_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&themes_read);
+            identity_pane.append(&themes_read);
             let themes_label = gtk4::Label::new(Some("Not read yet."));
             themes_label.set_widget_name("settings-chat-themes");
             themes_label.set_xalign(0.0);
             themes_label.add_css_class("dim-label");
-            reads_section.append(&themes_label);
+            identity_pane.append(&themes_label);
             connect_account_read(
                 &themes_read,
                 ctx,
@@ -2060,12 +2127,12 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let unread_read = gtk4::Button::with_label("Unread count");
             unread_read.set_widget_name("settings-chat-unread-read");
             unread_read.set_halign(gtk4::Align::Start);
-            reads_section.append(&unread_read);
+            identity_pane.append(&unread_read);
             let unread_label = gtk4::Label::new(Some("Not read yet."));
             unread_label.set_widget_name("settings-chat-unread");
             unread_label.set_xalign(0.0);
             unread_label.add_css_class("dim-label");
-            reads_section.append(&unread_label);
+            identity_pane.append(&unread_label);
             connect_account_read(
                 &unread_read,
                 ctx,
@@ -2074,8 +2141,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 |client| client.chat_unread(),
                 |unread| format!("{} unread on the newest thread", unread.unread_count),
             );
+            let voice_label = settings_pane_read(&voice_pane, "voice");
             let sign_out = gtk4::Button::with_label("Sign out");
-            inner.append(&sign_out);
+            account_pane.append(&sign_out);
             let show_signin = ctx.show_signin.clone();
             sign_out.connect_clicked(move |_| {
                 // The native press keeps its silence: the panel has no notice
@@ -2085,6 +2153,58 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 }
                 show_signin();
             });
+            // Each route-backed pane reads its own route on the press that
+            // shows it: one request per press, the rule every control on this
+            // page keeps. The four route-less panes are not connected to
+            // anything, because there is nothing to ask.
+            connect_account_read(
+                &account_tab,
+                ctx,
+                &account_label,
+                SignalRead::AccountIdentity,
+                |client| client.identity(),
+                settings_account_line,
+            );
+            connect_account_read(
+                &activity_tab,
+                ctx,
+                &activity_label,
+                SignalRead::ActivityLog,
+                |client| client.activity_log(),
+                settings_activity_line,
+            );
+            connect_account_read(
+                &identity_tab,
+                ctx,
+                &identity_label,
+                SignalRead::OnboardingIdentity,
+                |client| client.onboarding_identity(),
+                settings_identity_line,
+            );
+            connect_account_read(
+                &models_tab,
+                ctx,
+                &models_label,
+                SignalRead::Models,
+                |client| client.model_get(),
+                settings_models_line,
+            );
+            connect_account_read(
+                &spaces_tab,
+                ctx,
+                &spaces_label,
+                SignalRead::Spaces,
+                |client| client.artifacts(),
+                settings_spaces_line,
+            );
+            connect_account_read(
+                &voice_tab,
+                ctx,
+                &voice_label,
+                SignalRead::Voices,
+                |client| client.voices(),
+                |voices| settings_voices_line(voices.voices.len()),
+            );
         }
         "localhost" => {
             // The ninth page of the web UI port and S2's last. The host already
@@ -7701,6 +7821,9 @@ pub(crate) struct HeldSettings {
     /// The voice picker's held inventory: read-only, so the page names voices
     /// without ever selecting one.
     pub voices: HeldVoices,
+    /// The sentence the four route-less panes print, so both surfaces say the
+    /// service's reason in the same words
+    pub pane_note: String,
 }
 
 thread_local! {
@@ -7753,6 +7876,7 @@ pub(crate) fn settings_snapshot() -> HeldSettings {
         updates,
         policy: SETTINGS_POLICY.with(|store| store.borrow().clone()),
         voices: voices_snapshot(),
+        pane_note: SETTINGS_PANE_NO_ROUTE.to_owned(),
     }
 }
 
@@ -13093,6 +13217,109 @@ pub(crate) mod tests {
                 "the {expected:?} read is not replayed"
             );
         }
+        // Muse 14.1's ten panes: pressing one shows its body, and a pane with
+        // a route behind it asks that route once -- no preload, no replay.
+        let pane_stack = find_widget(settings_page.upcast_ref(), "settings-pane-stack")
+            .and_then(|widget| widget.downcast::<gtk4::Stack>().ok())
+            .expect("settings holds its pane stack");
+        let pane_reads = [
+            ("account", Some(SignalRead::AccountIdentity)),
+            ("activity", Some(SignalRead::ActivityLog)),
+            ("general", None),
+            ("identity", Some(SignalRead::OnboardingIdentity)),
+            ("media", None),
+            ("models", Some(SignalRead::Models)),
+            ("notifications", None),
+            ("privacy", None),
+            ("spaces", Some(SignalRead::Spaces)),
+            ("voice", Some(SignalRead::Voices)),
+        ];
+        // The pressed pane's tab carries `current` -- the class the shell's
+        // page puts on its own pill -- and the other nine drop it, so one tab,
+        // not ten, says which pane is on screen.
+        let pane_button = |slug: &str| {
+            find_widget(settings_page.upcast_ref(), &format!("settings-pane-{slug}"))
+                .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                .unwrap_or_else(|| panic!("settings offers the {slug} pane"))
+        };
+        let pane_slugs: Vec<&str> = pane_reads.iter().map(|(slug, _)| *slug).collect();
+        // The panes whose read paints one line of its own; Identity's read
+        // lands on the onboarding labels the page already carried.
+        let pane_lines = ["account", "activity", "models", "spaces", "voice"];
+        for (slug, read) in pane_reads {
+            if pane_lines.contains(&slug) {
+                // A pane that has a route says so before its press answers:
+                // the line is "Not read yet.", never a made-up list.
+                let line = find_widget(
+                    settings_page.upcast_ref(),
+                    &format!("settings-pane-{slug}-label"),
+                )
+                .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+                .unwrap_or_else(|| panic!("the {slug} pane has a line label"));
+                assert_eq!(
+                    line.text().as_str(),
+                    "Not read yet.",
+                    "the {slug} pane says it has not read its route yet"
+                );
+            }
+            let button = pane_button(slug);
+            button.emit_clicked();
+            for other in &pane_slugs {
+                assert_eq!(
+                    pane_button(other).has_css_class("current"),
+                    *other == slug,
+                    "the {slug} press marks {other}'s tab only when it is the pane shown"
+                );
+            }
+            assert_eq!(
+                pane_stack.visible_child_name().map(|name| name.to_string()),
+                Some(format!("pane-{slug}")),
+                "pressing {slug} shows its body"
+            );
+            let recorded = take_signal_reads();
+            match read {
+                Some(expected) => assert_eq!(
+                    recorded,
+                    vec![expected],
+                    "one {slug} press sends exactly one {expected:?} read"
+                ),
+                None => assert!(
+                    recorded.is_empty(),
+                    "the route-less {slug} pane asks nothing"
+                ),
+            }
+            assert!(
+                take_signal_reads().is_empty(),
+                "the {slug} pane's read is not replayed"
+            );
+            if read.is_none() {
+                let note = find_widget(
+                    settings_page.upcast_ref(),
+                    &format!("settings-pane-{slug}-note"),
+                )
+                .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+                .unwrap_or_else(|| panic!("the {slug} pane states its reason"));
+                assert_eq!(
+                    note.text().as_str(),
+                    SETTINGS_PANE_NO_ROUTE,
+                    "the {slug} pane prints the table's own reason"
+                );
+            }
+        }
+
+        // The row wraps rather than clipping: at a narrow width the ten tabs
+        // need more rows, and at a wide one they still fit on one.
+        let panes = find_widget(settings_page.upcast_ref(), "settings-panes")
+            .and_then(|widget| widget.downcast::<gtk4::FlowBox>().ok())
+            .expect("settings holds its pane row");
+        let (_, wide, ..) = panes.measure(gtk4::Orientation::Vertical, 4000);
+        let (_, narrow, ..) = panes.measure(gtk4::Orientation::Vertical, 240);
+        assert!(
+            narrow > wide,
+            "the pane row takes more height at 240 px ({narrow} px) than at \
+             4000 px ({wide} px), so it wraps instead of clipping"
+        );
+
         let billing_read = find_widget(settings_page.upcast_ref(), "settings-billing-read")
             .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
             .expect("settings offers Plan and billing");
@@ -13174,6 +13401,9 @@ pub(crate) mod tests {
         let reads_section = section("settings-reads");
         let maintenance_section = section("settings-maintenance");
         let destructive_section = section("settings-destructive");
+        // The onboarding and chat-state reads sit on the Identity pane, which
+        // is where 14.1 shows them; the rest stay on the Account pane.
+        let identity_pane = section("settings-pane-identity-body");
         let inside = |control: &gtk4::Widget, section: &gtk4::Box| {
             let mut cursor = control.parent();
             while let Some(node) = cursor {
@@ -13185,7 +13415,7 @@ pub(crate) mod tests {
             false
         };
         for (name, expected) in [
-            ("settings-onboarding-state-read", &reads_section),
+            ("settings-onboarding-state-read", &identity_pane),
             ("settings-system-read", &reads_section),
             ("settings-theme-set", &maintenance_section),
             ("settings-memory-consolidate", &maintenance_section),
@@ -15636,6 +15866,11 @@ pub(crate) enum ConnectorWrite {
 /// recorded so a widget test can count presses without a live account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignalRead {
+    AccountIdentity,
+    ActivityLog,
+    Models,
+    Spaces,
+    Voices,
     Channels,
     Billing,
     InviteBadge,
@@ -15648,6 +15883,119 @@ pub(crate) enum SignalRead {
     ChatThemes,
     ChatUnread,
     System(&'static str),
+}
+
+/// The reason the four route-less Settings panes give, word for word on both
+/// surfaces. It is the pinned table's answer, not the port's guess: that table
+/// carries no route for them, so there is nothing to read and nothing to flip.
+pub(crate) const SETTINGS_PANE_NO_ROUTE: &str =
+    "No route in the pinned 258-route table: the service exposes no account setting for this pane.";
+
+/// One Settings pane's tab and body: selecting the tab shows the body in the
+/// page's stack. The press that selects a route-backed pane is also the press
+/// that reads its route -- one request, never a preload.
+fn settings_pane(
+    stack: &gtk4::Stack,
+    panes: &gtk4::FlowBox,
+    slug: &'static str,
+    label: &str,
+) -> (gtk4::Button, gtk4::Box) {
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    body.set_widget_name(&format!("settings-pane-{slug}-body"));
+    body.add_css_class("settings-pane");
+    stack.add_named(&body, Some(&format!("pane-{slug}")));
+    let button = gtk4::Button::with_label(label);
+    button.set_widget_name(&format!("settings-pane-{slug}"));
+    button.add_css_class("settings-pane-tab");
+    panes.append(&button);
+    let stack_for_press = stack.clone();
+    let target = format!("pane-{slug}");
+    button.connect_clicked(move |_| {
+        stack_for_press.set_visible_child_name(&target);
+    });
+    (button, body)
+}
+
+/// The line a route-backed pane paints: "Not read yet." until the press that
+/// opens the pane has answered, and the app's projected sentence after.
+fn settings_pane_read(pane: &gtk4::Box, slug: &str) -> gtk4::Label {
+    let label = gtk4::Label::new(Some("Not read yet."));
+    label.set_widget_name(&format!("settings-pane-{slug}-label"));
+    label.set_wrap(true);
+    label.set_xalign(0.0);
+    label.add_css_class("dim-label");
+    pane.append(&label);
+    label
+}
+
+/// Each route-backed Settings pane's sentence: the native read closures paint
+/// these, and so do the shell's workers, so one sentence cannot exist in two
+/// versions. The voice line once did -- with a trailing period in the shell
+/// only.
+pub(crate) fn settings_account_line(identity: &muse_account::AccountIdentity) -> String {
+    format!("Signed in as {}", identity.identity_name)
+}
+
+pub(crate) fn settings_activity_line(activity: &muse_account::ActivitySnapshot) -> String {
+    let events: u32 = activity.days.iter().map(|day| day.count).sum();
+    format!(
+        "{} day(s) of activity, {} event(s)",
+        activity.days.len(),
+        events
+    )
+}
+
+pub(crate) fn settings_identity_line(identity: &muse_account::OnboardingIdentity) -> String {
+    format!(
+        "{} names, e.g. {}",
+        identity.name_count,
+        identity
+            .assistant_names
+            .first()
+            .map(String::as_str)
+            .unwrap_or("none")
+    )
+}
+
+pub(crate) fn settings_models_line(info: &muse_account::ModelInfo) -> String {
+    let selected = info
+        .selected_model
+        .clone()
+        .unwrap_or_else(|| "none".to_owned());
+    let name = info
+        .display_name
+        .clone()
+        .unwrap_or_else(|| selected.clone());
+    format!(
+        "Selected {name} ({selected}); {} listed",
+        info.available_models.len()
+    )
+}
+
+pub(crate) fn settings_spaces_line(list: &muse_account::ArtifactList) -> String {
+    let spaces = list
+        .artifacts
+        .iter()
+        .filter(|row| row.target_kind.as_deref() == Some("space"))
+        .count();
+    format!("{spaces} space(s) in the listing")
+}
+
+pub(crate) fn settings_voices_line(count: usize) -> String {
+    format!("{count} voice(s) listed")
+}
+
+/// The tab whose pane is on screen carries `current`, the class the shell's
+/// page puts on its own pill; the other nine drop it, so one tab names the
+/// pane instead of ten looking alike.
+fn mark_current_pane(tabs: &[gtk4::Button], current: &gtk4::Button) {
+    for tab in tabs {
+        if tab == current {
+            tab.add_css_class("current");
+        } else {
+            tab.remove_css_class("current");
+        }
+    }
 }
 
 /// The desktop/agent-VM reads the port can reach, in the order the

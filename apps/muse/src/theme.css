@@ -730,6 +730,33 @@ textview placeholder {
     color: @hub_text;
 }
 
+/* The Settings pane pills. The shell's page draws the same row, and the pane
+ * on screen carries the accent hairline and tint there; natively the tab you
+ * pressed takes the class `current`, so neither surface leaves ten identical
+ * tabs to guess the current pane from. */
+.settings-pane-tab {
+    border-radius: 999px;
+    min-height: 28px;
+    padding: 0 14px;
+    border: 1px solid @hub_hairline;
+    background: transparent;
+    box-shadow: none;
+    color: @hub_text_muted;
+}
+
+.settings-pane-tab:hover {
+    border-color: @hub_hairline_light;
+    background-color: alpha(@hub_text, 0.055);
+    color: @hub_text;
+}
+
+.settings-pane-tab.current,
+.settings-pane-tab.current:hover {
+    border-color: @hub_accent_border;
+    background-color: @hub_accent_tint;
+    color: @hub_text;
+}
+
 /* Rows: the web's 56px pitch with a 32px tile at the head. */
 .muse-panel row {
     min-height: 56px;

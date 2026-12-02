@@ -934,6 +934,16 @@ with calls and dictation unbuilt rather than unconfirmed.
 
 ## Open work — Nov 13, 2026
 
+_Status, Dec 2, 2026: the code side of this list is settled. `docs/feature-parity.md`
+carries a verdict for each of the pinned table's 258 routes (115 implemented, 143
+blocked-external or not applicable, 0 reachable, 0 open), and the Settings panes shipped
+that day. What the bullets below still describe is not an unbuilt control: it is live
+evidence that needs the owner's seat, account or word (the Flatpak install on a real seat,
+the browser task-id probe after a browser-using run, one live approval and one revocation,
+an approval-gated `files.create_text`, the systemd user unit across a reboot, the first
+presses on his laptop) or a write shape the service has never published (the policy and
+connector PATCH bodies, drag-and-drop's send contract)._
+
 _The previous "next three actions" are folded into the groups below: the P2 and P3 live
 presses are in the live-proof group, and the P5 export probe is in the buildable group._
 

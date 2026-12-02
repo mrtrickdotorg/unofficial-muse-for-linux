@@ -677,6 +677,12 @@ pub(crate) enum Fetched {
     Tasks(HeldTasks),
     /// The read-only voice inventory, as the Settings page holds it.
     Voices(crate::pages::HeldVoices),
+    /// One Settings pane's read, already projected to the single line both
+    /// surfaces print. The command is the reply's own argument, so it is not
+    /// carried here a second time.
+    SettingsPane {
+        line: String,
+    },
     /// The account's payment-method inventory, as the billing read names it.
     Billing(Vec<muse_account::PaymentMethod>),
     /// One space's share answer: the service's own words, including the
@@ -940,6 +946,39 @@ fn fresh_voices(client: Option<AccountClient>) -> Receiver<Fetched> {
         let _ = sender.send(fetched);
     });
     receiver
+}
+
+/// One Settings pane's read on a worker thread: the route the pane names, and
+/// the formatter the native page's own read paints, so both surfaces print one
+/// sentence. No pane here writes.
+fn fresh_settings_pane<T: Send + 'static>(
+    client: Option<AccountClient>,
+    read: fn(AccountClient) -> Result<T, muse_account::AccountError>,
+    line: fn(&T) -> String,
+) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match read(client) {
+                Ok(payload) => Fetched::SettingsPane {
+                    line: line(&payload),
+                },
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// The voice pane's answer: the settings snapshot the inventory is painted
+/// from, plus the one line the pane prints -- the formatter the native page's
+/// own read paints.
+fn voices_pane_reply(voice_count: usize) -> serde_json::Value {
+    let mut reply = settings_reply(&crate::pages::settings_snapshot());
+    reply["line"] = serde_json::json!(crate::pages::settings_voices_line(voice_count));
+    reply
 }
 
 /// Read the account's payment-method inventory on a worker thread: one GET,
@@ -2370,6 +2409,34 @@ pub(crate) fn handle_command_with(
         // The wallet's own read: one GET on a worker thread, and the reply
         // carries the rows beside the sentence both windows print.
         "settings.billing" => Answer::Later(fresh_billing(client)),
+        // The panes that have a route behind them: one read each, on the press
+        // that opens the pane. The reply is one projected line, never a raw
+        // payload; the route-less panes' reason travels in the snapshot.
+        "settings.account" => Answer::Later(fresh_settings_pane(
+            client,
+            |client: AccountClient| client.identity(),
+            crate::pages::settings_account_line,
+        )),
+        "settings.activity" => Answer::Later(fresh_settings_pane(
+            client,
+            |client: AccountClient| client.activity_log(),
+            crate::pages::settings_activity_line,
+        )),
+        "settings.identity" => Answer::Later(fresh_settings_pane(
+            client,
+            |client: AccountClient| client.onboarding_identity(),
+            crate::pages::settings_identity_line,
+        )),
+        "settings.models" => Answer::Later(fresh_settings_pane(
+            client,
+            |client: AccountClient| client.model_get(),
+            crate::pages::settings_models_line,
+        )),
+        "settings.spaces" => Answer::Later(fresh_settings_pane(
+            client,
+            |client: AccountClient| client.artifacts(),
+            crate::pages::settings_spaces_line,
+        )),
         // The app's one sign-out press, whichever surface makes it.
         "settings.sign_out" => route_answer(routes.map(|routes| (routes.sign_out)())),
         // The host polls its own controller every 250 ms and the native paint
@@ -3497,6 +3564,7 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
             })
         }
         Fetched::Voices(held) => {
+            let voice_count = held.voices.len();
             crate::pages::voices_cache(held);
             crate::pages::repaint_settings_voices();
             crate::webui::settings_voices_changed();
@@ -3506,7 +3574,11 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 crate::pages::voices_snapshot().suggested.len(),
                 started.elapsed().as_millis()
             );
-            settings_reply(&crate::pages::settings_snapshot())
+            voices_pane_reply(voice_count)
+        }
+        Fetched::SettingsPane { line } => {
+            eprintln!("muse webui: {command} read the settings pane: {line}");
+            serde_json::json!({ "ok": true, "line": line })
         }
         Fetched::Threads(held) => {
             crate::pages::threads_cache(held.clone());
@@ -4354,6 +4426,95 @@ mod tests {
     use super::*;
     use muse_account::ListingItem;
 
+    /// The pane sentences are one text for both surfaces: the native read
+    /// closures paint `pages::settings_*_line`, and the shell's voice answer
+    /// takes the same formatter. The voice line used to be rebuilt in the
+    /// shell, with a trailing period the native page never printed, and the
+    /// singular case is the one a hand-written copy gets wrong.
+    #[test]
+    fn the_settings_pane_sentences_are_one_text_for_both_surfaces() {
+        use crate::pages::{
+            settings_account_line, settings_activity_line, settings_identity_line,
+            settings_models_line, settings_spaces_line, settings_voices_line,
+        };
+        let identity = muse_account::AccountIdentity {
+            identity_name: "Lotus".into(),
+            vm_id: "vm-1".into(),
+        };
+        assert_eq!(settings_account_line(&identity), "Signed in as Lotus");
+
+        let activity = muse_account::ActivitySnapshot {
+            days: vec![
+                muse_account::ActivityDay {
+                    count: 3,
+                    ..Default::default()
+                },
+                muse_account::ActivityDay {
+                    count: 4,
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            settings_activity_line(&activity),
+            "2 day(s) of activity, 7 event(s)"
+        );
+
+        let onboarding = muse_account::OnboardingIdentity {
+            assistant_names: vec!["Ada".into()],
+            name_count: 4,
+        };
+        assert_eq!(settings_identity_line(&onboarding), "4 names, e.g. Ada");
+        let blank = muse_account::OnboardingIdentity {
+            assistant_names: Vec::new(),
+            name_count: 0,
+        };
+        assert_eq!(settings_identity_line(&blank), "0 names, e.g. none");
+
+        let model = muse_account::ModelInfo {
+            generation: None,
+            selected_model: Some("auto/auto".into()),
+            default_model: None,
+            available_models: vec![muse_account::ModelOption {
+                id: "auto/auto".into(),
+                display_name: Some("Auto".into()),
+            }],
+            display_name: Some("Auto".into()),
+        };
+        assert_eq!(
+            settings_models_line(&model),
+            "Selected Auto (auto/auto); 1 listed"
+        );
+
+        let spaces = muse_account::ArtifactList {
+            artifacts: vec![
+                muse_account::ArtifactSummary {
+                    target_kind: Some("space".into()),
+                    ..Default::default()
+                },
+                muse_account::ArtifactSummary {
+                    target_kind: Some("file".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(settings_spaces_line(&spaces), "1 space(s) in the listing");
+
+        // The voice pane's answer is the native half's text, at one voice and
+        // at two, so neither a stale copy nor a pluralised variant can creep
+        // back into the shell.
+        assert_eq!(settings_voices_line(1), "1 voice(s) listed");
+        assert_eq!(settings_voices_line(2), "2 voice(s) listed");
+        for count in [1usize, 2] {
+            assert_eq!(
+                voices_pane_reply(count)["line"],
+                serde_json::json!(settings_voices_line(count)),
+                "the shell's voice line for {count} voice(s) is the native page's"
+            );
+        }
+    }
+
     fn summary(title: &str, pinned: bool) -> ArtifactSummary {
         ArtifactSummary {
             artifact_ref: "ref".into(),
@@ -4582,6 +4743,7 @@ mod tests {
             Fetched::Mail(..) => panic!("a library read must not answer with mail"),
             Fetched::Contacts(..) => panic!("a library read must not answer with contacts"),
             Fetched::Notes(..) => panic!("a library read must not answer with notes"),
+            Fetched::SettingsPane { .. } => panic!("a library read must not answer a pane read"),
             Fetched::Billing(..) => panic!("a library read must not answer with billing"),
         }
         let request = server.join().expect("server");
@@ -5238,6 +5400,7 @@ mod tests {
             Fetched::Mail(..) => panic!("no client, no mail"),
             Fetched::Contacts(..) => panic!("no client, no contacts"),
             Fetched::Notes(..) => panic!("no client, no notes"),
+            Fetched::SettingsPane { .. } => panic!("a voice read must not answer a pane read"),
             Fetched::Billing(..) => panic!("no client, no billing"),
         }
     }
@@ -5286,6 +5449,7 @@ mod tests {
             Fetched::Mail(..) => panic!("a wallet read must not answer with mail"),
             Fetched::Contacts(..) => panic!("a wallet read must not answer with contacts"),
             Fetched::Notes(..) => panic!("a wallet read must not answer with notes"),
+            Fetched::SettingsPane { .. } => panic!("a wallet read must not answer a pane read"),
         }
     }
 

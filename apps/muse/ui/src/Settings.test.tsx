@@ -69,6 +69,25 @@ const bootPayload = (
 
 const policyRows = () => document.querySelectorAll(".policy-row").length;
 
+/// Muse 14.1's panes, in the client's own order: the page shows one at a time,
+/// so a test opens the pane it is about instead of assuming a long page.
+const PANE_NAMES = [
+  "Account",
+  "Activity",
+  "General",
+  "Identity",
+  "Media",
+  "Models",
+  "Notifications",
+  "Privacy",
+  "Spaces",
+  "Voice",
+];
+
+const openPane = (name: string) => {
+  fireEvent.click(screen.getByRole("button", { name }));
+};
+
 describe("the Settings web page", () => {
   it("opens on the link, updater and policy the native pages hold", async () => {
     const held = bootPayload();
@@ -82,6 +101,8 @@ describe("the Settings web page", () => {
       screen.getByText("/home/phendrick/.local/share/muse/account-bridge/.venv/bin/python"),
     ).toBeInTheDocument();
     expect(screen.getByText("/run/user/1002/muse-session")).toBeInTheDocument();
+    // The policy rows live on the General pane; opening it asks nothing.
+    openPane("General");
     expect(
       screen.getByText("connector_default"),
     ).toBeInTheDocument();
@@ -103,6 +124,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     expect(
       screen.getByText("Updates come from the rolling AppImage release."),
     ).toBeInTheDocument();
@@ -113,6 +135,7 @@ describe("the Settings web page", () => {
     expect(screen.queryByRole("button", { name: /download update|restart to update/i })).not.toBeInTheDocument();
     // The link is this window's to clear: the app's own press, offered here
     // rather than left on the native page.
+    openPane("Account");
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   });
 
@@ -134,6 +157,7 @@ describe("the Settings web page", () => {
 
     // The app's own line, with nothing appended: the staged state is named by
     // the button the page offers, as the native card does.
+    openPane("General");
     expect(
       screen.getByText("Updates come from the rolling AppImage release."),
     ).toBeInTheDocument();
@@ -157,6 +181,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     expect(screen.getByText("Up to date (build 62ce6e3).")).toBeInTheDocument();
   });
 
@@ -184,6 +209,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     expect(
       screen.getByText(/has not read policy settings in this session/),
     ).toBeInTheDocument();
@@ -205,6 +231,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     expect(await screen.findByText(/has not read policy settings/)).toBeInTheDocument();
     // One read on open: an unread policy is a state to show, not a reason to
     // poll, so the page registers the hook the app's paint calls instead.
@@ -253,6 +280,7 @@ describe("the Settings web page", () => {
     // "busy" answer and would otherwise sit on it. The line is the app's own
     // status, word for word -- the page adds no "checking now" clause the
     // native card does not have.
+    openPane("General");
     expect(
       await screen.findByText("Checking for updates…"),
     ).toBeInTheDocument();
@@ -290,6 +318,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     fireEvent.click(await screen.findByRole("button", { name: "Set to auto_allow" }));
     // While the app has not answered, the press has become a wait: the whole
     // policy section is one settings change at a time, as the panel's ticket is.
@@ -319,6 +348,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     fireEvent.click(await screen.findByRole("button", { name: "Set to auto_allow" }));
     expect(
       await screen.findByText("Another settings change is already in flight."),
@@ -341,6 +371,7 @@ describe("the Settings web page", () => {
 
     // The first press arms the row, the native panel's own rule; nothing is
     // written yet.
+    openPane("General");
     fireEvent.click(await screen.findByRole("button", { name: "Reset" }));
     expect(screen.getByRole("button", { name: "Confirm reset" })).toBeInTheDocument();
     expect(commands).not.toContain("settings.connector.reset");
@@ -367,6 +398,7 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    openPane("General");
     expect(screen.getByText("Link your account first.")).toBeInTheDocument();
   });
 
@@ -427,6 +459,9 @@ describe("the Settings web page", () => {
 
     render(<Settings />);
 
+    // The voice inventory is the Voice pane's, and opening the pane is the
+    // press that re-reads it: one request.
+    openPane("Voice");
     expect(
       screen.getByRole("heading", { name: "Voice", level: 2 }),
     ).toBeInTheDocument();
@@ -441,7 +476,7 @@ describe("the Settings web page", () => {
     expect(screen.getByText("Feminine, American, Friendly, Warm")).toBeInTheDocument();
     // The suggested row and the current row both carry the service's name.
     expect(screen.getAllByText(/Gentle Snowdrift/).length).toBeGreaterThan(0);
-    expect(commands).toEqual(["settings.snapshot"]);
+    expect(commands).toEqual(["settings.snapshot", "settings.voices"]);
   });
 
   it("narrows the inventory locally, without asking the app", async () => {
@@ -450,6 +485,7 @@ describe("the Settings web page", () => {
     const commands = installChannel(() => ({ ok: true, ...held }));
 
     render(<Settings />);
+    openPane("Voice");
     await waitFor(() => expect(screen.getByText("2 voice(s).")).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText("Filter voices"), {
@@ -460,7 +496,7 @@ describe("the Settings web page", () => {
     expect(screen.getByText("Aria")).toBeInTheDocument();
     expect(screen.queryByText("Feminine, American, Gentle")).not.toBeInTheDocument();
     // Narrowing is this window's own work: no command goes out for it.
-    expect(commands).toEqual(["settings.snapshot"]);
+    expect(commands).toEqual(["settings.snapshot", "settings.voices"]);
   });
 
   it("re-reads the inventory through the app's own route", async () => {
@@ -483,10 +519,13 @@ describe("the Settings web page", () => {
     let calls = 0;
     const commands = installChannel(() => {
       calls += 1;
-      return calls === 1 ? { ok: true, ...held } : { ok: true, ...reread };
+      // The page's own open, then the Voice pane's press, still see the held
+      // inventory; the refresh press is the one that reads again.
+      return calls <= 2 ? { ok: true, ...held } : { ok: true, ...reread };
     });
 
     render(<Settings />);
+    openPane("Voice");
     await waitFor(() => expect(screen.getByText("2 voice(s).")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh voices" }));
@@ -494,7 +533,11 @@ describe("the Settings web page", () => {
     expect(await screen.findByText("1 voice(s).")).toBeInTheDocument();
     expect(screen.getByText("Hi, I'm Aria.")).toBeInTheDocument();
     // One read goes out for one press, and nothing else does.
-    expect(commands).toEqual(["settings.snapshot", "settings.voices"]);
+    expect(commands).toEqual([
+      "settings.snapshot",
+      "settings.voices",
+      "settings.voices",
+    ]);
   });
 
   it("names an unread inventory instead of claiming there are no voices", async () => {
@@ -513,6 +556,7 @@ describe("the Settings web page", () => {
     }));
 
     render(<Settings />);
+    openPane("Voice");
 
     expect(
       await screen.findByText("The service did not answer the voice list."),
@@ -579,5 +623,89 @@ describe("the Settings web page", () => {
         "This page has not read the account's payment methods yet, so it is not claiming there are none.",
       ),
     ).toBeInTheDocument();
+  });
+
+  // The not-yet-read state is the pane's own honesty: until the press's answer
+  // lands the line says so, the answer replaces it, and the press asked once.
+  it("says a route-backed pane has not read yet until its answer lands", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const commands = installChannel(
+      (command) =>
+        command === "settings.snapshot"
+          ? { ok: true, ...bootPayload() }
+          : { ok: true, line: "read settings.models" },
+      undefined,
+      (command) => (command === "settings.models" ? 40 : 0),
+    );
+
+    render(<Settings />);
+    await waitFor(() => expect(commands).toEqual(["settings.snapshot"]));
+    // Account is the pane the page opens on, and it says it has not read yet
+    // until its press answers -- the native page's own starting label.
+    expect(screen.getByText("Not read yet.")).toBeInTheDocument();
+    openPane("Models");
+    expect(screen.getByText("Not read yet.")).toBeInTheDocument();
+    expect(await screen.findByText("read settings.models")).toBeInTheDocument();
+    expect(screen.queryByText("Not read yet.")).not.toBeInTheDocument();
+    expect(commands.filter((seen) => seen === "settings.models")).toHaveLength(1);
+  });
+
+  // Muse 14.1's Settings is ten panes. Each one is reachable here; the six
+  // with a route behind them read it on the press that opens them, exactly
+  // once, and the four without one print the table's reason and ask nothing.
+  it("lists the client's ten panes and reads each one once per press", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const paneNote =
+      "No route in the pinned 258-route table: the service exposes no account setting for this pane.";
+    const commands = installChannel((command) => {
+      if (command === "settings.voices")
+        return { ok: true, ...bootPayload(), line: "2 voice(s) listed" };
+      if (command === "settings.snapshot") return { ok: true, ...bootPayload() };
+      return { ok: true, line: `read ${command}` };
+    });
+
+    render(<Settings />);
+    await waitFor(() => expect(commands).toEqual(["settings.snapshot"]));
+    for (const name of PANE_NAMES) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+
+    const routeBacked: [string, string][] = [
+      ["Account", "settings.account"],
+      ["Activity", "settings.activity"],
+      ["Identity", "settings.identity"],
+      ["Models", "settings.models"],
+      ["Spaces", "settings.spaces"],
+      ["Voice", "settings.voices"],
+    ];
+    for (const [label, command] of routeBacked) {
+      const before = commands.filter((seen) => seen === command).length;
+      openPane(label);
+      await waitFor(() =>
+        expect(commands.filter((seen) => seen === command)).toHaveLength(before + 1),
+      );
+      expect(
+        screen.getByRole("heading", { name: label, level: 2 }),
+      ).toBeInTheDocument();
+      if (command === "settings.voices") {
+        // The voice line is the app's, byte for byte: the page prints the
+        // sentence its answer carried rather than rebuilding one.
+        expect(await screen.findByText("2 voice(s) listed")).toBeInTheDocument();
+      }
+    }
+    // The Account pane paints the line the app projected, not a payload.
+    openPane("Account");
+    expect(await screen.findByText("read settings.account")).toBeInTheDocument();
+
+    for (const label of ["General", "Media", "Notifications", "Privacy"]) {
+      const before = commands.length;
+      openPane(label);
+      expect(
+        screen.getByRole("heading", { name: label, level: 2 }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(paneNote)).toBeInTheDocument();
+      // A pane with no route asks nothing: no command, no toggle.
+      expect(commands).toHaveLength(before);
+    }
   });
 });

@@ -1235,6 +1235,44 @@ button.search-row:focus-visible { border-color: var(--accent-border); }
   margin-bottom: 4px;
 }
 
+/* Muse 14.1's ten Settings panes. The row wraps instead of clipping, so a
+ * narrow window still reaches every pane, and the pane on screen is the pill
+ * the accent marks -- the native page's own `current` class. */
+.settings-panes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 16px 0 22px;
+}
+
+.settings-pane-tab {
+  padding: 8px 15px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.settings-pane-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.settings-pane-tab.current {
+  color: var(--text);
+  border-color: var(--accent-border);
+  background: rgba(255, 255, 255, 0.06);
+}
+
 /* Local host: the host's read model as text. The page is read-only, so a
  * pending card shows the exact path and content and names where the decision
  * lives, rather than offering a press that would bypass the native card. */
