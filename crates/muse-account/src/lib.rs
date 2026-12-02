@@ -139,6 +139,17 @@ pub struct HistoryWindow {
     pub transcript_revision: Option<String>,
 }
 
+/// One model a listing offers: the id a pick names, and the name a composer
+/// prints. The service lists these as objects (`id`, `provider`, `model`,
+/// `context_window_tokens`, `display_name`, `preview_model`); the adapter keeps
+/// the two the picker needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
 /// Selected-model state, the web UI's model.get/model.set shape.
 ///
 /// The service's `generation` wins over anything cached: a caller keeps
@@ -152,7 +163,7 @@ pub struct ModelInfo {
     #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]
-    pub available_models: Vec<String>,
+    pub available_models: Vec<ModelOption>,
     #[serde(default)]
     pub display_name: Option<String>,
 }

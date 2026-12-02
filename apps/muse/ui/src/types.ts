@@ -480,6 +480,25 @@ export type TurnMenu = {
 
 export type ChatComposer = { draft: string; dictating: boolean };
 
+// One model the listing offers: the service's id (what a pick names) and the
+// name the composer prints.
+export type ChatModelOption = {
+  id: string;
+  display_name?: string | null;
+};
+
+// The composer's model picker, as the service last answered it. `selected` is
+// the id a pick names (`auto/auto` on this account); `display_name` is the name
+// the composer prints ("Auto"). `available` may be empty -- that is the
+// service saying it lists no alternatives, and the picker then shows the one
+// selection it holds rather than nothing at all.
+export type ChatModel = {
+  selected?: string | null;
+  display_name?: string | null;
+  available: ChatModelOption[];
+  loaded: boolean;
+};
+
 export type ChatSnapshot = {
   thread?: string | null;
   title: string;
@@ -498,6 +517,9 @@ export type ChatSnapshot = {
   // either one or dictated into the native window, and whether a take is
   // running.
   composer?: { draft: string; dictating: boolean };
+  // The model the app holds, the alternatives the service listed, and the flag
+  // that separates "no listing yet" from "no alternatives".
+  model?: ChatModel;
   rows: ChatRow[];
   loaded: boolean;
   error?: string | null;

@@ -2508,9 +2508,16 @@ pub(crate) fn show_quick_chat(ctx: &Ctx) {
     reply.set_xalign(0.0);
     reply.set_wrap(true);
     reply.set_selectable(true);
-    reply.set_vexpand(true);
     reply.set_valign(gtk4::Align::Start);
-    body.append(&reply);
+    // A long reply must not stretch the surface: the window is compact by
+    // contract, so the reply scrolls inside its slice of it instead of asking
+    // the window for every line the newest turn holds. Without this the window
+    // grew to the height of the whole assistant turn (420x1332 on a long one).
+    let reply_scroll = gtk4::ScrolledWindow::new();
+    reply_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    reply_scroll.set_vexpand(true);
+    reply_scroll.set_child(Some(&reply));
+    body.append(&reply_scroll);
     let note = gtk4::Label::new(None);
     note.set_widget_name("quick-chat-note");
     note.set_xalign(0.0);
@@ -5191,6 +5198,40 @@ pub(crate) fn composer_cache(view: ComposerView) {
 /// them.
 pub(crate) fn composer_view() -> ComposerView {
     COMPOSER.with(|store| store.borrow().clone())
+}
+
+/// The composer's model picker as the service last answered it: the selection
+/// the app holds, the alternatives the listing carried, and whether that answer
+/// has arrived. A shell launch has no native paint to copy, so this cache is the
+/// chat page's only source for the picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ModelView {
+    /// The service's id for the selected model (this account answers
+    /// `auto/auto`): the id a pick names and the one the change guard compares.
+    pub selected: Option<String>,
+    /// The name the service gives that selection ("Auto"); the composer prints
+    /// this, the way the shipped client's own picker does.
+    pub display_name: Option<String>,
+    /// The alternatives the listing carried, each with the name to print. An
+    /// empty list is a real answer: the picker then shows the one selection it
+    /// holds.
+    pub available: Vec<muse_account::ModelOption>,
+    pub loaded: bool,
+}
+
+thread_local! {
+    static MODEL: std::cell::RefCell<ModelView> = std::cell::RefCell::new(ModelView::default());
+}
+
+/// Publish the model listing wherever the app learns it or changes it, so the
+/// page and the native composer cannot name different models.
+pub(crate) fn model_cache(view: ModelView) {
+    MODEL.with(|store| *store.borrow_mut() = view);
+}
+
+/// The model state the chat page reads on every snapshot.
+pub(crate) fn model_view() -> ModelView {
+    MODEL.with(|store| store.borrow().clone())
 }
 
 thread_local! {

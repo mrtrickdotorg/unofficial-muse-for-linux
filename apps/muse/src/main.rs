@@ -60,10 +60,18 @@ fn main() {
     // libadwaita's scheme following then decide the look, like any
     // other app on the seat.
     // The build line ends stale-binary confusion: every diagnosis
-    // starts from the exact commit the log came from.
-    if let Some(sha) = update::local_sha() {
-        eprintln!("muse: build {sha}");
-    }
+    // starts from the exact commit the log came from, and from which
+    // copy is running -- a staged update is started with its own tag
+    // and path, so its log says that instead of looking like the copy
+    // it replaced.
+    eprintln!(
+        "muse: build {} tag={} exe={}",
+        update::local_sha().unwrap_or("unknown"),
+        update::build_tag(),
+        std::env::current_exe()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| "unknown".to_owned())
+    );
     // SAFETY: main() is single-threaded here and nothing has spawned
     // a thread or touched the environment yet.
     unsafe { std::env::remove_var("GTK_THEME") };

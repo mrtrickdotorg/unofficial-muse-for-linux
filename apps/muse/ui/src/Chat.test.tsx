@@ -832,6 +832,67 @@ describe("the Chat web page", () => {
     expect(screen.getByLabelText("3 unread")).toHaveTextContent("3");
   });
 
+  // The composer's model picker, the gap the port had left behind: the pill
+  // names what the app holds, its listing opens, and a pick goes back through
+  // `chat.model` -- so the page shows the app's selection, never its own.
+  it("names the app's model and sends a pick back through chat.model", async () => {
+    const first = snapshot([message({ id: "m-1", text: "hi" })], {
+      model: {
+        selected: "auto/auto",
+        display_name: "Auto",
+        available: [
+          { id: "auto/auto", display_name: "Auto" },
+          { id: "muse/thinking", display_name: "Thinking" },
+        ],
+        loaded: true,
+      },
+    });
+    window.__MUSE_BOOT__ = first;
+    let current = first;
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (cmd) => {
+        if (cmd === "chat.model") {
+          current = snapshot([], {
+            model: {
+              selected: "muse/thinking",
+              display_name: "Thinking",
+              available: [
+                { id: "auto/auto", display_name: "Auto" },
+                { id: "muse/thinking", display_name: "Thinking" },
+              ],
+              loaded: true,
+            },
+          });
+        }
+        return { ok: true, ...current };
+      },
+      (request) => seen.push(request),
+    );
+
+    render(<Chat pollMs={10_000} />);
+
+    const pill = screen.getByRole("button", { name: "Thinking mode" });
+    expect(pill).toHaveTextContent("Auto");
+    expect(pill).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(pill);
+    const menu = await screen.findByRole("group", { name: "Thinking mode" });
+    // The listing, with the held selection marked.
+    expect(within(menu).getByRole("button", { name: /Auto ✓/ })).toBeInTheDocument();
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Thinking" }));
+    await waitFor(() => expect(commands).toContain("chat.model"));
+    const pick = seen.find((request) => request.cmd === "chat.model");
+    expect(pick?.model).toBe("muse/thinking");
+    // The pill shows what the app answered with, on the next snapshot.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Thinking mode" })).toHaveTextContent(
+        "Thinking",
+      ),
+    );
+  });
+
   it("reports a failed snapshot and keeps the rows already on screen", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "held" })]);
     installChannel(() => ({ ok: false, error: "no account link in this app" }));

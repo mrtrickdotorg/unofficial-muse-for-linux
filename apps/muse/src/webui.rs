@@ -649,6 +649,9 @@ fn chat_payload(held: &HeldChat) -> serde_json::Value {
         // The draft both surfaces share, and the mic's state: the page types
         // into the native window's own draft instead of keeping a second one.
         "composer": crate::pages::composer_view(),
+        // The composer's model picker: the selection the app holds, the
+        // alternatives the service listed, and whether that answer arrived.
+        "model": crate::pages::model_view(),
         "rows": held.rows,
         "loaded": held.loaded,
         "error": held.error,
@@ -1568,6 +1571,9 @@ pub(crate) type WebDraft = std::rc::Rc<dyn Fn(&str) -> Result<(), String>>;
 /// The mic pill: the app's own toggle, so a take started here and one started
 /// in the native window are the same take.
 pub(crate) type WebDictate = std::rc::Rc<dyn Fn() -> Result<(), String>>;
+/// The composer's model pick: the service id to select, answered by the app's
+/// own select path -- which refuses an id the listing never named.
+pub(crate) type WebModel = std::rc::Rc<dyn Fn(&str) -> Result<(), String>>;
 pub(crate) type WebHistory = std::rc::Rc<dyn Fn() -> Result<Vec<crate::pages::HistoryRow>, String>>;
 pub(crate) type WebOpenThread = std::rc::Rc<dyn Fn(Option<&str>) -> Result<(), String>>;
 pub(crate) type WebSetPolicy = std::rc::Rc<dyn Fn(&str, &str) -> Result<(), String>>;
@@ -1643,6 +1649,8 @@ pub(crate) struct WebRoutes {
     pub draft: WebDraft,
     /// Start or stop a dictation take: the app's own mic toggle.
     pub dictate: WebDictate,
+    /// Select one model from the composer's picker: the app's own path.
+    pub model: WebModel,
     /// The drawer's History rows: the panel's own listing, in its own words.
     pub history: WebHistory,
     /// Open a thread from History, or a fresh one with no id: the native
@@ -2515,6 +2523,46 @@ pub(crate) fn handle_command_with(
             route_answer(routes.map(|routes| (routes.draft)(text)))
         }
         "chat.dictate" => route_answer(routes.map(|routes| (routes.dictate)())),
+        // The composer's model picker: one field naming a model id, answered by
+        // the app's own select path, so a pick here and a pick in the native
+        // composer are one change with one guard.
+        "chat.model" => {
+            let model = request
+                .get("model")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if model.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "No model was named."
+                }))
+            } else {
+                match routes.map(|routes| (routes.model)(&model)) {
+                    None => Answer::Now(serde_json::json!({
+                        "ok": false,
+                        "error": "this window cannot make that change"
+                    })),
+                    Some(Err(sentence)) => {
+                        Answer::Now(serde_json::json!({ "ok": false, "error": sentence }))
+                    }
+                    Some(Ok(())) => {
+                        // The state the page's next snapshot will carry, logged
+                        // here so a pick's answer is visible in the launch log
+                        // and not only in a screenshot.
+                        let view = crate::pages::model_view();
+                        eprintln!(
+                            "muse shell: model reply selected={:?} alternatives={} display={:?}",
+                            view.selected,
+                            view.available.len(),
+                            view.display_name
+                        );
+                        Answer::Now(serde_json::json!({ "ok": true, "model": view }))
+                    }
+                }
+            }
+        }
         // The drawer's History: the panel's own listing, and the same open the
         // native activation makes. A window without routes cannot read it and
         // says so, rather than claiming an empty account.
@@ -4201,6 +4249,7 @@ pub(crate) fn signin_surface(press: WebSigninPress) -> WebRoutes {
         turn_delete: std::rc::Rc::new(no_send),
         draft: std::rc::Rc::new(|_: &str| no_send()),
         dictate: std::rc::Rc::new(no_send),
+        model: std::rc::Rc::new(|_: &str| no_send()),
         history: std::rc::Rc::new(|| Err("This window cannot read the drawer.".to_owned())),
         open_thread: std::rc::Rc::new(|_: Option<&str>| no_send()),
         set_policy: std::rc::Rc::new(|_: &str, _: &str| no_send()),
@@ -4278,6 +4327,7 @@ pub(crate) fn stub_routes() -> WebRoutes {
         turn_delete: Rc::new(|| Ok(())),
         draft: Rc::new(|_: &str| Ok(())),
         dictate: Rc::new(|| Ok(())),
+        model: Rc::new(|_: &str| Ok(())),
         history: Rc::new(|| Ok(Vec::new())),
         open_thread: Rc::new(|_: Option<&str>| Ok(())),
         set_policy: Rc::new(|_: &str, _: &str| Ok(())),
@@ -6761,6 +6811,85 @@ mod tests {
         };
         assert_eq!(reply["ok"], false);
         assert_eq!(reply["error"], "Enter the Python interpreter path.");
+    }
+
+    /// The composer's model picker: a pick reaches the app's own select path
+    /// with the id the page named, and answers with the state the next snapshot
+    /// carries. A pick that names nothing reaches no route at all.
+    #[test]
+    fn the_chat_page_can_pick_a_model() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let routes = WebRoutes {
+            model: Rc::new(move |id: &str| {
+                seen.borrow_mut().push(id.to_owned());
+                Ok(())
+            }),
+            ..stub_routes()
+        };
+        crate::pages::model_cache(crate::pages::ModelView {
+            selected: Some("auto/auto".into()),
+            display_name: Some("Auto".into()),
+            available: vec![muse_account::ModelOption {
+                id: "auto/auto".into(),
+                display_name: Some("Auto".into()),
+            }],
+            loaded: true,
+        });
+
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":71,"cmd":"chat.model","model":"auto/auto"}"#,
+            None,
+            Some(&routes),
+        );
+        assert_eq!(command, "chat.model");
+        let Answer::Now(reply) = answer else {
+            panic!("a pick answers at once");
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["model"]["selected"], "auto/auto");
+        assert_eq!(reply["model"]["display_name"], "Auto");
+        assert_eq!(*asked.borrow(), vec!["auto/auto".to_owned()]);
+
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":72,"cmd":"chat.model"}"#, None, Some(&routes));
+        let Answer::Now(reply) = answer else {
+            panic!("an unnamed pick answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert_eq!(asked.borrow().len(), 1, "an unnamed model reaches nothing");
+    }
+
+    /// A listing with alternatives reaches the page: the snapshot carries each
+    /// id with the name to print, so the menu can offer more than the held row.
+    /// This is the half the adapter's projection used to drop -- the service
+    /// lists model objects, and an id-only reader found none.
+    #[test]
+    fn the_snapshot_carries_every_listed_model() {
+        crate::pages::model_cache(crate::pages::ModelView {
+            selected: Some("auto/auto".into()),
+            display_name: Some("Auto".into()),
+            available: vec![
+                muse_account::ModelOption {
+                    id: "auto/auto".into(),
+                    display_name: Some("Auto".into()),
+                },
+                muse_account::ModelOption {
+                    id: "muse/thinking".into(),
+                    display_name: Some("Thinking".into()),
+                },
+            ],
+            loaded: true,
+        });
+        let (_, answer, _) = handle_command_with(r#"{"id":73,"cmd":"chat.snapshot"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a cache read answers at once");
+        };
+        assert_eq!(reply["model"]["available"].as_array().unwrap().len(), 2);
+        assert_eq!(reply["model"]["available"][1]["id"], "muse/thinking");
+        assert_eq!(reply["model"]["available"][1]["display_name"], "Thinking");
     }
 
     /// The sign-in window is that surface and no other: a chat press in it is

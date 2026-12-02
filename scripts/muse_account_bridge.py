@@ -1909,23 +1909,40 @@ def _project_dictation(raw):
 
 
 def _project_model(payload):
-    """Project the model.get/model.set answer to the scalar selection shape.
+    """Project the model.get/model.set answer to the composer's shape.
 
-    The web UI reads {generation, selected_model, default_model,
-    available_models, display_name} and keeps the newest generation; only
-    those scalar fields leave this function.
+    The service lists `available_models` as **objects**, not ids: a live
+    answer on Dec 2, 2026 was `[{"id": "auto/auto", "provider": "auto",
+    "model": "auto", "context_window_tokens": 350000, "display_name":
+    "Auto", "preview_model": false}]`. The projection used to keep only bare
+    strings, so every entry was dropped and both composers were handed an
+    empty listing -- one held selection, no alternative ever offered. Each
+    entry now leaves as the id a pick names and the name to print; a bare
+    string is still accepted for a caller that sends one. Only those two
+    fields leave this function, and the newest generation still wins.
     """
     generation = payload.get("generation")
     if isinstance(generation, bool) or not isinstance(generation, int):
         generation = None
     models = payload.get("available_models")
+    available = []
+    for entry in models if isinstance(models, list) else []:
+        if isinstance(entry, str):
+            if entry and "\x00" not in entry:
+                available.append({"id": entry, "display_name": None})
+            continue
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id or "\x00" in model_id:
+            continue
+        available.append({"id": model_id,
+                          "display_name": optional_text(entry.get("display_name"))})
     return {
         "generation": generation,
         "selected_model": optional_text(payload.get("selected_model")),
         "default_model": optional_text(payload.get("default_model")),
-        "available_models": [m for m in models
-                             if isinstance(m, str) and "\x00" not in m]
-        if isinstance(models, list) else [],
+        "available_models": available,
         "display_name": optional_text(payload.get("display_name")),
     }
 

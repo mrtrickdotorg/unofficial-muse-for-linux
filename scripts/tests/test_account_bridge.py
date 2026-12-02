@@ -707,9 +707,14 @@ class BridgeTests(unittest.TestCase):
             def call_json(self, method, body=None, **kwargs):
                 seen["method"] = method
                 seen["body"] = body
+                # The live answer lists objects, not ids (seen Dec 2, 2026);
+                # a bare string is still accepted.
                 return {"generation": 7, "selected_model": "m1",
                         "default_model": "m0",
-                        "available_models": ["m0", "m1"],
+                        "available_models": [
+                            {"id": "m0", "provider": "p", "display_name": "Muse"},
+                            "legacy-id",
+                        ],
                         "display_name": "Muse",
                         "access_token": "SECRET"}
         class Client(FakeClient):
@@ -721,7 +726,9 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["generation"], 7)
         self.assertEqual(result["selected_model"], "m1")
         self.assertEqual(result["default_model"], "m0")
-        self.assertEqual(result["available_models"], ["m0", "m1"])
+        self.assertEqual(result["available_models"],
+                         [{"id": "m0", "display_name": "Muse"},
+                          {"id": "legacy-id", "display_name": None}])
         self.assertEqual(result["display_name"], "Muse")
         self.assertNotIn("SECRET", str(result))
 

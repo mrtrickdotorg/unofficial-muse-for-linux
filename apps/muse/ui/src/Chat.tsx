@@ -381,6 +381,30 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
     }
   };
 
+  // The composer's model picker. A pick names the service's own id and goes
+  // back through `chat.model`, which is the app's select path: the page never
+  // keeps a selection of its own, so the pill can only print what the app
+  // holds on the next snapshot.
+  const [modelOpen, setModelOpen] = useState(false);
+  const [picking, setPicking] = useState<string | null>(null);
+  const [modelNote, setModelNote] = useState<string | null>(null);
+  const pickModel = async (id: string) => {
+    if (picking) return;
+    setPicking(id);
+    setModelNote(null);
+    try {
+      await call<{ ok: boolean }>("chat.model", 20_000, { model: id });
+      setModelOpen(false);
+      void loadSnapshot();
+    } catch (failure) {
+      // The app's own sentence (a model it never listed, a signed-out window).
+      // The pill keeps showing what the app holds.
+      setModelNote(sentence(failure));
+    } finally {
+      setPicking(null);
+    }
+  };
+
   // Stop is the app's stop, not the page's: it goes back through `chat.stop`
   // and the app's own cancel path, which takes no session ticket precisely so
   // it can fire while a send holds the `Send` slot. What the service said it
@@ -477,6 +501,7 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   }, []);
   const turn: TurnMenu | undefined = data?.turn;
   const dictating = data?.composer?.dictating ?? false;
+  const model = data?.model ?? { available: [], loaded: false };
 
   // The native probe reads this: how many transcript rows the page holds.
   (window as unknown as { __MUSE_ROWS__?: number }).__MUSE_ROWS__ = rows.length;
@@ -651,6 +676,61 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
               onBlur={flushDraft}
               onKeyDown={draftKey}
             />
+            {/* The model the app holds, in the shipped composer's own shape:
+                a pill that names the selection and opens its listing. It is
+                always drawn, even before the first listing lands, because a
+                missing picker is indistinguishable from a failed read. */}
+            <div className="chat-model">
+              <button
+                className="chat-model-pill"
+                type="button"
+                aria-label="Thinking mode"
+                aria-expanded={modelOpen}
+                aria-controls="chat-model-menu"
+                disabled={picking !== null}
+                onClick={() => setModelOpen((open) => !open)}
+              >
+                <span className="chat-model-name">
+                  {model.display_name || model.selected || "Model"}
+                </span>
+                <span className="chat-model-caret" aria-hidden="true">
+                  ▾
+                </span>
+              </button>
+              {modelOpen && (
+                <div
+                  className="chat-model-pop"
+                  id="chat-model-menu"
+                  role="group"
+                  aria-label="Thinking mode"
+                >
+                  {(model.available.length > 0
+                    ? model.available
+                    : model.selected
+                      ? [{ id: model.selected, display_name: model.display_name }]
+                      : []
+                  ).map((option) => (
+                    <button
+                      className={`chat-model-option${
+                        option.id === model.selected ? " chosen" : ""
+                      }`}
+                      key={option.id}
+                      type="button"
+                      disabled={picking !== null}
+                      onClick={() => void pickModel(option.id)}
+                    >
+                      {option.id === model.selected
+                        ? `${option.display_name || option.id} ✓`
+                        : option.display_name || option.id}
+                    </button>
+                  ))}
+                  {!model.loaded && model.available.length === 0 && (
+                    <p className="chat-model-note">The app has not read a model yet.</p>
+                  )}
+                  {modelNote && <p className="chat-approval-error">{modelNote}</p>}
+                </div>
+              )}
+            </div>
             {data?.sending || watching ? (
               // The native card swaps the same circle while a send is in
               // flight. The app's send is the dispatch, which is over in about

@@ -75,7 +75,6 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # (GTK 3 + WebKitGTK 4.1), so build it once before running the app.
 (cd apps/muse-window && cargo build --locked)
 cargo run -p muse                  # opens the shell window on a linked clone
-MUSE_SHELL=gtk cargo run -p muse    # the native GTK window
 
 # The distributable: both binaries, icons, desktop entry and metadata, in one
 # AppImage. `MUSE_BUILD_SKIP_ACCOUNT_TESTS=1` skips only the gate that needs the
@@ -101,8 +100,8 @@ is spawned by the app and has nothing to show alone, which is why its desktop en
 The app's window is `apps/muse-window`: a Tauri 2 window over the React pages in `apps/muse/ui`,
 which the app spawns as a child process and answers over its own pipes -- the two cannot share a
 process, because the app is GTK 4 + WebKitGTK 6.0 and the window is GTK 3 + 4.1. The native GTK
-shell stays compiled as the fallback (no window binary, no saved link, or `MUSE_SHELL=gtk`) and as
-the reference the pages are checked against.
+shell stays compiled as the fallback for a clone with no window binary or no saved link; no script,
+harness or doc drives it, because the surface this port is checked on is the shell window.
 
 The workspace separates filesystem policy (`muse-linux-core`), the account subprocess adapter
 (`muse-account`), experimental developer-API/runtime crates (experiments, not account sign-in), and

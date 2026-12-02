@@ -1073,6 +1073,15 @@ impl Chat {
             // for a connect on every delivered event.
             if fallback {
                 chat.refresh_listing();
+                // A model read that failed leaves the composer naming nothing
+                // for the whole session: the service answered `timeout` after
+                // 32s on one shell launch (Dec 2, 2026), and the read only ran
+                // once, after connect. The slow beat asks again while this
+                // session holds no selection; a read that answered ends it,
+                // and `load_model` no-ops while its own ticket is in flight.
+                if chat.session.borrow().needs_model_read() {
+                    chat.load_model();
+                }
             }
             gtk4::glib::ControlFlow::Continue
         });
@@ -1085,12 +1094,32 @@ impl Chat {
     fn refresh_model(&self) {
         let session = self.session.borrow();
         self.model_combo.remove_all();
-        for model in &session.available_models {
-            self.model_combo.append_text(model);
+        // A listing may carry no alternatives at all (a session with only
+        // `auto/auto` selected, or a service that lists none). The picker
+        // still has to name the selection it holds -- a blank pill reads as a
+        // failed read -- and the id it names is the id the change guard
+        // compares against, so filling it dispatches nothing.
+        if session.available_models.is_empty() {
+            if let Some(selected) = session.selected_model.as_deref() {
+                self.model_combo.append_text(selected);
+                self.model_combo.set_active_id(Some(selected));
+            }
+        } else {
+            for model in &session.available_models {
+                self.model_combo.append_text(&model.id);
+            }
+            if let Some(selected) = session.selected_model.as_deref() {
+                self.model_combo.set_active_id(Some(selected));
+            }
         }
-        if let Some(selected) = session.selected_model.as_deref() {
-            self.model_combo.set_active_id(Some(selected));
-        }
+        // The shell window's composer reads this same listing: publishing it
+        // here means the page and this picker cannot name different models.
+        crate::pages::model_cache(crate::pages::ModelView {
+            selected: session.selected_model.clone(),
+            display_name: session.model_display.clone(),
+            available: session.available_models.clone(),
+            loaded: session.selected_model.is_some(),
+        });
     }
 
     /// Read the selected-model state after connect, then fill the picker.
@@ -1107,11 +1136,32 @@ impl Chat {
             self,
             move || client.model_get(),
             move |chat, answer| {
-                if chat.session.borrow_mut().accept(&ticket)
-                    && let Ok(info) = answer
-                {
-                    chat.session.borrow_mut().note_model(&info);
-                    chat.refresh_model();
+                // The ticket is released whatever the answer says, so a failed
+                // read frees the next `load_model` instead of wedging the op.
+                if !chat.session.borrow_mut().accept(&ticket) {
+                    return;
+                }
+                match answer {
+                    Ok(info) => {
+                        let (selected, alternatives) = {
+                            let mut session = chat.session.borrow_mut();
+                            session.note_model(&info);
+                            (
+                                session.selected_model.clone(),
+                                session.available_models.len(),
+                            )
+                        };
+                        eprintln!(
+                            "muse model: the listing read answered: selected={selected:?} alternatives={alternatives}"
+                        );
+                        chat.refresh_model();
+                    }
+                    // One line per failed read: the slow beat asks again while
+                    // `needs_model_read` says no selection is held, and this is
+                    // how that retry is seen rather than guessed at.
+                    Err(error) => eprintln!(
+                        "muse model: the listing read failed ({error}); the slow beat asks again"
+                    ),
                 }
             },
         );
@@ -1140,6 +1190,34 @@ impl Chat {
                 }
             },
         );
+    }
+
+    /// The shell window's model pick, on the same path as the native picker's
+    /// change signal and behind the same rules: the id has to be one the
+    /// listing named, a pick of what is already held answers without
+    /// dispatching (so no select is written to say what the account already
+    /// says), and anything else goes through `set_model`.
+    fn web_select_model(self: &Rc<Self>, id: &str) -> Result<(), String> {
+        let (selected, listed) = {
+            let session = self.session.borrow();
+            (
+                session.selected_model.clone(),
+                session.available_models.iter().any(|model| model.id == id),
+            )
+        };
+        if selected.as_deref() == Some(id) {
+            eprintln!("muse model: chat.model {id} is already selected; nothing written");
+            return Ok(());
+        }
+        if !listed {
+            return Err("That model is not in the listing.".to_owned());
+        }
+        if self.client.borrow().is_none() {
+            return Err("Sign in before choosing a model.".to_owned());
+        }
+        eprintln!("muse model: chat.model {id} selected");
+        self.set_model(id.to_owned());
+        Ok(())
     }
 
     fn wire(self: &Rc<Self>) {
@@ -3411,6 +3489,7 @@ impl Chat {
         let approvals_weak = weak.clone();
         let decide_weak = weak.clone();
         let delete_weak = weak.clone();
+        let model_weak = weak.clone();
         let draft_weak = weak.clone();
         let dictate_weak = weak.clone();
         let history_weak = weak.clone();
@@ -3459,6 +3538,10 @@ impl Chat {
             }),
             turn_delete: std::rc::Rc::new(move || match delete_weak.upgrade() {
                 Some(chat) => chat.delete_pressed(),
+                None => Err("The app window is gone.".to_owned()),
+            }),
+            model: std::rc::Rc::new(move |id: &str| match model_weak.upgrade() {
+                Some(chat) => chat.web_select_model(id),
                 None => Err("The app window is gone.".to_owned()),
             }),
             draft: std::rc::Rc::new(move |text: &str| match draft_weak.upgrade() {

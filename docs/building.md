@@ -21,7 +21,7 @@ cargo run -p muse
 
 CI installs the same pinned external runtime for tests and retains formatting, locked workspace build/test, explicit native GUI smoke tests, and warning-denying Clippy checks. Unit tests do not establish live browser sign-in, service compatibility, packaged GUI behavior, or actual device registration.
 
-## Driving the real GTK window locally
+## Driving the state layer's widget tests locally
 
 CI runs the display-dependent GUI tests under `xvfb-run`. A workstation without
 GTK4 development packages can use the user-level toolbox prefix instead, which
@@ -43,8 +43,12 @@ TMPDIR="$HOME/.cache/muse-tmp" cargo test -p unofficial-muse-for-linux \
   --locked -- --ignored --test-threads=1
 ```
 
-This is the supported way to reproduce UI behaviour locally: assertions run
-against real GTK widgets rather than a model of them. It does not produce pixels.
+This reproduces the workspace's in-process widget assertions: they run against real
+GTK widgets rather than a model of them. It opens no window and produces no
+pixels. Behavioural and visual review of the app's UI happens in the shell
+window, the surface this port is checked on: `scripts/muse-gui.sh` opens it on a
+linked clone, prints its window id for capture, and takes no flag that selects
+another window. That last part is why it produces pixels.
 The pinned `gsk4` exposes no `Snapshot` wrapper, so rendering a window to a file
 would need raw FFI, and the host has no capture tool (`spectacle`, `import`,
 `grim`) — visual review still means looking at the packaged AppImage or adding one

@@ -145,7 +145,11 @@ fn main() {
             // The size and place this window opens on are the reader's, not a
             // constant: what the last launch saved, or -- on a first launch --
             // a large window that then takes the whole primary display.
-            let saved = window_state::load();
+            // A saved place on a display that is gone (unplugged, or the layout
+            // re-arranged) opens off-screen, and the window manager never maps
+            // it: the app looks like it did not start. Such a place is dropped
+            // and the window opens on the primary display instead.
+            let saved = window_state::load().filter(|geometry| on_a_monitor(app.handle(), geometry));
             // A first launch opens on the primary display. Maximize alone
             // maximizes wherever the window manager first placed the window --
             // on this seat, the large secondary screen -- so the first size and
@@ -221,6 +225,32 @@ fn main() {
         .expect("the Tauri window builds");
     eprintln!("muse-window: event loop up at {}ms", elapsed_ms());
     build.run(|_app, _event| {});
+}
+
+/// Whether a saved place still lands on a display this seat has.
+fn on_a_monitor(app: &AppHandle, geometry: &window_state::Geometry) -> bool {
+    let (Some(x), Some(y)) = (geometry.x, geometry.y) else {
+        return true;
+    };
+    let Ok(monitors) = app.available_monitors() else {
+        return true;
+    };
+    let (x, y) = (f64::from(x), f64::from(y));
+    let lands = monitors.iter().any(|monitor| {
+        let scale = monitor.scale_factor();
+        let position = monitor.position().to_logical::<f64>(scale);
+        let size = monitor.size().to_logical::<f64>(scale);
+        x >= position.x - 40.0
+            && y >= position.y - 40.0
+            && x < position.x + size.width
+            && y < position.y + size.height
+    });
+    if !lands {
+        eprintln!(
+            "muse-window: the saved window place ({x}, {y}) is on no display now; opening on the primary"
+        );
+    }
+    lands
 }
 
 /// Keep the reader's geometry: every resize and move writes it, and so does the

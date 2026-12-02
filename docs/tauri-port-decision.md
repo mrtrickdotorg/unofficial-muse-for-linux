@@ -203,7 +203,14 @@ Each stage is independently useful and leaves the app shippable. Stop at any gat
   empty account from an unread page. The host-side GUI helpers this migration needs for visual
   checks -- screen capture of one window, a click, window close/raise/unminimise, and a launcher
   that waits for a viewable window -- now live in `scripts/x11-shot.py`, `scripts/x11-click.py`,
-  `scripts/x11-window.py` and `scripts/muse-gui.sh` instead of a temp directory.
+  `scripts/x11-window.py` and `scripts/muse-gui.sh` instead of a temp directory. That launcher
+  returns the app's own window -- the shell window -- and nothing else (Dec 2, 2026): it has no
+  flag for the native window and it clears `MUSE_SHELL` before starting, so an inherited value
+  cannot pull a launch back to GTK. It used to force `MUSE_SHELL=gtk` so its driver had a widget
+  tree to walk, and the cost was exactly the gap this page records: the composer's model picker
+  was missing from the React page while every check made through the launcher "passed" against
+  the native window. The `--gtk` flag is gone, and so is the Settings script that launched the
+  native page, for that same reason.
   Threads is the fifth page and the first whose row wording is projected natively rather than
   queried per field: `fill_threads` already computes each row's day group, snippet-and-clock meta
   line, pin order and side-chat split with the helpers the native list uses, so the cache is
@@ -758,12 +765,44 @@ Each stage is independently useful and leaves the app shippable. Stop at any gat
   host page's per-write Allow/Deny, saved write permission and Clear log ride `localhost.decide`,
   `localhost.policy` and `localhost.clear_log` into the controller's own methods.
 
-  The two-window update check is a repeatable script now, not a one-off on a seat:
-  `scripts/settings-two-windows.py` starts the app under a throwaway config that copies the saved
-  link, opens the native Settings page and its web view, and presses Check on each card through the
-  accessibility trees -- no pointer injection and no window stacking to get wrong. It fails if
-  either card stays on the busy step (the page's button on `Working…`, a status still reading
-  `Checking for updates…`) or if the two cards read different words once settled. By default it
+  The two-window update check was a repeatable script, not a one-off on a seat:
+  `scripts/settings-two-windows.py` (retired Dec 2, 2026, along with its three CI rounds) started
+  the app under a throwaway config that copies the saved link, opened the native Settings page and
+  its web view, and pressed Check on each card through the accessibility trees -- no pointer
+  injection and no window stacking to get wrong. It set `MUSE_SHELL=gtk` and that is why it is gone: the
+  campaign checks the shell window only. Its rounds moved to
+  `scripts/settings-update-shell.py` (Dec 2, 2026), which drives the shell window's own Settings
+  card through AT-SPI and runs in CI where the old rounds ran: busy step read while the feed answer
+  is paced, the offered build named with the feed's build and size, the asset staged (same bytes,
+  executable) into the cache stage, the Restart press refused on a harness copy (the asset would
+  write a marker; it stays absent and the app stays up), and a feed that is not a release answered
+  in the app's own words with no download offered. It launches the app itself with `APPDIR` set to
+  a throwaway directory, seeds the saved link the way the old script did, and clears `MUSE_SHELL`,
+  so it cannot drift back to the native window. A third round is the real relaunch the old
+  `--restart` round owned: with `MUSE_UPDATE_RESTART=1` and `APPIMAGE` naming a throwaway launcher
+  copy, the Restart press runs the staged asset, and that asset hands over to a build that is not
+  the one under test: a real copy of the harness binary, `muse-staged-<tag>`, with the tag appended,
+  so its file and its digest both differ from `target/debug/muse`. The copy's marker records the tag,
+  the staged asset's path, the pid it inherits, its own path and its sha256; it exports
+  `MUSE_WINDOW_BIN` at this checkout's window and bakes the seat's `LD_LIBRARY_PATH` back in (because
+  `relaunch_verified` strips that variable for an AppImage child), then execs itself. The round
+  requires the marker to name that copy (and not the binary under test), `/proc/<pid>/exe` to be that
+  copy, the old process to exit 0 while that pid stays up, a fresh shell window under a new id whose
+  `_NET_WM_PID` descends from that pid, that copy's own stderr log to show `muse: opening the shell
+  window` with no GTK fallback line, and the launcher copy beside the app to hold the staged bytes.
+  The copy's log has to identify the build and not merely show a window: every launch writes
+  `muse: build <sha> tag=<tag> exe=<path>` as its first stderr line, `tag` taken from
+  `MUSE_BUILD_TAG` (`untagged` when unset), and the round reads that line out of the copy's log and
+  requires the marker's tag, the copy's own path, that the line comes first, and that it differs
+  from the line the replaced copy logged (`tag='untagged' exe=…/target/debug/muse`) -- so the log
+  alone tells the staged build from the harness binary. Three negative runs prove the legs: with the
+  relaunch disabled (the script edited to launch without `MUSE_UPDATE_RESTART`) the round fails with
+  `the staged asset never ran: no marker was written`; with the harness binary staged as-is it fails
+  with `the staged build is byte-for-byte the binary under test`; and with the copy started without
+  `MUSE_BUILD_TAG` it fails with `the staged build's log names tag 'untagged', not the staged tag
+  …`. It cannot pass on a refusal, on the old binary coming back, or on a copy that does not say
+  which build it is. **The rounds below in this record describe the
+  retired two-card harness; the shell check above is what runs now.** By default it
   feeds the app a release JSON on disk (`MUSE_UPDATE_FEED`) whose asset is a `file://` path, paced
   by `MUSE_UPDATE_DELAY_MS` so the busy step can be read on both cards, so a dev build reaches
   the offered sentence (`A newer build is available: <build> (<size> MB).`, figured from that
@@ -773,7 +812,8 @@ Each stage is independently useful and leaves the app shippable. Stop at any gat
   real` runs the release API instead and asserts only that the cards agree. It also opens a second
   Settings web view before the download press and requires every window to show the staged state;
   that round is what caught the window registry keeping one weak reference per page, so the older
-  window was never nudged again -- `OPEN_WINDOWS` now holds every window a page opened and prunes
+  window was never nudged again (a defect in the native page windows, fixed then and carried by the
+  shell's own pages) -- `OPEN_WINDOWS` now holds every window a page opened and prunes
   the ones the reader closed. Another round opens that second view while a check is still in
   flight, so a page whose first snapshot is a busy one is covered too: it must paint `Checking for
   updates…` with `Working…`, must not be left on that step, and must settle on the native card's
@@ -986,9 +1026,10 @@ Each stage is independently useful and leaves the app shippable. Stop at any gat
   app, else the dev checkout's `apps/muse-window/target/...`) and a usable saved link. Either
   refusal logs its reason and opens the native window, so a clone without the shell window built
   is never windowless; a window that starts and closes before answering a single command is the
-  same case, and the app stays native from then on. The GTK harnesses ask for their own
-  window by name: `scripts/muse-gui.sh` and
-  `scripts/settings-two-windows.py` set `MUSE_SHELL=gtk`. Seen live on this seat (Xwayland): the
+  same case, and the app stays native from then on. That selector is the binary's own fallback and
+  nothing here drives it: `scripts/muse-gui.sh` returns the shell window, has no flag that selects
+  another, and clears `MUSE_SHELL` so an inherited value cannot choose the native one (Dec 2,
+  2026). The Settings script that set `MUSE_SHELL=gtk` itself is gone. Seen live on this seat (Xwayland): the
   shell window is viewable (the geometry is the reader's now -- see "The window's size is the
   reader's" below), the native `muse` window is `IsUnMapped`, the boot came from the app in 0 ms,
   the first page command was answered in 84 us, and the drawer then filled with the account and
@@ -1117,7 +1158,8 @@ Each stage is independently useful and leaves the app shippable. Stop at any gat
   *The folder sheet works end to end* — see the paragraph above: folder made in the sheet, chosen
   as the session folder, the conversation opened from that folder's account, a sent message landed
   in it, and the reply came back to the same row.
-  *The native GTK search list opens its conversation.* In `MUSE_SHELL=gtk` on the packaged app,
+  *The native GTK search list opens its conversation.* On the packaged app's native window (a
+  check recorded before the shell-only rule; that window is no longer a check surface),
   the Search page ran "Rowyn" (typed through the entry's accessible `EditableText`, since this
   seat delivers no synthetic key events to a GTK window) and painted its rows, each titled with
   its conversation and lined with the matched snippet. Pressing the first row ran the row's own

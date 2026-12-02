@@ -180,7 +180,12 @@ pub struct Session {
     /// backwards.
     pub model_generation: Option<i64>,
     pub selected_model: Option<String>,
-    pub available_models: Vec<String>,
+    /// The name the service gives the selection ("Auto"), which is what a
+    /// composer prints; the id stays the thing a pick names.
+    pub model_display: Option<String>,
+    /// The listing, each entry an id and the name to print. The service sends
+    /// these as objects; the adapter keeps the two fields a picker needs.
+    pub available_models: Vec<muse_account::ModelOption>,
     /// Held link-preview cards by url: the card plus its cached
     /// thumbnail file, if the artwork fetched. Cards repaint with the
     /// transcript; the version bumps on every fill so an arrival
@@ -202,6 +207,7 @@ impl Session {
             latest_quota: None,
             model_generation: None,
             selected_model: None,
+            model_display: None,
             available_models: Vec::new(),
             previews: std::collections::HashMap::new(),
             preview_version: 0,
@@ -340,8 +346,18 @@ impl Session {
                 .selected_model
                 .clone()
                 .or_else(|| info.default_model.clone());
+            self.model_display = info.display_name.clone();
             self.available_models = info.available_models.clone();
         }
+    }
+
+    /// Whether the model read has to be asked again: true until a selection is
+    /// held. The read runs once after connect, and one that failed used to
+    /// leave the composer naming nothing for the whole launch (the service
+    /// answered `timeout` after 32s on a shell launch, Dec 2, 2026), so the
+    /// slow beat asks while this is true and stops once an answer lands.
+    pub fn needs_model_read(&self) -> bool {
+        self.selected_model.is_none()
     }
 
     /// A cheap fingerprint of the held history: row count, the newest
@@ -877,6 +893,34 @@ mod tests {
             .map(|row| row.message_id.as_str())
             .collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_model_read_is_asked_again_until_a_selection_is_held() {
+        use muse_account::{ModelInfo, ModelOption};
+        let mut session = Session::new();
+        assert!(session.needs_model_read());
+        // A listing that names no selection keeps the question open, so an
+        // account whose read failed is asked again rather than left blank.
+        session.note_model(&ModelInfo {
+            generation: Some(1),
+            selected_model: None,
+            default_model: None,
+            available_models: Vec::new(),
+            display_name: None,
+        });
+        assert!(session.needs_model_read());
+        session.note_model(&ModelInfo {
+            generation: Some(2),
+            selected_model: Some("auto/auto".to_owned()),
+            default_model: None,
+            available_models: vec![ModelOption {
+                id: "auto/auto".to_owned(),
+                display_name: Some("Auto".to_owned()),
+            }],
+            display_name: Some("Auto".to_owned()),
+        });
+        assert!(!session.needs_model_read());
     }
 
     #[test]

@@ -301,6 +301,19 @@ pub fn download_staged(info: &ReleaseInfo) -> Result<PathBuf, String> {
 /// "app closed and never re-opened" outcome verbatim.
 pub const UPDATING_ENV: &str = "MUSE_UPDATING";
 
+/// What build this is, in the words its own log uses. A staged copy is started
+/// with this set to the tag its marker carries; an ordinary launch has none and
+/// says `untagged`, so a log taken from either copy names which one it came
+/// from -- a staged update never looks like the build it replaced.
+pub const BUILD_TAG_ENV: &str = "MUSE_BUILD_TAG";
+
+pub fn build_tag() -> String {
+    std::env::var(BUILD_TAG_ENV)
+        .ok()
+        .filter(|tag| !tag.trim().is_empty())
+        .unwrap_or_else(|| "untagged".to_owned())
+}
+
 pub fn updating_relaunch() -> bool {
     std::env::var_os(UPDATING_ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
 }
