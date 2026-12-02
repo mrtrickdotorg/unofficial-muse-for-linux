@@ -147,7 +147,8 @@ fn main() {
             // re-arranged) opens off-screen, and the window manager never maps
             // it: the app looks like it did not start. Such a place is dropped
             // and the window opens on the primary display instead.
-            let saved = window_state::load().filter(|geometry| on_a_monitor(app.handle(), geometry));
+            let saved =
+                window_state::load().filter(|geometry| on_a_monitor(app.handle(), geometry));
             // A first launch opens on the primary display. Maximize alone
             // maximizes wherever the window manager first placed the window --
             // on this seat, the large secondary screen -- so the first size and
