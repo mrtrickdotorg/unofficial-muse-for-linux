@@ -96,7 +96,10 @@ describe("the Activity web page", () => {
     render(<Activity />);
     await waitFor(() => expect(screen.getByText("Nothing has been logged yet.")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    // The rows can paint a render before the button leaves "Reading…":
+    // wait for the button itself to say "Refresh" before pressing it.
+
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
 
     await waitFor(() => expect(screen.getByText("Typed a line")).toBeInTheDocument());
     expect(commands.filter((command) => command === "activity.snapshot")).toHaveLength(2);
@@ -119,7 +122,7 @@ describe("the Activity web page", () => {
     render(<Activity />);
     await waitFor(() => expect(screen.getByText("Held row")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
 
     await waitFor(() =>
       expect(screen.getByText(/the service refused the activity read/)).toBeInTheDocument(),
