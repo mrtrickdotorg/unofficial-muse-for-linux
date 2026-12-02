@@ -490,8 +490,8 @@ fn held_transcript_path(dir: &Path) -> PathBuf {
     dir.join("held-transcript.json")
 }
 
-/// What the last successful write held, so the poll that reads the same
-/// transcript again does not rewrite the file.
+// What the last successful write held, so the poll that reads the same
+// transcript again does not rewrite the file.
 thread_local! {
     static LAST_STORED: std::cell::RefCell<Option<(String, usize, String, usize)>> =
         const { std::cell::RefCell::new(None) };
