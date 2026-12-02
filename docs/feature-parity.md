@@ -37,6 +37,7 @@ The target is a native client for the user's existing Muse personal agent plus p
 6. Existing CLI sessions are opt-in, not silently discovered/reused. Reject symlinks and insecure credentials without changing arbitrary files.
 7. Keep unsupported protocol, source/license provenance, dependency trust, and service drift visible. Do not bundle external Meta-derived route/descriptors or a credential-bearing environment.
 8. Future local sends/shares/purchases/deletes require fresh detail-specific approval and read-back verification. Account sign-in is not a Linux permission grant.
+9. The launch paints the last known transcript from `account/held-transcript.json` (owner-only, directory 0700, file 0600) so a cold service start is not an empty window. It keeps at most 64 rows of the one thread it names, no credentials, and is replaced by the first successful read; deleting the file only costs that first paint.
 
 ## Parity mission log
 

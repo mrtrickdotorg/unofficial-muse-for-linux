@@ -26,6 +26,7 @@ type Press =
   | "decide"
   | "policy"
   | "clear"
+  | "clear_policy"
   | "search"
   | "content";
 
@@ -65,6 +66,25 @@ export function LocalHost() {
     content: string;
   } | null>(null);
 
+  const clearSavedPolicy = async () => {
+    if (writing) return;
+    const cleared = await write("clear_policy", "localhost.clear_policy", {});
+    if (!cleared) return;
+  };
+
+  const stop = async () => {
+    if (writing) return;
+    const shouldClear = data?.policy_on
+      ? window.confirm(
+          "Stop & revoke all ends active grants, but saved write permission remains. Clear those saved permissions too?",
+        )
+      : false;
+    const stopped = await write("stop", "localhost.stop", {});
+    if (stopped && shouldClear) {
+      await write("clear_policy", "localhost.clear_policy", {});
+    }
+  };
+
   const loadSnapshot = useCallback(async () => {
     if (!channelAvailable()) {
       setError("The app's command channel is not available in this window.");
@@ -98,8 +118,8 @@ export function LocalHost() {
     kind: Press,
     command: string,
     extra: Record<string, unknown>,
-  ) => {
-    if (writing) return;
+  ): Promise<boolean> => {
+    if (writing) return false;
     setWriting(kind);
     setRefusal(null);
     try {
@@ -108,8 +128,10 @@ export function LocalHost() {
       // waiting for the host's pump to repaint.
       await loadSnapshot();
       if (kind === "stop") setConsent(false);
+      return true;
     } catch (failure) {
       setRefusal(sentence(failure));
+      return false;
     } finally {
       setWriting(null);
     }
@@ -193,7 +215,7 @@ export function LocalHost() {
             type="button"
             className="inline-button danger"
             disabled={writing !== null}
-            onClick={() => void write("stop", "localhost.stop", {})}
+            onClick={() => void stop()}
           >
             {writing === "stop" ? "Stopping…" : "Stop & revoke all"}
           </button>
@@ -327,7 +349,7 @@ export function LocalHost() {
               {card.target && <p className="note">→ {card.target}</p>}
               {card.preview && <pre className="preview">{card.preview}</pre>}
               <p className="note">
-                {card.deciding ? "Deciding in the app…" : card.countdown}
+                {card.deciding ? "Deciding…" : card.countdown}
               </p>
               <div className="host-actions">
                 <button
@@ -373,6 +395,14 @@ export function LocalHost() {
           onClick={() => void write("clear", "localhost.clear_log", {})}
         >
           {writing === "clear" ? "Clearing…" : "Clear log"}
+        </button>
+        <button
+          type="button"
+          className="inline-button danger"
+          disabled={writing !== null || !data?.policy_on}
+          onClick={() => void clearSavedPolicy()}
+        >
+          {writing === "clear_policy" ? "Clearing…" : "Clear saved write permissions"}
         </button>
       </div>
       {log.length === 0 ? (
@@ -428,11 +458,9 @@ export function LocalHost() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: rendered from the host's own read model — the
-        same grants, cards and log the native page paints. Every boundary press
-        is here, and each one is the app's own call: granting, starting,
-        stopping, Allow once/Deny on a card, the saved write permission and
-        Clear log.
+        Every boundary press is here, and each one is the app's own call:
+        granting, starting, stopping, Allow once/Deny on a card, the saved
+        write permission and Clear log.
       </div>
     </div>
   );

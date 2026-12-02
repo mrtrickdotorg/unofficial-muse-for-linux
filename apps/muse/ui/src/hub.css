@@ -769,6 +769,40 @@ button.search-row:focus-visible { border-color: var(--accent-border); }
 .chat-bubble p { margin: 0 0 8px; }
 .chat-bubble p:last-child { margin-bottom: 0; }
 
+/* The web's message formatting: heading lines read as bold titles, list
+   lines keep their bullets, code keeps its spacing. */
+.chat-bubble .chat-heading { font-weight: 600; }
+.chat-bubble .chat-list { margin: 0 0 8px; padding-inline-start: 24px; }
+.chat-bubble .chat-list:last-child { margin-bottom: 0; }
+.chat-bubble .chat-list li { margin: 0 0 3px; }
+.chat-bubble .chat-list li:last-child { margin-bottom: 0; }
+.chat-bubble .chat-code {
+  margin: 0 0 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--surface-code, rgba(127, 127, 127, 0.08));
+  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+.chat-bubble .chat-code:last-child { margin-bottom: 0; }
+.chat-bubble .chat-code-inline {
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--surface-code, rgba(127, 127, 127, 0.08));
+  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12.5px;
+}
+.chat-bubble hr {
+  height: 0;
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+
 .chat-bubble.assistant {
   border: 1px solid var(--hairline);
   background: var(--surface-solid);

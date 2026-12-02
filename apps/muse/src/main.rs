@@ -22,6 +22,7 @@ mod scheduler;
 mod session;
 mod signin;
 mod update;
+mod update_stream;
 mod voice;
 mod web_shell;
 mod web_signin;
@@ -190,7 +191,7 @@ fn build_ui(app: &adw::Application) {
     // window controls.
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
-        .title("Muse")
+        .title("Unofficial Muse for Linux")
         .build();
     // The geometry is the reader's: the last launch's size and maximized state,
     // or the whole primary display on a first launch. No size constant stands
@@ -201,7 +202,7 @@ fn build_ui(app: &adw::Application) {
     // drag handle, no resize grip, and no min/max buttons -- it sits
     // stuck wherever the compositor puts it.
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&gtk4::Label::new(Some("Muse"))));
+    header.set_title_widget(Some(&gtk4::Label::new(Some("Unofficial Muse for Linux"))));
     window.set_titlebar(Some(&header));
     // Mac-signature surfaces (floating composer card, grey bubbles,
     // blue send circle): fixed brand values, loaded once per display.
@@ -349,7 +350,7 @@ fn show_first_run(parent: &gtk4::ApplicationWindow) {
         return;
     }
     let dialog = gtk4::Window::builder()
-        .title("Muse")
+        .title("Unofficial Muse for Linux")
         .modal(true)
         .resizable(false)
         .default_width(360)

@@ -134,7 +134,7 @@ describe("the Upcoming web page", () => {
       expect(
         screen.getByText(/Reading the approvals now/),
       ).toBeInTheDocument();
-      expect(screen.queryByText(/not been read yet/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/has not loaded yet/)).not.toBeInTheDocument();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(600);
@@ -173,7 +173,7 @@ describe("the Upcoming web page", () => {
     render(<Upcoming />);
 
     expect(
-      await screen.findByText(/not been read yet/),
+      await screen.findByText(/has not loaded yet/),
     ).toBeInTheDocument();
     expect(screen.getByText("No pending approvals.")).toBeInTheDocument();
     expect(screen.queryByText("No run scheduled.")).not.toBeInTheDocument();
@@ -204,7 +204,7 @@ describe("the Upcoming web page", () => {
     expect(
       await screen.findByText(/Reading the schedule listing now/),
     ).toBeInTheDocument();
-    expect(await screen.findByText(/not been read yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
 
     read = true;
     act(() => window.museUpcomingReady?.());

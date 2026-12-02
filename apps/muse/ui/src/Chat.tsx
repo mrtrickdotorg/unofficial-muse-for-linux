@@ -4,8 +4,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { call, channelAvailable } from "./api";
 import type {
@@ -35,9 +37,120 @@ export function quoteExcerpt(text: string): string {
   return text.split("\n")[0].trim();
 }
 
+/// The web's message formatting, rendered without HTML. Paragraphs, `#`
+/// headings, `-`/`*` bullets, `1.` numbered lines, `**bold**`, `*italic*`,
+/// `` `code` `` and fenced code blocks become elements; every other character
+/// stays literal text. The transcript never renders a message as HTML, so a
+/// message cannot inject markup into this window.
+function inline(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g;
+  let last = 0;
+  let key = 0;
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("**")) {
+      nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`")) {
+      nodes.push(
+        <code className="chat-code-inline" key={key++}>
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else {
+      nodes.push(<em key={key++}>{token.slice(1, -1)}</em>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+export function renderMessage(text: string): ReactNode[] {
+  const blocks: ReactNode[] = [];
+  const lines = text.split("\n");
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (/^```/.test(line)) {
+      const body: string[] = [];
+      index += 1;
+      while (index < lines.length && !/^```/.test(lines[index])) {
+        body.push(lines[index]);
+        index += 1;
+      }
+      index += 1; // the closing fence, if any
+      blocks.push(
+        <pre className="chat-code" key={`code-${blocks.length}`}>
+          {body.join("\n")}
+        </pre>,
+      );
+      continue;
+    }
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (heading) {
+      blocks.push(
+        <p key={`head-${blocks.length}`}>
+          <strong className="chat-heading">{inline(heading[2])}</strong>
+        </p>,
+      );
+      index += 1;
+      continue;
+    }
+    if (/^[-*]\s+/.test(line) || /^\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (
+        index < lines.length &&
+        (/^[-*]\s+/.test(lines[index]) || /^\d+[.)]\s+/.test(lines[index]))
+      ) {
+        items.push(lines[index].replace(/^[-*]\s+/, "").replace(/^\d+[.)]\s+/, ""));
+        index += 1;
+      }
+      const ordered = /^\d+[.)]/.test(line);
+      blocks.push(
+        ordered ? (
+          <ol className="chat-list" key={`list-${blocks.length}`}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{inline(item)}</li>
+            ))}
+          </ol>
+        ) : (
+          <ul className="chat-list" key={`list-${blocks.length}`}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{inline(item)}</li>
+            ))}
+          </ul>
+        ),
+      );
+      continue;
+    }
+    if (line.trim() === "") {
+      index += 1;
+      continue;
+    }
+    if (line.trim() === "---") {
+      blocks.push(<hr key={`rule-${blocks.length}`} />);
+      index += 1;
+      continue;
+    }
+    blocks.push(<p key={`text-${blocks.length}`}>{inline(line)}</p>);
+    index += 1;
+  }
+  return blocks;
+}
+
 /// A message turn: the reader's words in the blue pill, Muse's in the grey
 /// bubble, with the attachments and option pills the native row carries.
-function Turn({ row, onReply }: { row: Row; onReply: (row: Row) => void }) {
+function Turn({
+  row,
+  onReply,
+  onChoose,
+}: {
+  row: Row;
+  onReply: (row: Row) => void;
+  onChoose: (option: string) => void;
+}) {
   const mine = row.role === "user";
   return (
     <div
@@ -60,9 +173,7 @@ function Turn({ row, onReply }: { row: Row; onReply: (row: Row) => void }) {
         </div>
       )}
       <div className={`chat-bubble ${mine ? "user" : "assistant"}`}>
-        {row.text.split(/\n{2,}/).map((paragraph, index) => (
-          <p key={index}>{paragraph}</p>
-        ))}
+        {renderMessage(row.text)}
       </div>
       {row.attachments.length > 0 && (
         <div className="chat-files">
@@ -86,13 +197,19 @@ function Turn({ row, onReply }: { row: Row; onReply: (row: Row) => void }) {
       {row.options.length > 0 && (
         <div className="chat-options">
           {row.options.map((option) => (
-            <span
+            // A suggested reply is a button: pressing it sends the option as
+            // the reader's own message, the way the web's pills do. The
+            // service's chosen word stays marked and stops re-sending.
+            <button
+              type="button"
               className={`chat-option${row.selected === option ? " chosen" : ""}`}
               key={option}
+              disabled={row.selected === option}
+              onClick={() => onChoose(option)}
             >
               {row.selected === option ? "✓ " : ""}
               {option}
-            </span>
+            </button>
           ))}
         </div>
       )}
@@ -125,6 +242,21 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
     }
   }, []);
 
+  // Every cache write the app makes is a new story for the transcript: a
+  // switched thread, a growing reply, a decided approval. The app says when
+  // its paint changed and the page reads again -- no waiting out the poll
+  // tick, no guessed interval.
+  useEffect(() => {
+    window.museChatReady = () => {
+      void loadSnapshot();
+    };
+    return () => {
+      delete window.museChatReady;
+    };
+  }, [loadSnapshot]);
+
+  // The mount read and the safety-net beat: events also arrive as nudges,
+  // so this is the fallback, not the clock.
   useEffect(() => {
     void loadSnapshot();
     const timer = setInterval(() => void loadSnapshot(), pollMs);
@@ -226,9 +358,11 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   // that goes, and a cancel.
   const [quote, setQuote] = useState<{ id: string; excerpt: string } | null>(null);
 
-  const send = async (event?: FormEvent) => {
+  const send = async (event?: FormEvent, choose?: string) => {
     event?.preventDefault();
-    const text = draft.trim();
+    // A suggested reply presses with its own words; a plain press uses the
+    // draft. Either way the send is one explicit press.
+    const text = (choose ?? draft).trim();
     // A picture alone sends, exactly as it does from the app's own card.
     if (pending || (text.length === 0 && staged.length === 0)) return;
     setPending(true);
@@ -240,11 +374,14 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
       });
       // The app took it: the shared draft clears on both surfaces, exactly as
       // a press in that window clears it, and so does the quote -- one Reply
-      // answers one send. The transcript and the status line carry the outcome.
+      // answers one send. A suggested reply leaves the reader's own draft
+      // alone: it answers the assistant, it does not consume what was typed.
       cancelFlush();
-      setDraft("");
-      lastSynced.current = "";
-      setQuote(null);
+      if (choose === undefined) {
+        setDraft("");
+        lastSynced.current = "";
+        setQuote(null);
+      }
       void loadSnapshot();
       setWatching(true);
     } catch (failure) {
@@ -273,22 +410,69 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   // other section's heading.
   const [menuOpen, setMenuOpen] = useState(false);
 
-  // The `+` press: the app's clipboard read, the same one its own button
-  // makes. The chip it stages comes back in the next snapshot. The app refuses
-  // a paste while a send is in flight, so this press is not offered then -- one
-  // press, one paste, and never a write the app would drop.
-  const attach = async () => {
-    if (attaching || pending || data?.sending) return;
+  // The picker a picked file rides (the `+` press and a drop both land here):
+  // the page reads the file, the app stages the bytes exactly like a paste,
+  // and the chip comes back in the next snapshot. Per-file refusals are named
+  // in one line so a mixed drop cannot hide a single failure.
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const attachFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0 || attaching || pending || data?.sending) return;
     setAttaching(true);
     setNote(null);
+    const refused: string[] = [];
     try {
-      await call<{ ok: boolean }>("chat.attach", 30_000);
+      for (const file of list) {
+        if (file.size > 8 * 1024 * 1024) {
+          refused.push(`${file.name} is over the 8 MB picture limit`);
+          continue;
+        }
+        const dataBase64 = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            resolve(typeof reader.result === "string"
+              ? (reader.result.split(",")[1] ?? null)
+              : null);
+          };
+          reader.onerror = () => resolve(null);
+          try {
+            reader.readAsDataURL(file);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (dataBase64 === null) {
+          refused.push(`${file.name} could not be read`);
+          continue;
+        }
+        const answer = await call<{ ok: boolean; error?: string }>(
+          "chat.attach_blob", 30_000, { name: file.name, data_b64: dataBase64 },
+        );
+        if (!answer.ok) {
+          refused.push(`${file.name}: ${answer.error ?? "refused"}`);
+        }
+      }
       void loadSnapshot();
+      if (refused.length > 0) {
+        setNote(refused.join(" · "));
+      }
     } catch (failure) {
       setNote(sentence(failure));
     } finally {
       setAttaching(false);
     }
+  };
+
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void attachFiles(files);
+    }
+  };
+  const onDragOver = (event: DragEvent) => {
+    // Without this the drop is refused by the browser's own handler.
+    event.preventDefault();
   };
 
   const unstage = async (name: string) => {
@@ -507,7 +691,11 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   (window as unknown as { __MUSE_ROWS__?: number }).__MUSE_ROWS__ = rows.length;
 
   return (
-    <div className="page chat-page">
+    <div
+      className="page chat-page"
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+    >
       <div className="top">
         <h1 className="title">{data?.title || "Chat"}</h1>
         {data?.unread ? (
@@ -560,7 +748,6 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
           </div>
         )}
         <span className="count">{data?.account ?? ""}</span>
-        <span className="chat-live">following the app</span>
       </div>
 
       {error && <div className="banner">Command failed: {error}</div>}
@@ -585,7 +772,7 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
               {/* A thread nobody has read yet is not an empty one; a new chat
                   is: the sentence follows the open thread, not the read. */}
               {!loaded && data?.thread
-                ? "The native Chat page has not read a thread yet, so there is nothing to mirror. Open a conversation in the app — this window is not claiming the thread is empty."
+                ? "No conversation has opened yet. Open one — nothing here claims a thread is empty."
                 : "No messages yet."}
             </div>
           ) : (
@@ -602,7 +789,12 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
                 // Keyed by the service's own id: a reply that grows stays
                 // the same element, so its words change under the reader
                 // instead of a second turn replacing the first.
-                <Turn key={row.id} row={row} onReply={stageQuote} />
+                <Turn
+                  key={row.id}
+                  row={row}
+                  onReply={stageQuote}
+                  onChoose={(option) => void send(undefined, option)}
+                />
               ),
             )
           )}
@@ -645,12 +837,32 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
             </div>
           )}
           <form className="chat-composer" onSubmit={send}>
+            {/* A picked image rides the app's own staging lane; the input is
+                hidden and the `+` opens it, so the affordance a Muse reader
+                knows (add a picture) is the one that shows the picker. */}
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(event) => {
+                const files = event.target.files;
+                if (files && files.length > 0) {
+                  void attachFiles(files);
+                }
+                event.target.value = "";
+              }}
+              aria-hidden="true"
+              tabIndex={-1}
+            />
             <button
               className="chat-attach"
               type="button"
               disabled={attaching || pending || Boolean(data?.sending)}
-              onClick={() => void attach()}
-              aria-label="Attach a picture from the clipboard"
+              onClick={() => fileRef.current?.click()}
+              aria-label="Attach images"
+              title="Attach images, or drop them here"
             >
               +
             </button>
@@ -775,7 +987,7 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
             </div>
           )}
           <div className="chat-panel-meta">
-            {data?.thread ? `Thread ${data.thread.slice(0, 8)}…` : "New chat"}
+            {data?.thread ? `Thread ${data.thread.slice(0, 8)}…` : "Untitled thread"}
           </div>
 
           <section className="chat-approvals" aria-label="Approvals">
@@ -841,10 +1053,6 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
             both.
           </div>
         </aside>
-      </div>
-
-      <div className="foot">
-        Web UI slice of the port: the same rows the native transcript holds.
       </div>
     </div>
   );

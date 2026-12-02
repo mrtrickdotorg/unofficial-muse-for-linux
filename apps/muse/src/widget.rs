@@ -78,6 +78,7 @@ fn document(html: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"> \
          <meta name=\"color-scheme\" content=\"light\"> \
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'\"> \
          <style>:root{{color-scheme:light}} \
          html,body{{margin:0;padding:0;background:#ffffff;color:#14161a}} \
          body{{font-family:system-ui,sans-serif;overflow:hidden}} \
@@ -370,6 +371,17 @@ mod tests {
         assert_eq!(js_height("JsValue(432)"), Some(432.0));
         assert_eq!(js_height(""), None);
         assert_eq!(js_height("null"), None);
+    }
+
+    #[test]
+    fn widget_shell_csp_blocks_scripts_connections_and_remote_images() {
+        let shell = document(
+            "<script>window.pwned = true</script><img src=\"https://example.invalid/pixel\">",
+        );
+        assert!(shell.contains("script-src 'none'"));
+        assert!(shell.contains("connect-src 'none'"));
+        assert!(shell.contains("img-src data: blob:"));
+        assert!(!shell.contains("img-src data: blob: https:"));
     }
 
     /// The shell the service's widgets are painted on: light ground, dark

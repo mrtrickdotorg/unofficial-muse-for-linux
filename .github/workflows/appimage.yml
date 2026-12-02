@@ -30,6 +30,8 @@ jobs:
   appimage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      build_epoch: ${{ steps.build.outputs.build_epoch }}
 
     steps:
     - uses: actions/checkout@v4
@@ -49,17 +51,26 @@ jobs:
     # world-writable: /tmp is rejected, and /workspace is owned by the runner
     # uid rather than the container's root, so neither can be used.
     - name: Build AppImage
+      id: build
       run: |
         set -euo pipefail
+        # One instant for the whole run: it is stamped into the binary and
+        # written into the release notes, and the updater orders builds by
+        # it -- an older build offered later is refused, not installed.
+        BUILD_EPOCH=$(date -u +%s)
+        echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
+        echo "build_epoch=$BUILD_EPOCH" >> "$GITHUB_OUTPUT"
         docker run --rm \
           -e CARGO_HOME=/cargo-cache \
           -e UMFL_BUILD_SHA=${{ github.sha }} \
+          -e UMFL_BUILD_EPOCH=$BUILD_EPOCH \
+          -e GITHUB_SHA=${{ github.sha }} \
           -e TMPDIR=/root/appimage-scratch \
           -v "$PWD:/workspace" \
           -v "$PWD/target/container-cargo:/cargo-cache" \
           -w /workspace \
           "$IMAGE" \
-          bash -c 'mkdir -p "$TMPDIR" && ./scripts/build-appimage.sh'
+          bash -c 'set -euo pipefail && mkdir -p "$TMPDIR" && ./scripts/build-appimage.sh && cp dist/unofficial-muse-for-linux-x86_64.AppImage "dist/unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"'
 
     - name: Verify artifact
       run: |
@@ -72,26 +83,66 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: unofficial-muse-for-linux-x86_64-AppImage-${{ github.sha }}
-        path: dist/unofficial-muse-for-linux-x86_64.AppImage
+        path: |
+          dist/unofficial-muse-for-linux-x86_64.AppImage
+          dist/unofficial-muse-for-linux-x86_64-${{ github.sha }}.AppImage
         if-no-files-found: error
         retention-days: 30
 
+  publish:
+    needs: appimage
+    if: github.ref == 'refs/heads/main'
+    # Serialize mutations of the one rolling release. Builds remain per-commit
+    # and parallel; only the small publish step shares this lock.
+    concurrency:
+      group: appimage-release-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+    - name: Download this commit's AppImage
+      uses: actions/download-artifact@v4
+      with:
+        name: unofficial-muse-for-linux-x86_64-AppImage-${{ github.sha }}
+        path: dist
+
     - name: Publish rolling download
-      # Other refs keep their build as a workflow artifact only; the rolling
-      # release must always track main.
-      if: github.ref == 'refs/heads/main'
+      id: publish
       env:
         GH_TOKEN: ${{ github.token }}
+        BUILD_EPOCH: ${{ needs.appimage.outputs.build_epoch }}
       run: |
         set -euo pipefail
-        NOTES="Rolling x86_64 AppImage built from $GITHUB_SHA by the AppImage workflow."
-        if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-          gh release upload "$RELEASE_TAG" "$ARTIFACT" --clobber
-          # --clobber replaces the asset but never the body, so without this
-          # the notes keep naming the commit that first created the release.
-          gh release edit "$RELEASE_TAG" --notes "$NOTES"
+        # The head is re-checked INSIDE this step, immediately before the
+        # release mutations. The concurrency group above serializes publish
+        # runs, so the only thing that can advance main mid-publish is a new
+        # push; checking here (instead of in a separate earlier step) shrinks
+        # the check-to-mutate window to one shell block.
+        current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+        if [[ "$current" != "$GITHUB_SHA" ]]; then
+          echo "Skipping stale build $GITHUB_SHA; main is now $current."
+          exit 0
+        fi
+        IMMUTABLE_ASSET="unofficial-muse-for-linux-x86_64-${GITHUB_SHA}.AppImage"
+        NOTES="Rolling x86_64 AppImage built from $GITHUB_SHA by the AppImage workflow. Build epoch $BUILD_EPOCH."
+        # There is no checkout in this job, so every release command names its
+        # repo explicitly: `gh` needs a git repo or a --repo to resolve one.
+        if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$RELEASE_TAG" "dist/$IMMUTABLE_ASSET" "$ARTIFACT" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
         else
-          gh release create "$RELEASE_TAG" "$ARTIFACT" \
+          gh release create "$RELEASE_TAG" "dist/$IMMUTABLE_ASSET" "$ARTIFACT" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Latest AppImage (built from main)" \
             --notes "$NOTES"
         fi
+        # Post-publish verification: the rolling release must name this commit.
+        # Every push to main runs its own serialized publish, so if main
+        # advanced *while* this step mutated, the next run re-publishes the
+        # newer build and converges the rolling asset; a mismatch here is
+        # loud instead of silent.
+        after=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+        if [[ "$after" != "$GITHUB_SHA" ]]; then
+          echo "warning: main advanced to $after during publish; the next push's run will republish."
+        fi
+        gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name >/dev/null

@@ -203,7 +203,7 @@ export function Tasks() {
         <div className="empty">
           {reading
             ? "Reading your schedules and runs now. They will appear here when the answer lands."
-            : "The native Tasks page has not loaded yet, so its schedules and runs are not shown here. Open Tasks in the app, then press Refresh — this window is not claiming they are empty."}
+            : "Your schedules and runs have not loaded yet. Press Refresh to read them — nothing here claims they are empty."}
         </div>
       ) : (
         <>
@@ -265,11 +265,6 @@ export function Tasks() {
       ) : (
         <Rows rows={local} />
       )}
-
-      <div className="foot">
-        Web UI slice of the port: the rows are the app's own, and Run now and
-        Delete ask the service and paint the listing read back.
-      </div>
     </div>
   );
 }

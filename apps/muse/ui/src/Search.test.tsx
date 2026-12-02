@@ -58,7 +58,7 @@ describe("the Search web page", () => {
 
     render(<Search />);
 
-    expect(await screen.findByText(/has not run a search yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No search has run yet/)).toBeInTheDocument();
     expect(screen.queryByText("No matches.")).not.toBeInTheDocument();
     expect(commands).toEqual(["search.snapshot"]);
   });

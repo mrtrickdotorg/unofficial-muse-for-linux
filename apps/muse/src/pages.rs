@@ -7,6 +7,7 @@
 //! The surfaces land in route order across this milestone; this file
 //! grows one page at a time.
 
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -113,6 +114,9 @@ pub(crate) struct HistoryRow {
     pub id: String,
     pub text: String,
     pub current: bool,
+    /// The service's own primary flag: the row the account treats as its
+    /// master chat, which a linked launch lands on.
+    pub primary: bool,
 }
 
 /// The words a History row prints: the untitled placeholder, the pin mark and
@@ -2369,6 +2373,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             activity_head.set_halign(gtk4::Align::Start);
             activity_head.add_css_class("muse-section");
             activity_row.append(&activity_head);
+            let clear_policy = gtk4::Button::with_label("Clear saved write permissions");
+            clear_policy.set_widget_name("localhost-clear-policy");
+            activity_row.append(&clear_policy);
             let clear = gtk4::Button::with_label("Clear log");
             clear.set_widget_name("localhost-clear");
             activity_row.append(&clear);
@@ -2932,6 +2939,22 @@ fn wire_localhost(ctx: &Ctx, page: &gtk4::Box) {
                 *chat.local_host_sync.borrow_mut() = false;
             }
             refresh_localhost(&ctx_writes, &page);
+        });
+    }
+    let ctx_clear_policy = ctx.clone();
+    let page_clear_policy = page.downgrade();
+    if let Some(clear) = named_button(page, "localhost-clear-policy") {
+        clear.connect_clicked(move |_| {
+            let Some(page) = page_clear_policy.upgrade() else {
+                return;
+            };
+            let Some(chat) = ctx_clear_policy.chat.upgrade() else {
+                return;
+            };
+            if let Err(error) = chat.host().borrow_mut().clear_folder_policies() {
+                localhost_note(&page, error);
+            }
+            refresh_localhost(&ctx_clear_policy, &page);
         });
     }
     let ctx_clear = ctx.clone();
@@ -5255,6 +5278,40 @@ pub(crate) struct HeldChat {
     pub error: Option<String>,
 }
 
+/// Last-known transcripts per thread, so a switch back paints the rows the
+/// reader already saw, ahead of the fresh read that replaces them — the way
+/// the web keeps the conversations it has opened. Bounded to the most recent
+/// few threads; the oldest leaves when the cap is over. A write with no read
+/// behind it (loaded false — mid-switch, before the read lands) is never
+/// remembered, or a switch back would paint the blank it left behind.
+#[derive(Default)]
+pub(crate) struct TranscriptMemo {
+    entries: VecDeque<(String, HeldChat)>,
+}
+
+impl TranscriptMemo {
+    const CAP: usize = 6;
+
+    pub fn remember(&mut self, thread: &str, held: HeldChat) {
+        if !held.loaded {
+            return;
+        }
+        self.entries.retain(|(id, _)| id != thread);
+        self.entries.push_front((thread.to_owned(), held));
+        self.entries.truncate(Self::CAP);
+    }
+
+    /// The last rows the thread held, if any. The entry stays warm: the fresh
+    /// read re-remembers it, and a thread switched to twice in a row still
+    /// paints instantly the second time.
+    pub fn recall(&self, thread: &str) -> Option<HeldChat> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == thread)
+            .map(|(_, held)| held.clone())
+    }
+}
+
 /// The chat's turn menu as the page offers it. The label is the native
 /// button's own, so the page cannot word the armed press differently -- a page
 /// showing "Delete turn" beside an app that is waiting for a confirmation
@@ -7564,7 +7621,7 @@ pub(crate) fn held_first_run(done: bool) -> HeldFirstRun {
 
 /// The Local host page's own control words, shared with the web page so the two
 /// surfaces cannot describe the same boundary differently.
-pub(crate) const HOST_POLICY_SENTENCE: &str = "Allow writes in the folders I grant without a per-write card: a saved permission, re-applied whenever I grant the same folder again. Turning this off, or Stop & revoke all, ends it.";
+pub(crate) const HOST_POLICY_SENTENCE: &str = "Allow writes in the folders I grant without a per-write card: a saved permission, re-applied whenever I grant the same folder again. Turning this off ends it; Stop & revoke all does not clear it.";
 pub(crate) const HOST_APPROVALS_HEAD: &str =
     "Pending file approvals · review the exact path and content before allowing";
 pub(crate) const HOST_ACTIVITY_HEAD: &str = "Session activity · commands and outcomes only";
@@ -10071,8 +10128,9 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                     // A harness copy carries no compiled-in commit, so it
                     // follows the feed it was handed instead of calling itself
                     // current.
-                    let offered = super::update::update_available(local, &info)
-                        || (local.is_none() && super::update::harness_feed().is_some());
+                    let offered =
+                        super::update::update_available(local, super::update::local_epoch(), &info)
+                            || (local.is_none() && super::update::harness_feed().is_some());
                     if offered {
                         state.status = super::update::offered_status(&info);
                         state.info = Some(info);
@@ -10342,6 +10400,17 @@ pub fn relative_time_ms(ms: Option<i64>, now: i64) -> String {
     relative_time_epoch(ms.map(|ms| ms.div_euclid(1000)), now)
 }
 
+/// A link address made safe to sit inside the double quotes of an
+/// `href`. The body's escape pass has already handled `&`, `<`, `>`
+/// before addresses are lifted out of the text, but a `"` inside an
+/// address would close the attribute early and let the rest of the
+/// address be read as attributes on the anchor -- in the web page,
+/// which renders this markup as HTML, that is an injected event
+/// handler. Both link passes interpolate through here.
+fn escape_href(url: &str) -> String {
+    url.replace('"', "&quot;")
+}
+
 /// A feed body to Pango markup: escaped, markdown `[text](url)` links
 /// and bare URLs linkified, `**bold**` kept. The renderer's markdown
 /// pass is transcript-shaped; the feed needs links first, so this
@@ -10376,7 +10445,7 @@ pub fn feed_body_markup(body: &str) -> String {
                 .collect();
             let url = url.trim();
             if (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 2048 {
-                linked.push_str(&format!("<a href=\"{url}\">{text}</a>"));
+                linked.push_str(&format!("<a href=\"{}\">{text}</a>", escape_href(url)));
             } else {
                 linked.push_str(
                     &chars[index..index + close + 1 + end + 1]
@@ -10405,7 +10474,7 @@ pub fn feed_body_markup(body: &str) -> String {
             .trim_matches(|mark: char| ".,;:!?)]}'\"".contains(mark))
             .trim_start_matches('(');
         if (bare.starts_with("https://") || bare.starts_with("http://")) && bare.len() <= 2048 {
-            out.push_str(&format!("<a href=\"{bare}\">{bare}</a>"));
+            out.push_str(&format!("<a href=\"{}\">{bare}</a>", escape_href(bare)));
             out.push_str(&word[bare.len().min(word.len())..]);
         } else {
             out.push_str(word);
@@ -14164,6 +14233,8 @@ pub(crate) mod tests {
             sha: "abc1234".to_owned(),
             asset_url: "https://example.invalid/muse.AppImage".to_owned(),
             asset_size: 1024,
+            asset_digest: None,
+            build_epoch: None,
         });
         assert_eq!(
             updates_action_label(&state).as_deref(),
@@ -15232,6 +15303,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn feed_body_links_cannot_break_out_of_the_href() {
+        // A quote inside a markdown link's address: escaped, so the
+        // address stays inside the attribute and the handler-shaped
+        // tail never becomes an attribute of its own. (The address
+        // scan stops at the first `)`, which is what leaves the
+        // handler text inside the URL in the first place.)
+        let markup = feed_body_markup("[x](https://a.example/\"onmouseover=\"alert(1))");
+        assert!(markup.contains("&quot;"), "{markup}");
+        assert!(!markup.contains("\"onmouseover"), "{markup}");
+        assert!(
+            markup.contains("href=\"https://a.example/&quot;onmouseover=&quot;alert(1\""),
+            "{markup}"
+        );
+        // A bare address with an interior quote gets the same
+        // treatment: leading/trailing quotes are trimmed as
+        // punctuation, an interior one is escaped into the href.
+        let bare = feed_body_markup("See https://a.example/a\"b now.");
+        assert!(
+            bare.contains("href=\"https://a.example/a&quot;b\""),
+            "{bare}"
+        );
+    }
+
+    #[test]
     fn idea_rows_group_by_collection_first() {
         let bare = ListingItem {
             title: "X".to_owned(),
@@ -15411,6 +15506,37 @@ pub(crate) mod tests {
             react_notice("👍", false),
             "The service did not record it. Nothing changed."
         );
+    }
+
+    #[test]
+    fn the_transcript_memo_keeps_loaded_threads_and_drops_the_oldest() {
+        let mut memo = TranscriptMemo::default();
+        let held = |id: &str, loaded: bool| HeldChat {
+            thread: Some(id.to_owned()),
+            title: id.to_owned(),
+            loaded,
+            ..HeldChat::default()
+        };
+
+        memo.remember("a", held("a", true));
+        memo.remember("b", held("b", true));
+        assert!(memo.recall("b").is_some());
+        // The most recent stays on top; a recall does not un-warm it.
+        assert!(memo.recall("a").is_some());
+
+        // A write with no read behind it is not a story worth keeping.
+        memo.remember("b", held("b", false));
+        let recalled = memo.recall("b").expect("the loaded entry survives");
+        assert!(recalled.loaded);
+        assert_eq!(recalled.title, "b");
+
+        // The cap is a few recent threads, oldest first out.
+        for id in ["c", "d", "e", "f", "g", "h"] {
+            memo.remember(id, held(id, true));
+        }
+        assert!(memo.recall("a").is_none(), "the oldest left the memo");
+        assert!(memo.recall("h").is_some());
+        assert_eq!(memo.entries.len(), TranscriptMemo::CAP);
     }
 
     #[test]

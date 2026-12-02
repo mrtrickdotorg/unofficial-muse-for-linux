@@ -433,6 +433,10 @@ def _message_attachments(payload):
             "height": _nonneg_int(item.get("height")),
             "caption": content_text(item.get("caption")),
         }
+        digest = item.get("sha256")
+        if isinstance(digest, str) and len(digest) == 64 and all(
+                char in "0123456789abcdefABCDEF" for char in digest):
+            attachment["sha256"] = digest.lower()
         transcription = content_text(item.get("transcription"))
         if transcription:
             attachment["transcription"] = transcription[:500]
@@ -824,7 +828,11 @@ def validate_request(request):
                "attach_probe": {"thread"},
                "stream_probe": {"thread"},
                "dictate": {"pcm_b64", "sample_rate_hz"},
-               "link_preview": {"url", "profile"}}
+               "link_preview": {"url", "profile"},
+               "credentials_catalog": set(),
+               "credentials_list": set(),
+               "connectors_list": {"surface"},
+               "connectors_get": {"connector_id"}}
     if not isinstance(op, str) or op not in allowed:
         raise BridgeFailure("invalid_request")
     if set(request) - ({"op", "config_dir"} | allowed[op]):
@@ -1251,6 +1259,19 @@ def validate_request(request):
             if (not isinstance(uri, str) or not uri.startswith("memory://")
                     or not 1 <= len(uri) <= 2048 or "\x00" in uri):
                 raise BridgeFailure("invalid_request")
+    if op == "connectors_list":
+        # The surface token is the app's own naming for where the
+        # connector row sits; it is one short word, never a path.
+        surface = request.get("surface")
+        if surface is not None and (not isinstance(surface, str)
+                                    or not 1 <= len(surface) <= 128
+                                    or "/" in surface or "\x00" in surface):
+            raise BridgeFailure("invalid_request")
+    if op == "connectors_get":
+        connector_id = request.get("connector_id")
+        if (not isinstance(connector_id, str) or not 1 <= len(connector_id) <= 128
+                or "/" in connector_id or "\x00" in connector_id):
+            raise BridgeFailure("invalid_request")
     if op in ("space_share", "space_unshare", "space_delete", "space_save",
               "space_saved_delete", "space_export", "space_share_status",
               "space_share_review", "space_cvm_render", "space_share_fix"):
@@ -2840,6 +2861,120 @@ MEMORY_HIT_FIELDS = ("memory_uri", "text", "path", "line_start", "line_end",
                      "source_kind", "status")
 
 
+def credential_catalog_rows(payload):
+    """Project a credentials.catalog / credentials.list answer into safe rows.
+
+    Never called live yet (M2, Nov 30, 2026): the routes are recorded in the
+    14.1 registry (`credentials.catalog` GET `/v1/credentials/catalog`,
+    `credentials.list` GET `/v1/credentials/list`, service `authd`) and the
+    container keys are taken in the same order-list convention as
+    `listing_rows` — the container the service actually answers with is
+    whichever named key is present. A row travels as display fields only:
+    ids, labels, domains, usernames and timestamps. Anything whose key looks
+    like a secret — password, token, secret, key, cookie, value — is dropped
+    before it can ride, and unknown display-ish fields are counted, not
+    echoed, so a future shape change surfaces as a count instead of a leak.
+    """
+    rows = []
+    skipped = 0
+    secret_names = ("password", "token", "secret", "cookie",
+                    "cookies", "value", "key", "credential",
+                    "auth", "payload", "raw")
+    if isinstance(payload, list):
+        entries = payload
+    elif isinstance(payload, dict):
+        entries = next((payload[k] for k in
+                        ("catalog", "credentials", "items", "entries",
+                         "data", "results")
+                        if isinstance(payload.get(k), list)), None)
+    else:
+        raise BridgeFailure("protocol_error")
+    if entries is None:
+        if isinstance(payload, dict) and "error" in payload:
+            # The service's own statement about state, passed through — the
+            # same bridge_failure vocabulary the spaces refusals use; the
+            # reader sees "refused", never a guess.
+            raise BridgeFailure("bridge_failure")
+        raise BridgeFailure("protocol_error")
+    if len(entries) > 200:
+        raise BridgeFailure("protocol_error")
+    display = ("id", "title", "name", "domain", "host", "url",
+               "username", "created_at", "updated_at", "kind",
+               "icon_key", "status")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            skipped += 1
+            continue
+        unknown = 0
+        leaked = False
+        row = {}
+        for key, value in entry.items():
+            if key in display:
+                row[key] = optional_text(value)
+            elif any(s in key.lower() for s in secret_names):
+                # A secret-like key is never projected, however it is
+                # spelled; the count below says a secret was withheld.
+                leaked = True
+                unknown += 1
+            else:
+                unknown += 1
+        if not row:
+            skipped += 1
+            continue
+        row["skipped_fields"] = unknown
+        row["secret_fields_withheld"] = leaked
+        rows.append(row)
+    return {"rows": rows, "skipped": skipped,
+            "projected_at": "14.1-recon"}
+
+
+def connectors_rows(payload):
+    """Project a connectors.list / connectors.get answer.
+
+    The row fields are recorded from the 14.1 shipped consumer, which reads
+    `e.connectors` (an array) and rows by `e.id`, `e.name`, `e.iconKey`.
+    Only those display fields ride; any other key is counted, not echoed.
+    A connector row is identity, never consent: nothing here connects,
+    unlinks or grants.
+    """
+    if isinstance(payload, list):
+        entries = payload
+    elif isinstance(payload, dict):
+        entries = payload.get("connectors")
+    else:
+        raise BridgeFailure("protocol_error")
+    if entries is None:
+        if isinstance(payload, dict) and "error" in payload:
+            # The P7 blocker (500 internal_error) is the service's
+            # statement; it surfaces as itself, never as a success.
+            raise BridgeFailure("bridge_failure")
+        raise BridgeFailure("protocol_error")
+    if not isinstance(entries, list) or len(entries) > 200:
+        raise BridgeFailure("protocol_error")
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        connector_id = required_text(entry.get("id"))
+        if not connector_id:
+            continue
+        row = {
+            "id": connector_id,
+            "name": optional_text(entry.get("name")),
+            "icon_key": optional_text(entry.get("iconKey")),
+        }
+        for key in ("connected", "status", "installed"):
+            if entry.get(key) is not None:
+                row[key] = entry[key]
+        unknown = len([k for k in entry if k not in
+                       ("id", "name", "iconKey", "connected",
+                        "status", "installed")])
+        row["skipped_fields"] = unknown
+        rows.append(row)
+    return {"rows": rows, "skipped": len(entries) - len(rows),
+            "projected_at": "14.1-recon"}
+
+
 def memory_hits(payload):
     """Project a memory.search answer into citeable passages.
 
@@ -4142,6 +4277,220 @@ def error_response(error):
     return response
 
 
+def _session_cookie_line(config_dir, maximum=65536):
+    """Read the session jar's single cookie row (M5).
+
+    The jar is the validated private file the login helper writes (`cookies.txt`,
+    `# Netscape HTTP Cookie File` + JAR_MARKER + one `muse.ai` / `thatch_sess`
+    row). Only that row is read; anything else in the file is ignored. The
+    caller owns the directory already (secure_config), so permissions were
+    checked at open; this re-checks the row shape so a malformed file is a
+    refusal, never a guess.
+    """
+    import os
+    if (not isinstance(config_dir, str) or not config_dir.startswith("/")
+            or "\x00" in config_dir):
+        raise BridgeFailure("bridge_failure")
+    path = os.path.join(config_dir, "cookies.txt")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(maximum + 1)
+    except OSError as error:
+        raise BridgeFailure("bridge_failure", detail=repr(error)) from None
+    if len(raw) > maximum:
+        raise BridgeFailure("protocol_error")
+    lines = raw.decode("ascii", errors="replace").splitlines()
+    if not lines or lines[0] != "# Netscape HTTP Cookie File":
+        raise BridgeFailure("protocol_error")
+    for line in lines:
+        is_row = (not line.startswith("#")) or line.startswith("#HttpOnly_muse.ai")
+        if is_row and "thatch_sess" in line:
+            parts = line.split("\t")
+            if len(parts) != 7:
+                raise BridgeFailure("protocol_error")
+            return {"http_only": parts[0] == "#HttpOnly_muse.ai",
+                    "expires": parts[4], "value": parts[6]}
+    raise BridgeFailure("protocol_error")
+
+
+class _SecretServiceKeyring:
+    """Live backend over the Secret Service (org.freedesktop.secrets).
+
+    secretstorage/jeepney are optional imports: seats without them degrade to
+    `no_keyring` explicitly rather than failing the login path.
+    """
+
+    LABEL = "Unofficial Muse session"
+    ATTR = "unofficial-muse-session"
+
+    def status(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return {"available": False, "has": False}
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            return {"available": True, "has": bool(items)}
+        except Exception:
+            return {"available": True, "has": False}
+
+    def save(self, config_dir, cookie):
+        backend = self._connect()
+        if backend is None:
+            return False
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            for item in items:
+                item.delete()
+            collection.create_item(
+                self.LABEL,
+                {self.ATTR: config_dir, "http_only": "1" if cookie["http_only"] else "0",
+                 "expires": cookie["expires"]},
+                cookie["value"].encode("utf-8"), replace=True)
+            return True
+        except Exception:
+            return False
+
+    def load(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return None
+        conn, collection = backend
+        try:
+            items = collection.search_items({self.ATTR: config_dir})
+            if not items:
+                return None
+            item = items[0]
+            secret = item.get_secret()
+            if isinstance(secret, bytes):
+                secret = secret.decode("utf-8", errors="replace")
+            return {"value": secret,
+                    "http_only": item.get_attributes().get("http_only") == "1",
+                    "expires": item.get_attributes().get("expires", "0")}
+        except Exception:
+            return None
+
+    def clear(self, config_dir):
+        backend = self._connect()
+        if backend is None:
+            return False
+        conn, collection = backend
+        try:
+            for item in collection.search_items({self.ATTR: config_dir}):
+                item.delete()
+            return True
+        except Exception:
+            return False
+
+    def _connect(self):
+        try:
+            import secretstorage
+            conn = secretstorage.dbus_init()
+            if not secretstorage.check_service_availability(conn):
+                return None
+            return conn, secretstorage.get_default_collection(conn)
+        except Exception:
+            return None
+
+
+def _keyring(config_dir):
+    """Best-effort live keyring, or None when the service is absent."""
+    try:
+        if not isinstance(config_dir, str) or not config_dir.startswith("/") or "\x00" in config_dir:
+            return None
+        live = _SecretServiceKeyring()
+        status = live.status(config_dir)
+        if not status.get("available"):
+            return None
+        return live
+    except Exception:
+        return None
+
+
+def keyring_mirror_session(config_dir, backend=None):
+    """Mirror the just-read session cookie into the OS keychain (M5).
+
+    The file stays the runtime channel the client reads; the keychain becomes
+    the durable copy. Best-effort by design: a keyring that refuses must never
+    fail a session the file already proves — it returns False, the caller
+    records nothing, and the next connect retries the mirror.
+    """
+    try:
+        cookie = _session_cookie_line(config_dir)
+    except BridgeFailure:
+        return False
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return False
+    try:
+        return bool(live.save(config_dir, cookie))
+    except Exception:
+        return False
+
+
+def keyring_restore_session(config_dir, backend=None):
+    """Materialize the jar from the keychain when it is missing (M5).
+
+    Returns one of: "restored" (the file now exists with the keychain's
+    secret), "no_session" (keychain has no entry for this directory),
+    "no_keyring" (no Secret Service), or "unchanged" (the jar already exists
+    and is never overwritten). Refusal states are the caller's to surface;
+    a restored file is written with the same header/row layout the login
+    helper's check_existing_jar validates, so the normal read path accepts it
+    on the next open.
+    """
+    import os
+    if (not isinstance(config_dir, str) or not config_dir.startswith("/")
+            or "\x00" in config_dir):
+        return "no_keyring"
+    path = os.path.join(config_dir, "cookies.txt")
+    if os.path.lexists(path):
+        return "unchanged"
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return "no_keyring"
+    stored = live.load(config_dir)
+    if stored is None:
+        return "no_session"
+    prefix = b"#HttpOnly_muse.ai" if stored["http_only"] else b"muse.ai"
+    data = (b"# Netscape HTTP Cookie File\n# unofficial-muse session\n"
+            + prefix + b"\tFALSE\t/\tTRUE\t"
+            + str(stored["expires"]).encode("ascii", errors="replace")
+            + b"\tthatch_sess\t"
+            + stored["value"].encode("utf-8", errors="replace") + b"\n")
+    temporary = ".cookies-" + secrets.token_hex(16)
+    directory = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, "cookies.txt", src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(directory)
+    return "restored"
+
+
+def keyring_clear_session(config_dir, backend=None):
+    """Remove the keychain entry for this directory; idempotent (M5)."""
+    live = backend or _keyring(config_dir)
+    if live is None:
+        return "no_keyring"
+    return "cleared" if live.clear(config_dir) else "failed"
+
+
 def handle_request(request, client_factory=None):
     try:
         validate_request(request)
@@ -4421,7 +4770,14 @@ class Adapter:
 
     def _dispatch(self, request):
         if request["op"] == "connect":
+            # M5: when the jar is missing, the keychain is the durable copy —
+            # restore it before the client looks, never overwriting an
+            # existing jar. After a successful connect the session the file
+            # just proved is mirrored back (best-effort; a refusing keyring
+            # never fails a session the file already carries).
+            keyring_restore_session(request.get("config_dir"))
             facts = session_facts(self.client, self.config)
+            keyring_mirror_session(request.get("config_dir"))
             return {
                 "identity_name": facts["identity_name"],
                 "vm_id": facts["vm_id"],
@@ -5447,6 +5803,50 @@ class Adapter:
                     "memory.get", body={"memory_uri": request["memory_uri"]},
                     timeout=25)
             return memory_entry(payload)
+        if request["op"] == "credentials_catalog":
+            # A read of the account's saved-login catalog (M2, Nov 30, 2026).
+            # The route is recorded in the 14.1 registry: GET
+            # /v1/credentials/catalog, service authd, noiseOnly. Reading is
+            # never consent: nothing here captures, registers or deletes.
+            # The projection (`credential_catalog_rows`) withholds every
+            # secret-like field and counts the rest, so a shape change
+            # surfaces as a number instead of a leak.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("credentials.catalog", timeout=20)
+            return credential_catalog_rows(payload)
+        if request["op"] == "credentials_list":
+            # The same read surface through the list route (GET
+            # /v1/credentials/list): the catalog and the list answer the
+            # same projection and the same withholding rule.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("credentials.list", timeout=20)
+            return credential_catalog_rows(payload)
+        if request["op"] == "connectors_list":
+            # A read of the service's connector marketplace (M4, Nov 30,
+            # 2026). The 14.1 shipped consumer calls connectors.list with
+            # {surface, capabilities}; the capabilities value it ships is
+            # the literal "credential_forms_v1". The surface is the
+            # caller's own token (validated above), and when none is given
+            # only the recorded capabilities half rides, so a refusal stays
+            # the service's and is surfaced as itself. The P7 blocker
+            # answer (500 internal_error) is precisely the refusal pattern
+            # this read exists to re-probe; nothing connector-shaped is
+            # built until it answers.
+            body = {"capabilities": "credential_forms_v1"}
+            if request.get("surface") is not None:
+                body["surface"] = request["surface"]
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("connectors.list", body=body,
+                                            timeout=20)
+            return connectors_rows(payload)
+        if request["op"] == "connectors_get":
+            # A read of one connector by the id a list row published
+            # (GET /connectors/{id}). Identity, never consent.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "connectors.get",
+                    path_params={"id": request["connector_id"]}, timeout=20)
+            return connectors_rows(payload)
         if request["op"] == "ideas":
             # Read-only: the idea cards the service recorded a list route
             # for. Executing or rating a card is a write and stays out of
@@ -6321,7 +6721,7 @@ class Adapter:
                         or _image_magic(data) != PASTE_EXTENSIONS[ext]):
                     raise BridgeFailure("invalid_request")
                 staged.append((name, "{}/{}".format(PASTE_REMOTE_DIR, name),
-                               data))
+                               data, hashlib.sha256(data).hexdigest()))
             baseline = history_rows(
                 self.client.history(thread=thread, limit=25),
                 config_dir=config_dir)
@@ -6334,7 +6734,7 @@ class Adapter:
             node_id = self.config.get("node_id")
             try:
                 with self.client._gateway(self.config) as gateway:
-                    for _name, remote, data in staged:
+                    for _name, remote, data, _digest in staged:
                         gateway.call_json(
                             "fs.write",
                             body=_binary_write_body(remote, data, node_id),
@@ -6354,7 +6754,7 @@ class Adapter:
             if message.strip():
                 items.append({"type": "text", "text": message})
             items += [{"type": "file", "path": remote}
-                      for _name, remote, _data in staged]
+                      for _name, remote, _data, _digest in staged]
             body = {"items": items, "capabilities": {}}
             if isinstance(node_id, str) and node_id:
                 body["node_id"] = node_id
@@ -6389,32 +6789,25 @@ class Adapter:
                     self.client.history(thread=thread, limit=25),
                     config_dir=config_dir)
                 for row in rows:
-                    row_files = {a.get("filename")
-                                 for a in row.get("attachments") or []}
-                    file_match = any(
-                        remote in row_files or name in row_files
-                        for name, remote, _data in staged)
-                    if (row["seq"] > baseline_seq
-                            and row["message_id"] not in baseline_ids
-                            and row["role"] == "user"
-                            and (row["text"].strip() == message.strip()
-                                 or file_match)):
-                        stored = {a.get("filename"): a
-                                  for a in row.get("attachments") or []}
-                        mismatch = False
-                        for name, remote, data in staged:
-                            found = stored.get(remote) or stored.get(name)
-                            if (found is None
-                                    or found.get("bytes_len") != len(data)):
-                                mismatch = True
-                        timing_log(config_dir,
-                                   "bridge send-images return {} ms={}".format(
-                                       "mismatch" if mismatch else "confirmed",
-                                       int((time.monotonic()
-                                            - send_began) * 1000)))
-                        return {"sent": True, "confirmed": not mismatch,
-                                "message_id": row["message_id"],
-                                "stored_mismatch": mismatch}
+                    if (row["seq"] <= baseline_seq
+                            or row["message_id"] in baseline_ids
+                            or row.get("role") != "user"
+                            or row.get("text", "").strip() != message.strip()):
+                        continue
+                    attachments = row.get("attachments") or []
+                    if not any(a.get("filename") in {remote, name}
+                               for a in attachments
+                               for name, remote, _data, _digest in staged):
+                        continue
+                    stored = {a.get("filename"): a for a in attachments}
+                    mismatch = any(
+                        (found := stored.get(remote) or stored.get(name)) is None
+                        or found.get("bytes_len") != len(data)
+                        or found.get("sha256") != digest
+                        for name, remote, data, digest in staged)
+                    return {"sent": True, "confirmed": not mismatch,
+                            "message_id": row.get("message_id"),
+                            "stored_mismatch": mismatch}
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.2)

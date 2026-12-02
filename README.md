@@ -40,8 +40,8 @@ The window follows the same menu as muse.ai, in the same order — **Chat, Searc
 If you want your Muse to be able to *do* things on this machine, there's a separate **local host** you can start, on purpose, that registers the machine with your account. It's deliberately narrow:
 
 - File operations only — create, read, search, edit, rename, delete-to-Trash — and only inside folders you explicitly grant.
-- Every sensitive action asks first, with a card, every time. Approvals are **one-time only, by design**; there's no "always allow" switch to fat-finger.
-- No shell, no screen, no browser control, no wandering the filesystem. Connecting an account by itself grants the agent *no* access to your machine — the host, the folder grants, and the per-action approvals are each their own explicit step.
+- Each write can require a one-time approval card. There is also an explicit, saved per-folder permission to allow writes in selected writable folders without a card; it is off unless you enable it and applies again when you re-grant that folder. Turning the permission off clears it. **Stop & revoke all ends the current session and revokes active grants, but the saved permission remains until you turn it off.**
+- No shell, no screen, no browser control, no wandering the filesystem. Connecting an account by itself grants the agent *no* access to your machine — the host, the folder grants, and any saved write permission are each their own explicit step.
 
 Sign-in never asks this app for your password: it opens an isolated browser login you control, or uses an existing local Muse session you point it at. The account connection rides an explicitly selected, unsupported community adapter against your own Muse session — pinned, inspectable, and described plainly in [account integration](docs/account-integration.md). Your session jar is a private plaintext credential; treat it like one.
 
@@ -50,7 +50,7 @@ Sign-in never asks this app for your password: it opens an isolated browser logi
 This is early, spare-time software, and we'd rather label the gaps than hide them:
 
 - The service's connector list currently answers 500, and Library preview is blocked on the service side (it returns no URL for any artifact), so both are wired-but-waiting.
-- A durable, remembered approvals policy belongs on the Muse side and doesn't exist yet — one-time cards are the whole story for now.
+- **Stop & revoke all** ends the current session and revokes active grants. It does not clear saved write permissions by itself; the web UI asks whether to clear them at stop, and **Clear saved write permissions** is always available in the native Local host settings.
 - Computer control is intentionally not built.
 - Live proofs still owed are tracked in the [Mac parity roadmap](docs/mac-parity-roadmap.md), which is also where the current ordering lives; [feature parity](docs/feature-parity.md) has the row-level state.
 

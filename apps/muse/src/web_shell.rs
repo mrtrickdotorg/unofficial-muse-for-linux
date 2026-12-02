@@ -54,6 +54,8 @@ static MODE: OnceLock<bool> = OnceLock::new();
 /// A window that started and died before answering anything leaves nothing on
 /// screen: the app falls back to the native one and stays there.
 static FALLEN_BACK: AtomicBool = AtomicBool::new(false);
+/// Whether the window has built and shown a usable Tauri window.
+static READY: AtomicBool = AtomicBool::new(false);
 /// Whether the window has answered at least one page command.
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 /// Whether the drawer has been pushed the payload its first paint lacked.
@@ -232,6 +234,15 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>, fallback: Rc<dyn Fn()>) -> bool {
             let Ok(line) = line else { break };
             let request = line.trim().to_owned();
             if request.is_empty() {
+                continue;
+            }
+            if serde_json::from_str::<serde_json::Value>(&request)
+                .ok()
+                .and_then(|line| line.get("ready").and_then(serde_json::Value::as_bool))
+                == Some(true)
+            {
+                READY.store(true, Ordering::Release);
+                eprintln!("muse: shell window signaled ready");
                 continue;
             }
             gtk4::glib::MainContext::default().invoke(move || serve(&request));
@@ -429,9 +440,9 @@ fn write(line: &serde_json::Value) {
 /// and the app ends with it; if it never did, it was a window that could not
 /// come up, and the native one takes its place.
 fn window_gone() {
-    if !ANSWERED.load(Ordering::Relaxed) {
-        eprintln!("muse: the shell window never answered; showing the native window");
-        FALLEN_BACK.store(true, Ordering::Relaxed);
+    if !READY.load(Ordering::Acquire) {
+        eprintln!("muse: the shell window never became ready; showing the native window");
+        FALLEN_BACK.store(true, Ordering::Release);
         FALLBACK.with(|slot| {
             if let Some(fallback) = slot.borrow().as_ref() {
                 fallback();
@@ -587,6 +598,7 @@ mod tests {
                     id: "s-1".to_owned(),
                     text: "A calmer inbox".to_owned(),
                     current: true,
+                    primary: true,
                 }])
             }),
             ..stub_routes()

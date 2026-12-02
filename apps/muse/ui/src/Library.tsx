@@ -508,7 +508,7 @@ export function Library() {
         <div className="empty">
           {reading
             ? "Reading your Library now. It will appear here when the answer lands."
-            : "The native Library page has not loaded yet, so there is nothing to show here. Open Library in the app, then press Refresh — this window is not claiming your Library is empty."}
+            : "Your Library has not loaded yet. Press Refresh to read it — nothing here claims it is empty."}
         </div>
       ) : rows.length === 0 ? (
         <div className="empty">
@@ -574,11 +574,9 @@ export function Library() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: rendered from the same rows the native page
-        holds. Opening a space previews the export the native row fetches;
-        sharing one publishes it after the service's own disclosure, and
-        unsharing and deleting one are the writes here, each the app's own
-        path-only DELETE behind its own armed press.
+        Opening a space previews the export of its pages; unsharing and deleting
+        one are the writes here, each a path-only DELETE behind its own armed
+        press.
       </div>
     </div>
   );

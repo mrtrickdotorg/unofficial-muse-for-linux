@@ -751,6 +751,21 @@ impl Controller {
         }
         Ok(())
     }
+    pub fn clear_folder_policies(&mut self) -> Result<(), &'static str> {
+        let Some(directory) = self.config_dir.clone() else {
+            // No config was bound until a host has run once. Keep the local
+            // controller's state safe even if called from an unusual path.
+            self.policies.clear();
+            return Ok(());
+        };
+        save_folder_policies(&directory, &[])?;
+        self.policies.clear();
+        for root in self.broker.policy_roots() {
+            self.broker.set_folder_policy(&root, false);
+        }
+        Ok(())
+    }
+
     pub(crate) fn decide(&mut self, id: &str, allow: bool) -> Result<(), &'static str> {
         self.poll(); // Closure/expiry wins over a click on an old rendered card.
         if self.phase != Phase::Registered {

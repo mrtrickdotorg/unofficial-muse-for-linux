@@ -192,6 +192,12 @@ pub struct Session {
     /// repaints rows that already showed text-only.
     pub previews:
         std::collections::HashMap<String, (muse_account::LinkPreview, Option<std::path::PathBuf>)>,
+    /// Urls the service refused to preview. A refusal is remembered so
+    /// the pump stops asking: every transcript tick re-derived the same
+    /// links and paid a fresh round trip for each one (op-timing,
+    /// Dec 1, 2026: eleven refusals in two minutes, six seconds each,
+    /// none of them ever going to succeed).
+    pub preview_refused: std::collections::HashSet<String>,
     pub preview_version: u64,
 }
 
@@ -210,6 +216,7 @@ impl Session {
             model_display: None,
             available_models: Vec::new(),
             previews: std::collections::HashMap::new(),
+            preview_refused: std::collections::HashSet::new(),
             preview_version: 0,
         }
     }
@@ -473,6 +480,141 @@ pub fn note_first_run_done() {
 /// The saved link, when one exists and passes the permission checks.
 pub fn load_saved_link() -> Option<SavedConnection> {
     load_saved_connection_in(&account_dir()?)
+}
+
+/// The transcript the last session left open, kept beside the account so a
+/// relaunch paints those rows at once instead of an empty window. Message
+/// text is the reader's own content: the file sits in the owner-only account
+/// folder (directory 0700, file 0600) and holds nothing else — no credentials,
+/// no ids beyond the one thread it names.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct HeldTranscript {
+    thread: String,
+    /// The primary chat the launch opens. The held rows are painted only when
+    /// they belong to it, so restoring a side chat never overrides the
+    /// launch's own choice of conversation.
+    #[serde(default)]
+    master: String,
+    rows: Vec<muse_account::HistoryMessage>,
+}
+
+/// Rows one thread may keep: enough to fill a window without holding a whole
+/// conversation on disk.
+const HELD_ROWS: usize = 64;
+
+fn held_transcript_path(dir: &Path) -> PathBuf {
+    dir.join("held-transcript.json")
+}
+
+// What the last successful write held, so the poll that reads the same
+// transcript again does not rewrite the file.
+thread_local! {
+    static LAST_STORED: std::cell::RefCell<Option<(String, usize, String, usize)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Replace the held transcript after a successful read. Best-effort: a cache
+/// that cannot be written never fails the read that produced it.
+pub fn remember_transcript(thread: &str, master: &str, rows: &[muse_account::HistoryMessage]) {
+    let Some(dir) = account_dir() else {
+        return;
+    };
+    // A growing reply changes the last row's length; everything else stays.
+    let newest = rows.last();
+    let key = (
+        thread.to_owned(),
+        rows.len(),
+        newest.map(|row| row.message_id.clone()).unwrap_or_default(),
+        newest.map(|row| row.text.len()).unwrap_or_default(),
+    );
+    if LAST_STORED.with(|slot| slot.borrow().as_ref() == Some(&key)) {
+        return;
+    }
+    remember_transcript_in(&dir, thread, master, rows);
+    LAST_STORED.with(|slot| *slot.borrow_mut() = Some(key));
+}
+
+pub(crate) fn remember_transcript_in(
+    dir: &Path,
+    thread: &str,
+    master: &str,
+    rows: &[muse_account::HistoryMessage],
+) {
+    let path = held_transcript_path(dir);
+    if thread.is_empty() || rows.is_empty() {
+        return;
+    }
+    let kept: Vec<muse_account::HistoryMessage> = rows
+        .iter()
+        .skip(rows.len().saturating_sub(HELD_ROWS))
+        .cloned()
+        .collect();
+    let held = HeldTranscript {
+        thread: thread.to_owned(),
+        master: master.to_owned(),
+        rows: kept,
+    };
+    let Ok(body) = serde_json::to_vec(&held) else {
+        return;
+    };
+    if body.len() > 4 * 1024 * 1024 {
+        return;
+    }
+    let temp = path.with_extension("json.tmp");
+    if std::fs::write(&temp, &body).is_err() {
+        return;
+    }
+    // Owner-only, like the session the folder already holds.
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+    let _ = std::fs::rename(&temp, &path);
+}
+
+fn read_held(dir: &Path) -> Option<HeldTranscript> {
+    let body = std::fs::read(held_transcript_path(dir)).ok()?;
+    if body.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let held: HeldTranscript = serde_json::from_slice(&body).ok()?;
+    if held.thread.is_empty() || held.rows.is_empty() {
+        return None;
+    }
+    Some(held)
+}
+
+/// The rows a launch would paint, for a directory: the store is testable
+/// without the process environment.
+pub(crate) fn held_launch_rows_in(
+    dir: &Path,
+) -> Option<(String, Vec<muse_account::HistoryMessage>)> {
+    let held = read_held(dir)?;
+    if held.thread != held.master {
+        return None;
+    }
+    Some((held.thread, held.rows))
+}
+
+/// The held rows one thread keeps, for a directory.
+pub(crate) fn held_rows_in(dir: &Path, thread: &str) -> Vec<muse_account::HistoryMessage> {
+    match read_held(dir) {
+        Some(held) if held.thread == thread => held.rows,
+        _ => Vec::new(),
+    }
+}
+
+/// What the window paints before its first read: the rows the reader left,
+/// when the thread they belong to is the launch's own primary chat. A side
+/// chat is never restored over the master chat the launch opens.
+pub fn held_launch_rows() -> Option<(String, Vec<muse_account::HistoryMessage>)> {
+    held_launch_rows_in(&account_dir()?)
+}
+
+/// The held rows for one thread, when the held file names it.
+pub fn held_rows(thread: &str) -> Vec<muse_account::HistoryMessage> {
+    match account_dir() {
+        Some(dir) => held_rows_in(&dir, thread),
+        None => Vec::new(),
+    }
 }
 
 /// Locate a bridge script the way the shipped client does: packaged
@@ -831,6 +973,31 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn the_held_transcript_round_trips_and_only_paints_the_master_chat() {
+        let root = unique_root("held");
+        std::fs::create_dir_all(&root).expect("dir");
+        let rows = vec![history_row("kept-words", 1)];
+        remember_transcript_in(&root, "master-1", "master-1", &rows);
+        let held = read_held(&root).expect("held");
+        assert_eq!(held.thread, "master-1");
+        assert_eq!(held.rows[0].text, "kept-words");
+        // The file is owner-only, like the session it sits beside.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(held_transcript_path(&root))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        // A side chat is never restored over the master chat.
+        remember_transcript_in(&root, "side-2", "master-1", &rows);
+        assert_eq!(held_launch_rows_in(&root), None);
+        // The rows are still there for the switch back to that thread.
+        assert_eq!(held_rows_in(&root, "side-2").len(), 1);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

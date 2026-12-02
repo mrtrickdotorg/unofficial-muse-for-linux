@@ -645,15 +645,10 @@ export function Settings() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: rendered from the same link, update state and
-        policy the native pages hold. A policy flip, a connector reset and Sign
-        out go through the app's own paths; check, download and restart go
-        through its own updater. The voice inventory is read-only: this page can
-        re-read it and narrow it, but nothing here picks a voice. Plan and
-        billing is the wallet's own read; changing a plan or a card has no
-        recorded route, so no press here tries. The panes are Muse 14.1's own
-        list: Account, Activity, General, Identity, Media, Models, Notifications,
-        Privacy, Spaces and Voice.
+        A policy flip, a connector reset and Sign out go through the app's own
+        paths; check, download and restart go through its own updater. The voice
+        inventory is read-only: this page can re-read it and narrow it, but
+        nothing here picks a voice.
       </div>
     </div>
   );

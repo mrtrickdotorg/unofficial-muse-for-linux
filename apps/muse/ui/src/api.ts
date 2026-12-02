@@ -21,6 +21,9 @@ declare global {
     /// A Tasks read landed: the next run Upcoming names moved, so an open
     /// Upcoming asks for its own snapshot again.
     museUpcomingReady?: () => void;
+    /// A chat cache write landed: a switched thread or a growing reply, so
+    /// the open chat re-asks its snapshot instead of waiting its poll tick.
+    museChatReady?: () => void;
     /// The shell's boot payload was the app's first paint and the app has since
     /// named the account and read its History: the drawer adopts this answer.
     museShellBoot?: (snapshot: ShellSnapshot) => void;

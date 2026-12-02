@@ -1,7 +1,7 @@
 // S2's gate for the Local host page: the page's behaviour against the same
 // channel the app speaks, with no window, no host and no account.
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LocalHost } from "./LocalHost";
 import { installChannel } from "./testChannel";
 import type { LocalHostSnapshot } from "./types";
@@ -148,12 +148,51 @@ describe("the Local host web page", () => {
       }),
     );
 
+    const clearPolicy = screen.getByRole("button", {
+      name: "Clear saved write permissions",
+    });
+    expect(clearPolicy).toBeDisabled();
     const clear = screen.getByRole("button", { name: "Clear log" });
     await waitFor(() => expect(clear).toBeEnabled());
     fireEvent.click(clear);
     await waitFor(() =>
       expect(seen.some((request) => request.cmd === "localhost.clear_log")).toBe(true),
     );
+  });
+
+  it("stops and clears the saved write permission only when the reader confirms", async () => {
+    const held = bootPayload({ policy_on: true });
+    window.__MUSE_BOOT__ = held;
+    const seen: Record<string, unknown>[] = [];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    installChannel((command) => ({ ok: true, ...held }), (request) => seen.push(request));
+    render(<LocalHost />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop & revoke all" }));
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "localhost.stop")).toBe(true),
+    );
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "localhost.clear_policy")).toBe(true),
+    );
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
+  });
+
+  it("keeps the saved write permission when stop is confirmed without clearing", async () => {
+    const held = bootPayload({ policy_on: true });
+    window.__MUSE_BOOT__ = held;
+    const seen: Record<string, unknown>[] = [];
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    installChannel((command) => ({ ok: true, ...held }), (request) => seen.push(request));
+    render(<LocalHost />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop & revoke all" }));
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "localhost.stop")).toBe(true),
+    );
+    expect(seen.some((request) => request.cmd === "localhost.clear_policy")).toBe(false);
+    vi.restoreAllMocks();
   });
 
   it("names a move's destination when the card carries one", async () => {
@@ -177,7 +216,7 @@ describe("the Local host web page", () => {
 
     expect(screen.getByText("rename · Scratch/notes.txt")).toBeInTheDocument();
     expect(screen.getByText("→ Archive/notes.txt")).toBeInTheDocument();
-    expect(screen.getByText(/Deciding in the app…/)).toBeInTheDocument();
+    expect(screen.getByText(/Deciding…/)).toBeInTheDocument();
   });
 
   it("follows the host's own pump: a card that arrives later appears", async () => {
@@ -276,7 +315,10 @@ describe("the Local host web page", () => {
     const held = bootPayload();
     window.__MUSE_BOOT__ = held;
     const commands = installChannel(
-      (command) => (command === "localhost.stop" ? { ok: true } : { ok: true, ...held }),
+      (command) =>
+        command === "localhost.stop" || command === "localhost.clear_policy"
+          ? { ok: true }
+          : { ok: true, ...held },
     );
 
     render(<LocalHost />);

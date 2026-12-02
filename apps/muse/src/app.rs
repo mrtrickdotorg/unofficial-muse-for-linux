@@ -30,12 +30,32 @@ where
     W: FnOnce() -> T + Send + 'static,
     D: FnOnce(&Rc<Chat>, T) + 'static,
 {
+    dispatch_recoverable(chat, work, done, |_| {});
+}
+
+/// `dispatch`, for work whose completion owns state that must be
+/// released even when the worker dies without answering: a panic in
+/// `work` drops the channel, the completion never runs, and whatever
+/// it held -- a session ticket, the composer's in-flight flag, the
+/// press waiting in line behind a send -- would wedge for the life
+/// of the process. `on_dead` runs on the main thread in that case
+/// instead; it must release what the completion would have released
+/// and treat the outcome as unknown, because the work may or may
+/// not have landed.
+pub(crate) fn dispatch_recoverable<T, W, D, X>(chat: &Rc<Chat>, work: W, done: D, on_dead: X)
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+    D: FnOnce(&Rc<Chat>, T) + 'static,
+    X: FnOnce(&Rc<Chat>) + 'static,
+{
     let (tx, rx) = std::sync::mpsc::channel::<T>();
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
     let weak = Rc::downgrade(chat);
     let mut done = Some(done);
+    let mut on_dead = Some(on_dead);
     gtk4::glib::idle_add_local(move || {
         let answer = match rx.try_recv() {
             Ok(answer) => answer,
@@ -43,6 +63,11 @@ where
                 return gtk4::glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(on_dead) = on_dead.take()
+                    && let Some(chat) = weak.upgrade()
+                {
+                    on_dead(&chat);
+                }
                 return gtk4::glib::ControlFlow::Break;
             }
         };
@@ -53,6 +78,23 @@ where
         }
         gtk4::glib::ControlFlow::Break
     });
+}
+
+/// One filled preview card: the url, the service's card, and the cached
+/// thumbnail file when the artwork fetched.
+type PreviewCard = (
+    String,
+    muse_account::LinkPreview,
+    Option<std::path::PathBuf>,
+);
+
+/// One preview pump's answer: the cards it filled and the urls the service
+/// refused. They travel together so a refusal can be remembered instead of
+/// re-requested on the next transcript tick.
+#[derive(Default)]
+struct PreviewFill {
+    cards: Vec<PreviewCard>,
+    refused: Vec<String>,
 }
 
 thread_local! {
@@ -329,6 +371,9 @@ pub struct Chat {
     painted: RefCell<Option<super::session::HistoryFingerprint>>,
     follow_after_render: RefCell<bool>,
     thread: RefCell<Option<String>>,
+    /// Last-known transcripts per thread, so a switch back paints at once
+    /// ahead of the fresh read (see `pages::TranscriptMemo`).
+    thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
     model_combo: gtk4::ComboBoxText,
     recording: RefCell<Option<super::voice::Recording>>,
     preview_fetch: RefCell<bool>,
@@ -647,6 +692,7 @@ impl Chat {
             painted: RefCell::new(None),
             follow_after_render: RefCell::new(false),
             thread: RefCell::new(None),
+            thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
             model_combo,
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
@@ -749,6 +795,17 @@ impl Chat {
             });
         }
         chat.wire();
+        // The conversation the reader left paints at once from its own last
+        // rows, ahead of the first read: a cold start used to show an empty
+        // window for as long as the service took to warm (op-timing, Dec 1,
+        // 2026: the first transcript read took 2-10s, then 0.1s once warm).
+        // The read that follows replaces these rows; nothing here is claimed
+        // as fresh.
+        if let Some((id, rows)) = super::session::held_launch_rows() {
+            *chat.thread.borrow_mut() = Some(id);
+            chat.session.borrow_mut().history = rows;
+            chat.render();
+        }
         chat
     }
 
@@ -1370,6 +1427,7 @@ impl Chat {
                         break;
                     }
                     if !session.previews.contains_key(&link)
+                        && !session.preview_refused.contains(&link)
                         && !missing.iter().any(|known| known == &link)
                     {
                         missing.push(link);
@@ -1388,26 +1446,33 @@ impl Chat {
         dispatch(
             self,
             move || {
-                let mut filled = Vec::new();
+                let mut fill = PreviewFill::default();
                 for url in missing {
                     let Ok(preview) = client.preview_link(&url) else {
+                        fill.refused.push(url);
                         continue;
                     };
                     let thumb = preview
                         .image_url
                         .as_deref()
                         .and_then(super::images::fetch_hero);
-                    filled.push((url, preview, thumb));
+                    fill.cards.push((url, preview, thumb));
                 }
-                filled
+                fill
             },
-            move |chat,
-                  filled: Vec<(
-                String,
-                muse_account::LinkPreview,
-                Option<std::path::PathBuf>,
-            )>| {
+            move |chat, fill: PreviewFill| {
                 *chat.preview_fetch.borrow_mut() = false;
+                // A refusal sticks: the url is remembered as un-previewable so
+                // the next transcript tick does not pay for it again.
+                if !fill.refused.is_empty() {
+                    let mut session = chat.session.borrow_mut();
+                    // Bounded: a session that walks through hundreds of urls
+                    // must not grow this without limit.
+                    if session.preview_refused.len() + fill.refused.len() <= 256 {
+                        session.preview_refused.extend(fill.refused);
+                    }
+                }
+                let filled = fill.cards;
                 if filled.is_empty() {
                     return;
                 }
@@ -2404,7 +2469,9 @@ impl Chat {
         armed.is_some() && armed == latest
     }
 
-    /// The open thread's title from the service listing, or "New chat"
+    /// The open thread's title from the service listing, or "Untitled thread"
+    /// for a conversation the service has not named yet (the web's own
+    /// vocabulary, 14.1 bundle).
     /// before anything is picked. One place, so the heading and the web
     /// slice's copy of it cannot word the thread differently.
     pub(crate) fn thread_title(&self) -> String {
@@ -2420,7 +2487,7 @@ impl Chat {
                         .map(|row| row.title.clone())
                 })
             })
-            .unwrap_or_else(|| "New chat".to_owned())
+            .unwrap_or_else(|| "Untitled thread".to_owned())
     }
 
     /// The heading names the open thread from the service listing, or
@@ -2473,7 +2540,7 @@ impl Chat {
         };
         let unread = self.thread_unread();
         let named = account.is_some();
-        crate::pages::chat_cache(crate::pages::HeldChat {
+        let held = crate::pages::HeldChat {
             thread,
             title,
             // Empty until the app has a name for the session: the pages print
@@ -2488,7 +2555,18 @@ impl Chat {
             loaded,
             error: None,
             ..crate::pages::HeldChat::default()
-        });
+        };
+        // The last-known rows stay warm per thread: switch back and they
+        // paint at once, ahead of the fresh read. A mid-switch paint with
+        // no read behind it (history cleared, rows empty) is not a story
+        // worth keeping -- remembering it would make a switch back paint
+        // the blank it left behind.
+        if let Some(id) = self.thread.borrow().as_deref()
+            && !self.session.borrow().history.is_empty()
+        {
+            self.thread_memo.borrow_mut().remember(id, held.clone());
+        }
+        crate::pages::chat_cache(held.clone());
         // Quick Chat reads the same held transcript, so the paint that grows a
         // streamed reply repaints its one reply line too. The hook is a no-op
         // until that surface has been opened.
@@ -2499,6 +2577,11 @@ impl Chat {
         if named {
             crate::web_shell::account_named();
         }
+        // Every cache write is a new story to tell: a switched thread, a
+        // growing reply, a decided approval. The shell window is one pipe
+        // away (the same route the Settings cards' nudges ride), so the page
+        // re-asks on the nudge instead of sitting out its poll tick.
+        crate::web_shell::page_changed("chat");
     }
 
     /// The open thread's unread count from the service listing: the number
@@ -2614,7 +2697,7 @@ impl Chat {
             0,
             muse_account::Thread {
                 session_id: id.to_owned(),
-                title: "New chat".to_owned(),
+                title: "Untitled thread".to_owned(),
                 archived: false,
                 pinned: false,
                 is_thread: true,
@@ -2688,17 +2771,24 @@ impl Chat {
     }
 
     /// Land a whole account read: the name, the listing, and -- on a launch
-    /// with no conversation in hand -- the newest one, which is the one a read
-    /// without a scope would have named. The link's own connect and the slow
-    /// listing beat both finish here, so the two cannot describe the account
-    /// differently.
+    /// with no conversation in hand -- the account's own master chat, which
+    /// is the primary row the service's listing names, never the newest
+    /// history row (a listing whose rows carry no primary flag falls back to
+    /// its first). The link's own connect and the slow listing beat both
+    /// finish here, so the two cannot describe the account differently.
     fn land_account(self: &Rc<Self>, snapshot: muse_account::AccountSnapshot, open_newest: bool) {
+        // The master chat is read from the listing before adopt_listing
+        // moves it into the session.
+        let master = if open_newest {
+            Self::master_thread_id(&snapshot.threads)
+        } else {
+            None
+        };
         self.session.borrow_mut().account = Some(snapshot.clone());
         self.adopt_listing(snapshot.threads);
         if open_newest {
             let opened = self.thread.borrow().clone();
-            let newest = self.threads().first().map(|row| row.session_id.clone());
-            match (opened, newest) {
+            match (opened, master) {
                 (None, Some(id)) => self.switch_thread(Some(id)),
                 _ => self.reload_history(),
             }
@@ -2706,6 +2796,18 @@ impl Chat {
         self.render();
         self.load_model();
         self.start_live();
+    }
+
+    /// The master chat for a launch: the account's primary row, else the
+    /// listing's first. The service's own flag names the conversation the
+    /// account treats as its main one, so a launch lands there and never on
+    /// whatever history row happens to be newest.
+    fn master_thread_id(threads: &[muse_account::Thread]) -> Option<String> {
+        threads
+            .iter()
+            .find(|thread| thread.is_primary)
+            .or_else(|| threads.first())
+            .map(|thread| thread.session_id.clone())
     }
 
     /// Opening a conversation is a read on this side and a write on the
@@ -2777,8 +2879,20 @@ impl Chat {
     /// old thread) and the new thread loads. Never mixes two threads'
     /// rows in one transcript.
     pub fn switch_thread(self: &Rc<Self>, thread: Option<String>) {
+        // The incoming id keeps its own copy: the thread cell takes the
+        // value below, and the memo's instant paint still needs the name.
+        let target = thread.clone();
         if let Some(id) = thread.as_deref() {
             self.mark_opened_seen(id);
+        }
+        // The rows being left stay warm under their own id, painted from the
+        // display the reader last saw: come back to them and they paint at
+        // once, ahead of the fresh read.
+        if let Some(old) = self.thread.borrow().as_deref() {
+            let leaving = crate::pages::chat_snapshot();
+            if leaving.loaded {
+                self.thread_memo.borrow_mut().remember(old, leaving);
+            }
         }
         *self.thread.borrow_mut() = thread;
         *self.follow_after_render.borrow_mut() = true;
@@ -2788,9 +2902,26 @@ impl Chat {
         self.session.borrow_mut().abandon(Op::History);
         self.session.borrow_mut().history.clear();
         self.session.borrow_mut().latest_quota = None;
+        // The thread the last session left open is the one the held file
+        // names: it paints at once here too, not only at launch.
+        if let Some(id) = target.as_deref() {
+            let held = super::session::held_rows(id);
+            if !held.is_empty() {
+                self.session.borrow_mut().history = held;
+            }
+        }
         *self.older_exhausted.borrow_mut() = false;
         *self.armed_delete.borrow_mut() = None;
         self.render();
+        // A thread the reader has seen before paints its last-known rows at
+        // once, ahead of the fresh read that replaces them: switching never
+        // blanks behind a service round trip.
+        if let Some(id) = target.as_deref()
+            && let Some(held) = self.thread_memo.borrow().recall(id)
+        {
+            crate::pages::chat_cache(held);
+            crate::web_shell::page_changed("chat");
+        }
         self.reload_history();
     }
 
@@ -2862,7 +2993,10 @@ impl Chat {
                 {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                // One second between polls: the wake timer rounds at one
+                // second too, so a tighter subscribe beat shortens the
+                // service-event-to-refresh trip without out-racing it.
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         });
     }
@@ -2877,7 +3011,8 @@ impl Chat {
         let dispatch = match self.composer.borrow_mut().begin_send() {
             Some(dispatch) => dispatch,
             None => {
-                if self.composer.borrow_mut().queue_press() {
+                let scope = self.thread_scope();
+                if self.composer.borrow_mut().queue_press(scope) {
                     // The entry clears exactly as a dispatched press
                     // clears it; the words live in the line now.
                     self.composer_row.set_input_text("");
@@ -3058,6 +3193,150 @@ impl Chat {
         self.cache_web_chat();
     }
 
+    /// The image formats the send pipeline accepts, by their magic bytes:
+    /// PNG, JPEG, GIF and WebP. Anything else is refused before staging, so
+    /// a dropped text file never becomes a "picture".
+    pub fn image_format(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        {
+            Some("image/png")
+        } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            Some("image/jpeg")
+        } else if bytes.len() >= 4 && bytes.starts_with(b"GIF8") {
+            Some("image/gif")
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            Some("image/webp")
+        } else {
+            None
+        }
+    }
+
+    /// A webp file's canvas size from its header, for the staged chip: the
+    /// extended (VP8X), lossless (VP8L) and lossy (VP8 ) layouts.
+    fn webp_dimensions(bytes: &[u8]) -> (i32, i32) {
+        if bytes.len() < 16 {
+            return (0, 0);
+        }
+        let dim = |wide: u32, high: u32| {
+            (
+                wide.min(i32::MAX as u32) as i32,
+                high.min(i32::MAX as u32) as i32,
+            )
+        };
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let wide =
+                    (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16)) + 1;
+                let high =
+                    (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16)) + 1;
+                dim(wide, high)
+            }
+            b"VP8L" if bytes.len() >= 25 => {
+                let bits = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
+                dim((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            }
+            b"VP8 " if bytes.len() >= 30 => {
+                let wide = (bytes[26] as u32 | ((bytes[27] as u32) << 8)) & 0x3FFF;
+                let high = (bytes[28] as u32 | ((bytes[29] as u32) << 8)) & 0x3FFF;
+                dim(wide, high)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// A staged image's pixel size, decoded from its own header so the chip
+    /// row carries real dimensions instead of a made-up one. JPEG needs a
+    /// marker scan; anything unrecognized stays (0, 0) and the chip shows its
+    /// byte count only.
+    pub fn image_dimensions(bytes: &[u8], mime: &str) -> (i32, i32) {
+        match mime {
+            "image/png" if bytes.len() >= 24 => (
+                u32::from_be_bytes(bytes[16..20].try_into().unwrap()).min(i32::MAX as u32) as i32,
+                u32::from_be_bytes(bytes[20..24].try_into().unwrap()).min(i32::MAX as u32) as i32,
+            ),
+            "image/gif" if bytes.len() >= 10 => (
+                (bytes[6] as u16 | ((bytes[7] as u16) << 8)) as i32,
+                (bytes[8] as u16 | ((bytes[9] as u16) << 8)) as i32,
+            ),
+            "image/webp" => Self::webp_dimensions(bytes),
+            "image/jpeg" => {
+                let mut i = 2usize;
+                while i + 9 < bytes.len() {
+                    if bytes[i] != 0xFF {
+                        i += 1;
+                        continue;
+                    }
+                    let marker = bytes[i + 1];
+                    if marker == 0xD8
+                        || marker == 0x01
+                        || marker == 0xFF
+                        || (0xD0..=0xD7).contains(&marker)
+                    {
+                        i += 1;
+                        continue;
+                    }
+                    let length = ((bytes[i + 2] as usize) << 8) | bytes[i + 3] as usize;
+                    if length < 2 || i + 2 + length > bytes.len() {
+                        break;
+                    }
+                    if (0xC0..=0xCF).contains(&marker)
+                        && marker != 0xC4
+                        && marker != 0xC8
+                        && marker != 0xCC
+                    {
+                        // SOF segments order height before width; every other
+                        // branch returns width first.
+                        return (
+                            u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as i32,
+                            u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i32,
+                        );
+                    }
+                    i += 2 + length;
+                }
+                (0, 0)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// Stage an image the page picked or a drop handed over: the same lane
+    /// a paste uses, so a dropped picture and a pasted one send identically.
+    /// The file's own name never travels -- the app names the staged file
+    /// from the format, exactly as a paste does, and only the four image
+    /// formats the service takes are accepted.
+    fn stage_blob(self: &Rc<Self>, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        if name.is_empty() || name.len() > 200 || name.contains('/') || name.contains('\0') {
+            return Err("invalid_request".into());
+        }
+        let Some(mime) = Self::image_format(&bytes) else {
+            return Err("Only images can be attached: PNG, JPEG, GIF or WebP.".to_owned());
+        };
+        if self.composer.borrow().sending() {
+            return Err("Wait for the send to finish before attaching another picture.".to_owned());
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|span| span.as_nanos())
+            .unwrap_or(0);
+        let Some(staged_name) = super::composer::staged_name(nanos, mime) else {
+            return Err("that picture format is not sendable".to_owned());
+        };
+        let (width, height) = Self::image_dimensions(&bytes, mime);
+        match self
+            .composer
+            .borrow_mut()
+            .stage(staged_name, bytes, width, height)
+        {
+            Ok(()) => {
+                self.paint_chips();
+                self.composer_row.refresh(&self.composer.borrow());
+                self.cache_web_chat();
+                Ok(())
+            }
+            Err(limit) => Err(format!("Picture not staged: {limit}.")),
+        }
+    }
+
     /// Repaint the staged picture chips from the composer state.
     fn paint_chips(&self) {
         if let Some(on_remove) = self.on_remove.borrow().clone() {
@@ -3117,6 +3396,22 @@ impl Chat {
         reply: Option<super::composer::ReplyQuote>,
         home: SendHome,
     ) -> SendStart {
+        let scope = self.thread_scope();
+        self.send_text_scoped(draft, images, reply, home, scope)
+    }
+
+    /// `send_text` with the scope named by the caller: a press that
+    /// waited in line carries the scope stamped when it queued, so it
+    /// goes out to the conversation it was written in even if the
+    /// reader has since opened another one.
+    fn send_text_scoped(
+        self: &Rc<Self>,
+        draft: String,
+        images: Vec<StagedImage>,
+        reply: Option<super::composer::ReplyQuote>,
+        home: SendHome,
+        scope: Option<String>,
+    ) -> SendStart {
         let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
             Some(ticket) => ticket,
             None => {
@@ -3130,6 +3425,7 @@ impl Chat {
                     text: draft,
                     images,
                     reply,
+                    scope: scope.clone(),
                 };
                 match self.composer.borrow_mut().queue(dispatch) {
                     Ok(()) => {
@@ -3145,8 +3441,10 @@ impl Chat {
                     Err(dispatch) => {
                         // The line is already taken: this press is
                         // refused, and its words go back into the
-                        // entry whole, so "kept" is literal.
-                        let _ = self.composer.borrow_mut().finish_send();
+                        // entry whole, so "kept" is literal. The line
+                        // itself is not this press's to touch -- the
+                        // dispatch waiting in it still goes out when
+                        // the holder lands.
                         self.composer.borrow_mut().restore(dispatch.images);
                         self.restore_words(&dispatch.text);
                         self.paint_chips();
@@ -3167,10 +3465,15 @@ impl Chat {
                 }
             }
         };
+        // The dispatch owns the composer's in-flight flag from here:
+        // a press that began it set the flag already, and a press
+        // drained from the line gets it set now, so Stop shows for
+        // every send in flight and a further press queues behind it.
+        self.composer.borrow_mut().mark_sending();
         let Some(client) = self.client.borrow().clone() else {
             self.session.borrow_mut().accept(&ticket);
             if home == SendHome::Composer {
-                let _ = self.composer.borrow_mut().finish_send();
+                self.composer.borrow_mut().cancel_send();
                 self.composer.borrow_mut().restore(images);
                 self.restore_words(&draft);
                 self.paint_chips();
@@ -3190,7 +3493,7 @@ impl Chat {
         if !images.is_empty() && verified.is_none() {
             self.session.borrow_mut().accept(&ticket);
             if home == SendHome::Composer {
-                let _ = self.composer.borrow_mut().finish_send();
+                self.composer.borrow_mut().cancel_send();
                 self.composer.borrow_mut().restore(images);
                 self.restore_words(&draft);
                 self.paint_chips();
@@ -3200,12 +3503,11 @@ impl Chat {
             }
             return SendStart::Refused("Sign in before sending pictures.");
         }
-        let scope = self.thread_scope();
         let reply_worker = reply.clone();
         // The staged quote's id is what the service records the reply against:
         // the excerpt never travels, and a plain send stays a plain send.
         let reply_target = reply.as_ref().map(|quote| quote.id.clone());
-        dispatch(
+        dispatch_recoverable(
             self,
             move || {
                 let account_images: Vec<muse_account::StagedImage> = images
@@ -3233,7 +3535,7 @@ impl Chat {
                             Some(session.session_id)
                         }
                         Err(error) => {
-                            return (Err(error), images, with_images, reply_worker, None);
+                            return (Err(error), images, with_images, reply_worker, None, draft);
                         }
                     },
                 };
@@ -3259,10 +3561,15 @@ impl Chat {
                 // send restores exactly what it took, dims and all.
                 // The quote rides the same way, and so does the id of the
                 // conversation this press started, if it started one.
-                (answer, images, with_images, reply_worker, started)
+                // The draft rides back too: a failed text send returns it
+                // to the composer for inspection.
+                (answer, images, with_images, reply_worker, started, draft)
             },
-            move |chat, (answer, images, with_images, reply, started)| {
+            move |chat, (answer, images, with_images, reply, started, draft)| {
                 chat.session.borrow_mut().accept(&ticket);
+                if answer.is_err() && !with_images {
+                    chat.recover_failed_words(&draft);
+                }
                 let next = chat.composer.borrow_mut().finish_send();
                 chat.composer_row.refresh(&chat.composer.borrow());
                 if answer.is_err() {
@@ -3322,8 +3629,14 @@ impl Chat {
                         if with_images {
                             chat.composer.borrow_mut().restore(images);
                             chat.paint_chips();
-                            chat.composer_row.refresh(&chat.composer.borrow());
+                        } else {
+                            // A text dispatch clears the editable draft at
+                            // press time; failures return it for inspection.
+                            // The uncertain marker stays visible so this is
+                            // never an automatic retry.
+                            chat.recover_failed_words(&draft);
                         }
+                        chat.composer_row.refresh(&chat.composer.borrow());
                         chat.say_send_note(&format!(
                             "Send failed ({:?}{}).",
                             error.code,
@@ -3340,7 +3653,40 @@ impl Chat {
                 // messages both land, each with its own receipt and
                 // its own prove-by-re-read reload.
                 if let Some(next) = next {
-                    let _ = chat.send_text(next.text, next.images, next.reply, SendHome::Composer);
+                    let _ = chat.send_text_scoped(
+                        next.text,
+                        next.images,
+                        next.reply,
+                        SendHome::Composer,
+                        next.scope,
+                    );
+                }
+            },
+            move |chat| {
+                // The worker died without answering: nothing else
+                // will ever release the ticket or the composer's
+                // flag, and the press waiting in line would strand
+                // with them. The send itself may or may not have
+                // landed -- the re-read is what proves it, the same
+                // as any other send outcome. Unlike a confirmed
+                // failure, nothing is restored here: restoring the
+                // draft could duplicate a send that did land.
+                chat.session.borrow_mut().accept(&ticket);
+                let next = chat.composer.borrow_mut().finish_send();
+                chat.composer_row.refresh(&chat.composer.borrow());
+                chat.say_send_note(
+                    "The send stopped unexpectedly. The thread was re-read -- \
+                     if your message is not in it, it did not go out.",
+                );
+                chat.reload_history();
+                if let Some(next) = next {
+                    let _ = chat.send_text_scoped(
+                        next.text,
+                        next.images,
+                        next.reply,
+                        SendHome::Composer,
+                        next.scope,
+                    );
                 }
             },
         );
@@ -3388,7 +3734,8 @@ impl Chat {
                 // they go out when the in-flight send lands. Only a
                 // press that finds the line already taken hears the
                 // refusal, with its words still in the page's own box.
-                if self.composer.borrow_mut().queue_remote(text, reply) {
+                let scope = self.thread_scope();
+                if self.composer.borrow_mut().queue_remote(text, reply, scope) {
                     self.paint_chips();
                     self.paint_reply();
                     self.composer_row.refresh(&self.composer.borrow());
@@ -3485,6 +3832,7 @@ impl Chat {
         let weak = Rc::downgrade(self);
         let send_weak = weak.clone();
         let attach_weak = weak.clone();
+        let attach_blob_weak = weak.clone();
         let unstage_weak = weak.clone();
         let approvals_weak = weak.clone();
         let decide_weak = weak.clone();
@@ -3501,6 +3849,7 @@ impl Chat {
         let host_stop_weak = weak.clone();
         let host_decide_weak = weak.clone();
         let host_policy_weak = weak.clone();
+        let host_clear_policy_weak = weak.clone();
         let host_clear_weak = weak.clone();
         let host_search_weak = weak.clone();
         let host_refresh_weak = weak.clone();
@@ -3524,6 +3873,12 @@ impl Chat {
                 Some(chat) => chat.web_attach(),
                 None => Err("The app window is gone.".to_owned()),
             }),
+            attach_blob: std::rc::Rc::new(
+                move |name: String, bytes: Vec<u8>| match attach_blob_weak.upgrade() {
+                    Some(chat) => chat.stage_blob(&name, bytes),
+                    None => Err("The app window is gone.".to_owned()),
+                },
+            ),
             unstage: std::rc::Rc::new(move |name: &str| match unstage_weak.upgrade() {
                 Some(chat) => chat.web_unstage(name),
                 None => Err("The app window is gone.".to_owned()),
@@ -3602,6 +3957,10 @@ impl Chat {
                 Some(chat) => chat.web_host_policy(allow),
                 None => Err("The app window is gone.".to_owned()),
             }),
+            host_clear_policy: std::rc::Rc::new(move || match host_clear_policy_weak.upgrade() {
+                Some(chat) => chat.web_host_clear_policy(),
+                None => Err("The app window is gone.".to_owned()),
+            }),
             host_search: std::rc::Rc::new(move |query: &str| match host_search_weak.upgrade() {
                 Some(chat) => chat.web_host_search(query),
                 None => Err("The app window is gone.".to_owned()),
@@ -3652,6 +4011,7 @@ impl Chat {
                 id: thread.session_id.clone(),
                 text: crate::pages::history_text(thread),
                 current: current.as_deref() == Some(thread.session_id.as_str()),
+                primary: thread.is_primary,
             })
             .collect()
     }
@@ -3752,6 +4112,10 @@ impl Chat {
         self.web_host_press(|host| host.set_write_policy(allow).map_err(str::to_owned))
     }
 
+    fn web_host_clear_policy(self: &Rc<Self>) -> Result<(), String> {
+        self.web_host_press(|host| host.clear_folder_policies().map_err(str::to_owned))
+    }
+
     /// The page's filename search over the folders the person granted. The
     /// controller validates the query and queues the walk; the answer travels
     /// in the next snapshot, which is the same one the native page paints.
@@ -3837,7 +4201,7 @@ impl Chat {
                 // surfaces, before the service answers.
                 *self.armed_delete.borrow_mut() = None;
                 self.refresh_delete_arm();
-                dispatch(
+                dispatch_recoverable(
                     self,
                     move || client.chat_delete("turn", &id),
                     move |chat, answer| {
@@ -3849,6 +4213,14 @@ impl Chat {
                         }
                         // A send that waited in line behind this
                         // delete goes out now the slot is free.
+                        chat.drain_queued_send();
+                    },
+                    move |chat| {
+                        // The worker died without answering: release
+                        // the ticket, prove the outcome by re-read,
+                        // and let the line behind the delete go out.
+                        chat.session.borrow_mut().accept(&ticket);
+                        chat.reload_history();
                         chat.drain_queued_send();
                     },
                 );
@@ -3931,6 +4303,15 @@ impl Chat {
     fn restore_words(&self, text: &str) {
         self.composer.borrow_mut().set_text(text);
         self.composer_row.set_input_text(text);
+        self.publish_composer();
+    }
+
+    /// Return the failed text to the entry without overwriting any draft typed
+    /// while its request was in flight; both are left editable for inspection.
+    fn recover_failed_words(&self, text: &str) {
+        let recovered = self.composer.borrow_mut().recover_failed_text(text);
+        self.composer_row.set_input_text(&recovered);
+        self.publish_composer();
     }
 
     /// Dispatch the press that waited in line, if one did: the slot
@@ -3944,7 +4325,13 @@ impl Chat {
         let next = self.composer.borrow_mut().finish_send();
         self.composer_row.refresh(&self.composer.borrow());
         if let Some(next) = next {
-            let _ = self.send_text(next.text, next.images, next.reply, SendHome::Composer);
+            let _ = self.send_text_scoped(
+                next.text,
+                next.images,
+                next.reply,
+                SendHome::Composer,
+                next.scope,
+            );
         }
     }
 
@@ -4040,11 +4427,32 @@ impl Chat {
             self.session.borrow_mut().accept(&ticket);
             return;
         };
+        let store_thread = scope.clone();
         dispatch(
             self,
             move || client.history(Some(&scope), 32),
             move |chat, answer| {
                 if chat.session.borrow_mut().finish_history(&ticket, answer) {
+                    // What this window now shows is what a relaunch paints:
+                    // the read is the only writer, so the file cannot disagree
+                    // with the transcript it stands in for.
+                    let (rows, master) = {
+                        let session = chat.session.borrow();
+                        let master = session
+                            .account
+                            .as_ref()
+                            .and_then(|account| {
+                                account
+                                    .threads
+                                    .iter()
+                                    .find(|thread| thread.is_primary)
+                                    .or_else(|| account.threads.first())
+                                    .map(|thread| thread.session_id.clone())
+                            })
+                            .unwrap_or_default();
+                        (session.history.clone(), master)
+                    };
+                    super::session::remember_transcript(&store_thread, &master, &rows);
                     chat.render();
                 }
             },
@@ -4198,6 +4606,78 @@ pub(crate) fn pump_gtk(milliseconds: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn thread(id: &str, primary: bool) -> muse_account::Thread {
+        muse_account::Thread {
+            session_id: id.to_owned(),
+            title: id.to_owned(),
+            archived: false,
+            pinned: false,
+            is_thread: true,
+            unread_count: 0,
+            snippet: None,
+            is_primary: primary,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn the_master_chat_is_the_primary_row_not_the_first_history_row() {
+        // A side chat may be newest; the launch must still land on the
+        // account's own primary conversation.
+        let threads = vec![thread("side", false), thread("master", true)];
+        assert_eq!(Chat::master_thread_id(&threads).as_deref(), Some("master"));
+    }
+
+    #[test]
+    fn a_listing_without_a_primary_falls_back_to_its_first_row() {
+        let threads = vec![thread("a", false), thread("b", false)];
+        assert_eq!(Chat::master_thread_id(&threads).as_deref(), Some("a"));
+        assert_eq!(Chat::master_thread_id(&[]), None);
+    }
+
+    #[test]
+    fn image_format_is_magic_bytes_not_filename() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        assert_eq!(Chat::image_format(&png), Some("image/png"));
+        assert_eq!(Chat::image_format(b"GIF89a"), Some("image/gif"));
+        assert_eq!(Chat::image_format(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        // A renamed text file is still not a picture.
+        assert_eq!(Chat::image_format(b"hello world"), None);
+        assert_eq!(Chat::image_format(b""), None);
+        // A webp header needs both the RIFF container and the WEBP tag.
+        assert_eq!(Chat::image_format(b"RIFF....WEBP"), Some("image/webp"));
+        assert_eq!(Chat::image_format(b"RIFF....AVI "), None);
+    }
+
+    #[test]
+    fn image_dimensions_read_the_image_headers() {
+        // PNG's IHDR carries big-endian width/height at offsets 16..24.
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        png[16..20].copy_from_slice(&40u32.to_be_bytes());
+        png[20..24].copy_from_slice(&30u32.to_be_bytes());
+        assert_eq!(Chat::image_dimensions(&png, "image/png"), (40, 30));
+        // GIF stores width/height little-endian at offsets 6/8.
+        assert_eq!(
+            Chat::image_dimensions(b"GIF89a\x10\x00\x08\x00", "image/gif"),
+            (16, 8)
+        );
+        // JPEG needs the marker scan: skip APP0, land on the SOF0 segment.
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00,
+            0x21, 0x00, 0x2D, 0x03, 0x01, 0x02, 0x03,
+        ];
+        assert_eq!(Chat::image_dimensions(&jpeg, "image/jpeg"), (45, 33));
+        // WebP lossless: 14-bit little-endian dims at offsets 21..25.
+        let mut webp = b"RIFF....WEBPVP8L".to_vec();
+        webp.extend_from_slice(&[0u8; 17]);
+        let bits = (30u32 - 1) | ((20u32 - 1) << 14);
+        webp[21..25].copy_from_slice(&bits.to_le_bytes());
+        assert_eq!(Chat::image_dimensions(&webp, "image/webp"), (30, 20));
+        // A truncated webp header must not panic and stays (0, 0).
+        assert_eq!(Chat::image_dimensions(b"RIFFxxWEBP", "image/webp"), (0, 0));
+    }
 
     #[test]
     fn activity_groups_read_today_yesterday_earlier() {

@@ -77,10 +77,8 @@ fn inspector_enabled() -> bool {
 }
 
 fn page() -> &'static str {
-    PAGE.get_or_init(|| {
-        page_from_env(std::env::var("MUSE_WINDOW_PAGE").ok().as_deref()).to_owned()
-    })
-    .as_str()
+    PAGE.get_or_init(|| page_from_env(std::env::var("MUSE_WINDOW_PAGE").ok().as_deref()).to_owned())
+        .as_str()
 }
 
 fn elapsed_ms() -> u128 {
@@ -163,7 +161,7 @@ fn main() {
                     tauri::Url::parse("muse://localhost/shell").expect("the window's own URL"),
                 ),
             )
-            .title("Muse")
+            .title("Unofficial Muse for Linux")
             .min_inner_size(window_state::MIN_WIDTH, window_state::MIN_HEIGHT)
             .initialization_script(SHIM)
             // Opt-in only: a normal launch has no inspector, and the window's
@@ -219,6 +217,8 @@ fn main() {
             remember(&view);
             let _ = view.show();
             let _ = handle_tx.send(app.handle().clone());
+            send(&json!({ "ready": true })).map_err(|error| error.to_string())?;
+            eprintln!("muse-window: ready at {}ms", elapsed_ms());
             Ok(())
         })
         .build(tauri::generate_context!("tauri.conf.json"))
@@ -500,6 +500,10 @@ fn read_loop(mut answers: BufReader<std::io::Stdin>, app: AppHandle) {
 /// unknown control line is.
 fn nudge_script(page: &str) -> Option<&'static str> {
     match page {
+        // The chat page re-asks its own snapshot on every cache write: a
+        // switched thread or a growing reply lands on the page's clock, never
+        // on its next poll tick.
+        "chat" => Some("window.museChatReady && window.museChatReady();"),
         "upcoming" => Some("window.museUpcomingReady && window.museUpcomingReady();"),
         // Both Settings cards read one snapshot, and either can be the one that
         // changed: the updater's answer lands after a press, and the policy
@@ -641,7 +645,13 @@ mod tests {
         let settings = nudge_script("settings").expect("settings has a hook");
         assert!(settings.contains("museUpdatesReady"));
         assert!(settings.contains("musePolicyReady"));
-        assert_eq!(nudge_script("chat"), None);
+        // A chat nudge names the transcript's own hook: a cache write lands
+        // on the page's clock, not its next poll tick.
+        assert_eq!(
+            nudge_script("chat"),
+            Some("window.museChatReady && window.museChatReady();")
+        );
+        assert_eq!(nudge_script("nope"), None);
     }
 
     /// The app's push is its payload and nothing else: an object, adopted as a
@@ -754,16 +764,19 @@ mod tests {
         assert_eq!(page_from_env(Some("shell")), "shell");
         assert_eq!(page_from_env(None), "shell");
         assert_eq!(page_from_env(Some("settings")), "shell");
-        assert_eq!(boot_with_page(json!({ "ok": true }), "signin")["page"], "signin");
+        assert_eq!(
+            boot_with_page(json!({ "ok": true }), "signin")["page"],
+            "signin"
+        );
     }
 
     /// A page switch is a control line carrying the app's payload for the new
     /// page, and nothing else: the page inside it is what the document renders.
     #[test]
     fn a_show_line_carries_the_page_it_switches_to() {
-        let FromApp::Show(boot) = parse(
-            r#"{"show":{"page":"shell","pages":[{"name":"chat","title":"Chat"}]}}"#,
-        ) else {
+        let FromApp::Show(boot) =
+            parse(r#"{"show":{"page":"shell","pages":[{"name":"chat","title":"Chat"}]}}"#)
+        else {
             panic!("a show line is a page switch");
         };
         assert_eq!(boot["page"], "shell");

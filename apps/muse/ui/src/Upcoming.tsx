@@ -92,7 +92,7 @@ export function Upcoming() {
         <div className="empty">
           {reading
             ? "Reading the schedule listing now. The next run will appear here when it lands."
-            : "The schedule listing has not been read yet. Open Tasks in the app, then come back — this page is not claiming nothing is scheduled."}
+            : "The schedule listing has not loaded yet. Visit Tasks, then come back — nothing here claims nothing is scheduled."}
         </div>
       ) : data.next_run ? (
         <div className="rows">

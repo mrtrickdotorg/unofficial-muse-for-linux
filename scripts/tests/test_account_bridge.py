@@ -2962,6 +2962,7 @@ class AttachmentProjectionTests(unittest.TestCase):
     not cross, and ordinary rows keep their exact wire shape."""
 
     def test_attachments_project_without_path_or_hash(self):
+        import hashlib
         bridge = load_bridge()
         rows = [{
             "message_id": "m1", "seq": 3, "role": "user",
@@ -2976,7 +2977,7 @@ class AttachmentProjectionTests(unittest.TestCase):
                 "kind": "image", "bytes_len": 777, "width": 1200,
                 "height": 800, "caption": "the crawl",
                 "transcription": "a screenshot",
-                "path": "/secret/other", "sha256": "cafe",
+                "path": "/secret/other", "sha256": hashlib.sha256(b"shot").hexdigest(),
             }]}}},
         }]
         projected = bridge.history_rows(rows)
@@ -2989,6 +2990,7 @@ class AttachmentProjectionTests(unittest.TestCase):
         self.assertEqual(attachments[1]["caption"], "the crawl")
         self.assertNotIn("path", attachments[0])
         self.assertNotIn("sha256", attachments[0])
+        self.assertEqual(attachments[1]["sha256"], hashlib.sha256(b"shot").hexdigest())
         self.assertNotIn("/secret/service/path", str(projected))
 
     def test_plain_rows_have_no_attachments_key(self):
@@ -3143,6 +3145,17 @@ class SourceManifestTests(unittest.TestCase):
             with mock.patch.object(sys, "path", [str(source)]):
                 with self.assertRaises(bridge.BridgeFailure):
                     bridge.verify_source_manifests()
+
+
+class WidgetCspTests(unittest.TestCase):
+    def test_widget_document_disallows_service_scripts_and_network_fetches(self):
+        from pathlib import Path
+        widget_source = Path(__file__).resolve().parents[2] / "apps/muse/src/widget.rs"
+        shell = widget_source.read_text()
+        self.assertIn("script-src 'none'", shell)
+        self.assertIn("connect-src 'none'", shell)
+        self.assertIn("default-src 'none'", shell)
+        self.assertIn("img-src data: blob:", shell)
 
 
 class FeedVisualTests(unittest.TestCase):
@@ -5352,6 +5365,333 @@ class ListingTests(unittest.TestCase):
                                          "memory_uri": bad})
 
 
+class ReconReadTests(unittest.TestCase):
+    """M2/M4 reads: the 14.1 credential catalog and connector rows.
+
+    These ops are reads recorded from the 14.1 registry (credentials.catalog /
+    credentials.list, connectors.list / connectors.get); the requests are
+    never writes, and the projections never echo a secret-like field.
+    """
+
+    def test_credentials_catalog_is_a_read_and_withholds_secrets(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body, kwargs))
+                return {"catalog": [{
+                    "id": "cred-1",
+                    "title": "Example login",
+                    "domain": "example.com",
+                    "username": "user@example.com",
+                    "password": "SECRET",
+                    "extra": {"scope": "a"},
+                }]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "credentials_catalog"})
+        self.assertEqual(calls, [("credentials.catalog", None, {})])
+        row = result["rows"][0]
+        self.assertEqual(row["id"], "cred-1")
+        self.assertEqual(row["title"], "Example login")
+        self.assertEqual(row["domain"], "example.com")
+        self.assertEqual(row["username"], "user@example.com")
+        self.assertTrue(row["secret_fields_withheld"])
+        self.assertEqual(row["skipped_fields"], 2)
+        self.assertNotIn("SECRET", str(result))
+        self.assertNotIn("password", str(result))
+
+    def test_credentials_list_uses_the_same_withholding_projection(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return [{"id": "cred-2", "name": "Bank",
+                         "token": "ZZ-SECRET-ZZ"}]
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "credentials_list"})
+        self.assertEqual(calls, [("credentials.list", None)])
+        self.assertTrue(result["rows"][0]["secret_fields_withheld"])
+        self.assertNotIn("ZZ-SECRET-ZZ", str(result))
+
+    def test_connectors_list_ships_the_recorded_capabilities_shape(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return {"connectors": [
+                    {"id": "whatsapp", "name": "WhatsApp", "iconKey": "wa",
+                     "connected": True, "description": "ignored"}]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_list"})
+        self.assertEqual(calls, [("connectors.list",
+                                  {"capabilities": "credential_forms_v1"})])
+        row = result["rows"][0]
+        self.assertEqual(row["id"], "whatsapp")
+        self.assertEqual(row["name"], "WhatsApp")
+        self.assertEqual(row["icon_key"], "wa")
+        self.assertEqual(row["connected"], True)
+        self.assertEqual(row["skipped_fields"], 1)
+        self.assertNotIn("description", str(row))
+
+    def test_connectors_list_carries_a_caller_surface_token(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, body))
+                return {"connectors": []}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_list", "surface": "chat"})
+        self.assertEqual(calls, [("connectors.list", {
+            "capabilities": "credential_forms_v1", "surface": "chat"})])
+
+    def test_connectors_get_addresses_the_listing_id_in_the_path(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append((method, kwargs))
+                return {"connectors": [{"id": "whatsapp", "name": "W"}]}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connectors_get", "connector_id": "whatsapp"})
+        self.assertEqual(calls, [("connectors.get",
+                                  {"path_params": {"id": "whatsapp"}})])
+        self.assertEqual(result["rows"][0]["id"], "whatsapp")
+
+    def test_recon_read_refusals_surface_as_themselves(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+
+        class Gateway:
+            def call_json(self, method, body=None, timeout=None, **kwargs):
+                calls.append(method)
+                # A 500 error body carries no connectors container; the
+                # projection sees an unshaped answer and refuses as itself.
+                return {"error": "internal_error"}
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        # The P7 blocker (500 internal_error) is a refusal to surface, not a
+        # differently-shaped success: nothing connector-shaped is built on it.
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.Adapter(Client(), {}).dispatch({"op": "connectors_list"})
+        self.assertEqual(caught.exception.code, "bridge_failure")
+
+    def test_recon_read_validation(self):
+        bridge = load_bridge()
+        bridge.validate_request(
+            {"op": "credentials_catalog", "config_dir": "/unused"})
+        bridge.validate_request(
+            {"op": "connectors_list", "config_dir": "/unused"})
+        bridge.validate_request(
+            {"op": "connectors_list", "config_dir": "/unused",
+             "surface": "chat"})
+        for bad in ("a/b", "\x00", "x" * 200):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(
+                    {"op": "connectors_list", "config_dir": "/unused",
+                     "surface": bad})
+        for bad in ("a/b", "\x00", "x" * 200):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(
+                    {"op": "connectors_get", "config_dir": "/unused",
+                     "connector_id": bad})
+        with self.assertRaises(bridge.BridgeFailure):
+            bridge.validate_request(
+                {"op": "credentials_catalog", "config_dir": "/unused",
+                 "entry_id": "cred-1"})
+
+
+class KeyringTests(unittest.TestCase):
+    """M5: the keychain is the durable session copy, the jar the runtime one.
+
+    The live backend (secretstorage/jeepney) is optional; these tests drive a
+    dict-backed fake with the same save/load/clear/status contract, so the
+    mirror/restore/clear logic is exercised on every seat, keyring or not.
+    """
+
+    JAR = (b"# Netscape HTTP Cookie File\n"
+           b"# unofficial-muse session\n"
+           b"muse.ai\tFALSE\t/\tTRUE\t1800000000\tthatch_sess\tSESSION-VALUE\n")
+
+    class FakeKeyring:
+        def __init__(self):
+            self.items = {}
+
+        def status(self, config_dir):
+            return {"available": True, "has": config_dir in self.items}
+
+        def save(self, config_dir, cookie):
+            self.items[config_dir] = {
+                "value": cookie["value"],
+                "http_only": cookie["http_only"],
+                "expires": cookie["expires"]}
+            return True
+
+        def load(self, config_dir):
+            return dict(self.items.get(config_dir)) if config_dir in self.items else None
+
+        def clear(self, config_dir):
+            self.items.pop(config_dir, None)
+            return True
+
+    def _dir(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        return tmp, tmp.name
+
+    def test_mirror_stores_the_session_cookie(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        with open(os.path.join(directory, "cookies.txt"), "wb") as fh:
+            fh.write(self.JAR)
+        try:
+            keyring = self.FakeKeyring()
+            self.assertTrue(bridge.keyring_mirror_session(directory, backend=keyring))
+            stored = keyring.items[directory]
+            self.assertEqual(stored["value"], "SESSION-VALUE")
+            self.assertFalse(stored["http_only"])
+            self.assertEqual(stored["expires"], "1800000000")
+            self.assertFalse(bridge.keyring_mirror_session(directory, backend=None))
+        finally:
+            tmp.cleanup()
+
+    def test_restore_materializes_the_jar_when_missing(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "RESTORED", "http_only": True,
+                                     "expires": "1900000000"})
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=keyring),
+                             "restored")
+            cookie = bridge._session_cookie_line(directory)
+            self.assertEqual(cookie["value"], "RESTORED")
+            self.assertTrue(cookie["http_only"])
+            self.assertEqual(os.stat(os.path.join(directory, "cookies.txt")).st_mode & 0o777, 0o600)
+        finally:
+            tmp.cleanup()
+
+    def test_restore_never_overwrites_an_existing_jar(self):
+        import os
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        with open(os.path.join(directory, "cookies.txt"), "wb") as fh:
+            fh.write(self.JAR)
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "DIFFERENT", "http_only": False,
+                                     "expires": "0"})
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=keyring),
+                             "unchanged")
+            with open(os.path.join(directory, "cookies.txt"), "rb") as fh:
+                self.assertIn(b"SESSION-VALUE", fh.read())
+        finally:
+            tmp.cleanup()
+
+    def test_restore_states(self):
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            empty = self.FakeKeyring()
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=empty),
+                             "no_session")
+            self.assertEqual(bridge.keyring_restore_session(directory, backend=None),
+                             "no_keyring")
+            self.assertEqual(bridge.keyring_restore_session("relative", backend=empty),
+                             "no_keyring")
+        finally:
+            tmp.cleanup()
+
+    def test_clear_removes_the_entry(self):
+        bridge = load_bridge()
+        tmp, directory = self._dir()
+        try:
+            keyring = self.FakeKeyring()
+            keyring.save(directory, {"value": "V", "http_only": False, "expires": "0"})
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=keyring),
+                             "cleared")
+            self.assertNotIn(directory, keyring.items)
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=keyring),
+                             "cleared")
+            self.assertEqual(bridge.keyring_clear_session(directory, backend=None),
+                             "no_keyring")
+        finally:
+            tmp.cleanup()
+
+    def test_connect_restores_and_mirrors_without_a_live_keyring(self):
+        # The connect hook must be a no-op degradation on seats without the
+        # Secret Service: no keyring, no jar, still the normal client path.
+        from contextlib import contextmanager
+        import tempfile
+        bridge = load_bridge()
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            class Client(FakeClient):
+                @contextmanager
+                def _gateway(self, config):
+                    class G:
+                        vm_id = "vm-1"
+
+                        def call_json(self, method, body=None, timeout=None, **kwargs):
+                            return {"ok": True, "name": "Test User"}
+                    yield G()
+
+            result = bridge.Adapter(Client(), {}).dispatch(
+                {"op": "connect", "config_dir": tmp.name})
+            self.assertEqual(result["identity_name"], "Test User")
+        finally:
+            tmp.cleanup()
+
+
 class StreamProbeTests(unittest.TestCase):
     def _client(self, records=None, error=None):
         from contextlib import contextmanager
@@ -5477,10 +5817,13 @@ class AttachFetchProbeTests(unittest.TestCase):
 class PasteSendTests(unittest.TestCase):
     PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
 
-    def _client(self, bridge, landed_bytes_len=None):
+    def _client(self, bridge, landed_bytes_len=None, landed_digest=None,
+                stale_match=False):
         from contextlib import contextmanager
+        import hashlib
         calls = {"writes": [], "opened": []}
         png_len = landed_bytes_len if landed_bytes_len is not None else len(self.PNG)
+        attachment_digest = landed_digest or hashlib.sha256(self.PNG).hexdigest()
 
         class Gateway:
             def call_json(self, method, body=None, timeout=None):
@@ -5497,11 +5840,30 @@ class PasteSendTests(unittest.TestCase):
 
             def history(self, **kwargs):
                 if not calls["opened"]:
+                    if stale_match:
+                        return self._stale_rows()
                     return []
+                if stale_match:
+                    return self._stale_rows() + self._new_rows(
+                        png_len, attachment_digest)
+                return self._new_rows(png_len, attachment_digest)
+
+            def _stale_rows(self):
+                return [{"message_id": "m-old", "seq": 4,
+                         "role": "user", "text": "look at this",
+                         "raw": {"payload": {"metadata": {
+                             "attachments": [{
+                                 "filename": "pasted-images/pasted-1-1.png",
+                                 "bytes_len": len(PasteSendTests.PNG),
+                                 "sha256": hashlib.sha256(PasteSendTests.PNG).hexdigest(),
+                             }]}}}}]
+
+            def _new_rows(self, png_len, attachment_digest):
                 attachments = [{
                     "filename": "pasted-images/pasted-1-1.png",
                     "mime_type": "image/png", "kind": "image",
-                    "bytes_len": png_len, "width": 4, "height": 4,
+                    "bytes_len": png_len, "sha256": attachment_digest,
+                    "width": 4, "height": 4,
                 }]
                 return [{"message_id": "m-new", "seq": 9, "role": "user",
                          "text": "look at this",
@@ -5520,6 +5882,46 @@ class PasteSendTests(unittest.TestCase):
         staging.mkdir(parents=True)
         (staging / "pasted-1-1.png").write_bytes(
             self.PNG if data is None else data)
+
+    def test_an_old_matching_message_is_not_used_as_send_confirmation(self):
+        import tempfile
+        bridge = load_bridge()
+        client, calls = self._client(bridge, stale_match=True)
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._stage(config_dir)
+            answer = bridge.Adapter(
+                client, {}, confirmation_window=0.0).dispatch({
+                    "op": "send_images", "thread": "thread-9",
+                    "message": "look at this", "images": ["pasted-1-1.png"],
+                    "config_dir": config_dir})
+        self.assertTrue(answer["sent"])
+        self.assertTrue(answer["confirmed"])
+        self.assertEqual(answer["message_id"], "m-new")
+        self.assertEqual(len(calls["opened"]), 1)
+
+    def test_a_same_size_corruption_is_detectable_by_sha256(self):
+        import base64
+        import hashlib
+        import tempfile
+        bridge = load_bridge()
+        wrong = bytes([self.PNG[0] ^ 1]) + self.PNG[1:]
+        client, calls = self._client(
+            bridge, landed_bytes_len=len(wrong),
+            landed_digest=hashlib.sha256(wrong).hexdigest())
+        with tempfile.TemporaryDirectory() as config_dir:
+            self._stage(config_dir)
+            answer = bridge.Adapter(client, {}).dispatch({
+                "op": "send_images", "thread": "thread-9",
+                "message": "look at this", "images": ["pasted-1-1.png"],
+                "config_dir": config_dir})
+        self.assertTrue(answer["sent"])
+        self.assertFalse(answer["confirmed"])
+        self.assertTrue(answer["stored_mismatch"])
+        body = calls["writes"][0][1]
+        sent = base64.b64decode(body["data_base64"])
+        self.assertEqual(len(sent), len(wrong))
+        self.assertNotEqual(hashlib.sha256(sent).hexdigest(),
+                            hashlib.sha256(wrong).hexdigest())
 
     def test_validation_rejects_paths_and_empty_image_lists(self):
         bridge = load_bridge()

@@ -747,7 +747,7 @@ export type ShellPage = { name: string; title: string };
 
 // One row of the drawer's History: the thread's id, the exact words the native
 // sidebar prints for it, and whether it is the open thread.
-export type HistoryRow = { id: string; text: string; current: boolean };
+export type HistoryRow = { id: string; text: string; current: boolean; primary: boolean };
 
 // One row of the Notes listing: the title and the note's first line, as the
 // store answered.

@@ -97,7 +97,7 @@ describe("the Threads web page", () => {
 
     render(<Threads />);
 
-    expect(await screen.findByText(/has not loaded yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/not loaded yet/)).toBeInTheDocument();
     expect(screen.queryByText("No threads yet.")).toBeNull();
     // An unread listing is a read owed: the page asks for it once itself, and
     // this channel answers "still unread", so the sentence stands.
@@ -158,7 +158,7 @@ describe("the Threads web page", () => {
     render(<Threads />);
 
     await waitFor(() => expect(screen.getByText("No threads yet.")).toBeInTheDocument());
-    expect(screen.queryByText(/has not loaded yet/)).toBeNull();
+    expect(screen.queryByText(/not loaded yet/)).toBeNull();
     expect(rows()).toBe(0);
   });
 

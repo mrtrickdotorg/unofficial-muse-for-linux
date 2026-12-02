@@ -1,7 +1,7 @@
 // The Chat page's DOM tests: the transcript the native list built, the states
 // that keep an unread thread from reading as an empty one, and -- the reason
 // this page exists -- a reply that grows keeping its element.
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Chat } from "./Chat";
 import { installChannel } from "./testChannel";
@@ -92,7 +92,7 @@ describe("the Chat web page", () => {
 
     render(<Chat />);
 
-    expect(await screen.findByText(/has not read a thread yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No conversation has opened yet/)).toBeInTheDocument();
     expect(screen.queryByText("No messages yet.")).toBeNull();
   });
 
@@ -298,16 +298,21 @@ describe("the Chat web page", () => {
     expect(commands).not.toContain("chat.send");
   });
 
-  it("stages a clipboard picture through the app and drops it by name", async () => {
+  it("stages a picked picture through the app and drops it by name", async () => {
     const boot = snapshot([message({ id: "m-1", text: "hi" })], {
       staged: [{ name: "pasted-1.png", width: 10, height: 20, bytes: 33 }],
     });
     window.__MUSE_BOOT__ = boot;
     let dropped: string | undefined;
+    const seenRequests: Record<string, unknown>[] = [];
     const commands = installChannel(
       // The chip stays staged across the paste, as the app's would.
-      (cmd) => (cmd === "chat.unstage" ? { ok: true } : { ok: true, ...boot }),
+      (cmd) =>
+        cmd === "chat.unstage" || cmd === "chat.attach_blob"
+          ? { ok: true }
+          : { ok: true, ...boot },
       (request) => {
+        seenRequests.push(request);
         if (request.cmd === "chat.unstage") dropped = request.name as string;
       },
     );
@@ -318,45 +323,207 @@ describe("the Chat web page", () => {
     expect(screen.getByText(/pasted-1\.png/)).toBeInTheDocument();
     expect(screen.getByText("10 × 20 · 33 bytes")).toBeInTheDocument();
 
-    // The `+` is the app's clipboard read, not a page-side paste.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Attach a picture from the clipboard" }),
+    // The `+` opens the picker; the bytes the picker hands over are staged
+    // by the app, unnamed, exactly like a paste.
+    const attach = screen.getByRole("button", { name: "Attach images" });
+    fireEvent.click(attach);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(input).not.toBeNull();
+    const png = atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
     );
-    await waitFor(() => expect(commands).toContain("chat.attach"));
+    const file = new File(
+      [Uint8Array.from(png, (char) => char.charCodeAt(0))],
+      "shot.png",
+      { type: "image/png" },
+    );
+    fireEvent.change(input!, { target: { files: [file] } });
+    await waitFor(() =>
+      expect(seenRequests.some((request) => request.cmd === "chat.attach_blob")).toBe(true),
+    );
+    const ask = seenRequests.find((request) => request.cmd === "chat.attach_blob");
+    expect((ask?.data_b64 as string | undefined)?.length ?? 0).toBeGreaterThan(20);
 
     // The chip's × drops that one picture, by name.
     fireEvent.click(screen.getByRole("button", { name: "Drop pasted-1.png" }));
     await waitFor(() => expect(dropped).toBe("pasted-1.png"));
   });
 
-  it("posts one paste per press and drops a second while the first is in flight", async () => {
+  it("stages one picked picture per pick, and not two while one is in flight", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
     const commands = installChannel(
-      (cmd) => (cmd === "chat.attach" ? { ok: true } : { ok: true, ...snapshot([]) }),
+      (cmd) => (cmd === "chat.attach_blob" ? { ok: true } : { ok: true, ...snapshot([]) }),
       undefined,
       60,
     );
+    const png = atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    );
+    const file = () =>
+      new File(
+        [Uint8Array.from(png, (char) => char.charCodeAt(0))],
+        "shot.png",
+        { type: "image/png" },
+      );
 
     render(<Chat pollMs={10_000} />);
-    const attach = screen.getByRole("button", {
-      name: "Attach a picture from the clipboard",
-    });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const attach = screen.getByRole("button", { name: "Attach images" });
 
-    fireEvent.click(attach);
-    // The app has not answered yet: the control is claimed, so a second press
-    // is not a second clipboard read.
+    fireEvent.change(input, { target: { files: [file()] } });
+    // The app has not answered yet: the `+` is claimed, so a second pick is
+    // not a second staging.
     expect(attach).toBeDisabled();
-    fireEvent.click(attach);
-    expect(commands.filter((cmd) => cmd === "chat.attach")).toHaveLength(1);
+    fireEvent.change(input, { target: { files: [file()] } });
+    await waitFor(() =>
+      expect(commands.filter((cmd) => cmd === "chat.attach_blob")).toHaveLength(1),
+    );
     // The answer lands and the `+` comes back, ready for the next picture.
     await waitFor(() => expect(attach).toBeEnabled());
-    fireEvent.click(attach);
+    fireEvent.change(input, { target: { files: [file()] } });
     await waitFor(() =>
-      expect(commands.filter((cmd) => cmd === "chat.attach")).toHaveLength(2),
+      expect(commands.filter((cmd) => cmd === "chat.attach_blob")).toHaveLength(2),
     );
   });
 
-  it("does not offer a paste while a send is in flight", async () => {
+  it("refuses a file over the picture limit before it rides", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    const commands = installChannel(() => ({ ok: true, ...snapshot([]) }));
+
+    render(<Chat pollMs={10_000} />);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const oversized = new File([new Uint8Array(9 * 1024 * 1024)], "big.png", {
+      type: "image/png",
+    });
+    fireEvent.change(input, { target: { files: [oversized] } });
+    await waitFor(() =>
+      expect(screen.getByText(/big.png is over the 8 MB picture limit/)).toBeInTheDocument(),
+    );
+    expect(commands).not.toContain("chat.attach_blob");
+  });
+
+  it("stages an image dropped onto the chat, and ignores a files-less drop", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    let picked: { name?: string } | null = null;
+    const commands = installChannel(
+      (cmd) => (cmd === "chat.attach_blob" ? { ok: true } : { ok: true, ...snapshot([]) }),
+      (request) => {
+        if (request.cmd === "chat.attach_blob") picked = request as { name?: string };
+      },
+    );
+    const png = atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    );
+    const file = new File(
+      [Uint8Array.from(png, (char) => char.charCodeAt(0))],
+      "drop.png",
+      { type: "image/png" },
+    );
+
+    render(<Chat pollMs={10_000} />);
+    const page = document.querySelector(".chat-page")!;
+    fireEvent.drop(page, { dataTransfer: { files: [file] } });
+    await waitFor(() => expect(picked?.name).toBe("drop.png"));
+    fireEvent.drop(page, { dataTransfer: { files: [] } });
+    expect(commands.filter((cmd) => cmd === "chat.attach_blob")).toHaveLength(1);
+  });
+
+  it("sends a suggested reply when it is pressed and leaves the draft alone", async () => {
+    window.__MUSE_BOOT__ = snapshot([
+      message({ id: "m-1", text: "Pick one", options: ["Go on", "Tell me more"] }),
+    ]);
+    let sent: { text?: string } | null = null;
+    installChannel(
+      (cmd) => (cmd === "chat.send" ? { ok: true } : { ok: true, ...snapshot([]) }),
+      (request) => {
+        if (request.cmd === "chat.send") sent = request as { text?: string };
+      },
+    );
+
+    render(<Chat pollMs={10_000} />);
+    fireEvent.change(screen.getByPlaceholderText("Message"), {
+      target: { value: "my draft words" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Go on" }));
+    await waitFor(() => expect(sent?.text).toBe("Go on"));
+    // The option answered the assistant; the reader's own draft is untouched.
+    expect(
+      (screen.getByPlaceholderText("Message") as HTMLTextAreaElement).value,
+    ).toBe("my draft words");
+  });
+
+  it("renders the web's message formatting and never message HTML", async () => {
+    window.__MUSE_BOOT__ = snapshot([
+      message({
+        id: "m-1",
+        text: "### Plan\n\n- **bold** step\n- `code` step\n\n1. numbered\n\n```js\nconst x = 1;\n```\n\nPlain *italic* and <script>alert(1)</script> stay literal.",
+      }),
+    ]);
+    installChannel(() => ({ ok: true, ...snapshot([]) }));
+
+    const { container } = render(<Chat pollMs={10_000} />);
+    // Headings read as bold titles.
+    expect(container.querySelector(".chat-bubble .chat-heading")?.textContent).toBe("Plan");
+    // Bullets become a list; bold and inline code survive inside them.
+    const items = container.querySelectorAll(".chat-bubble .chat-list li");
+    expect(items).toHaveLength(3);
+    expect(items[0].querySelector("strong")?.textContent).toBe("bold");
+    expect(items[1].querySelector(".chat-code-inline")?.textContent).toBe("code");
+    // A fenced block is a code block, not a paragraph.
+    expect(container.querySelector(".chat-bubble .chat-code")?.textContent).toContain(
+      "const x = 1;",
+    );
+    // Italic renders, and angle brackets are text, never elements.
+    expect(container.querySelector(".chat-bubble em")?.textContent).toBe("italic");
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("<script>alert(1)</script>");
+  });
+
+  it("hands a renamed non-image over unchanged: bytes, never the name, decide", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    const seen: Record<string, unknown>[] = [];
+    installChannel(
+      (cmd) => (cmd === "chat.attach_blob" ? { ok: true } : { ok: true, ...snapshot([]) }),
+      (request) => seen.push(request),
+    );
+
+    render(<Chat pollMs={10_000} />);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    // A text file wears a .png name and an image type: the page still rides
+    // it, unnamed wrinkles and all -- the app's magic-byte read decides.
+    const renamed = new File([new TextEncoder().encode("hello world")], "secret.png", {
+      type: "image/png",
+    });
+    fireEvent.change(input, { target: { files: [renamed] } });
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "chat.attach_blob")).toBe(true),
+    );
+    const ask = seen.find((request) => request.cmd === "chat.attach_blob");
+    expect(ask?.name).toBe("secret.png");
+    expect(ask?.data_b64).toBe("aGVsbG8gd29ybGQ=");
+  });
+
+  it("re-asks its snapshot on the app's nudge and takes the hook away on close", async () => {
+    window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })]);
+    const commands = installChannel(() => ({ ok: true, ...snapshot([]) }));
+
+    const { unmount } = render(<Chat pollMs={60_000} />);
+    // The app's cache-write nudge names this hook; the page answers by
+    // asking again -- no poll tick, no guessed interval.
+    await waitFor(() => expect(typeof window.museChatReady).toBe("function"));
+    const before = commands.filter((command) => command === "chat.snapshot").length;
+    act(() => window.museChatReady?.());
+    await waitFor(() =>
+      expect(commands.filter((command) => command === "chat.snapshot").length).toBeGreaterThan(
+        before,
+      ),
+    );
+    // A closed window stops answering nudges.
+    unmount();
+    expect(window.museChatReady).toBeUndefined();
+  });
+
+  it("does not offer the picker while a send is in flight", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "hi" })], {
       sending: true,
     });
@@ -364,14 +531,14 @@ describe("the Chat web page", () => {
 
     render(<Chat pollMs={10_000} />);
     const attach = screen.getByRole("button", {
-      name: "Attach a picture from the clipboard",
+      name: "Attach images",
     });
 
-    // The app refuses a paste mid-send, so the press is not offered rather
+    // The app refuses a pick mid-send, so the press is not offered rather
     // than sent and dropped.
     expect(attach).toBeDisabled();
     fireEvent.click(attach);
-    expect(commands).not.toContain("chat.attach");
+    expect(commands).not.toContain("chat.attach_blob");
   });
 
   it("posts one drop per press, by name, and holds the chips while it lands", async () => {
