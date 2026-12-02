@@ -14,6 +14,12 @@ path = "src/main.rs"
 adw = { package = "libadwaita", version = "0.8", features = ["v1_4"] }
 gtk4 = { version = "0.10.3", features = ["v4_8"] }
 muse-account = { path = "../../crates/muse-account" }
+# The connector pages' own wires: CalDAV reads plus staged creation, and IMAP
+# reads plus staged SMTP send. Both take a password per call and store none.
+muse-calendar = { path = "../../crates/muse-calendar" }
+muse-contacts = { path = "../../crates/muse-contacts" }
+muse-notes = { path = "../../crates/muse-notes" }
+muse-mail = { path = "../../crates/muse-mail" }
 muse-local-link = { path = "../../crates/muse-local-link" }
 muse-local-tools = { path = "../../crates/muse-local-tools" }
 muse-tasks = { path = "../../crates/muse-tasks" }

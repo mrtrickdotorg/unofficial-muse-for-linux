@@ -41,12 +41,13 @@ export function Search({
   onOpenThread,
 }: { initialQuery?: string; onOpenThread?: (id: string) => void } = {}) {
   const boot = window.__MUSE_BOOT__;
-  const [data, setData] = useState<SearchSnapshot | null>(
-    boot && "query" in boot ? boot : null,
-  );
-  const [query, setQuery] = useState(
-    boot && "query" in boot ? boot.query : (initialQuery ?? ""),
-  );
+  // The search document is the one carrying `query` and `total` without a
+  // memory payload's `sentence`: a memory document also has `query`, and a
+  // library document also has `total`, so neither key alone identifies it.
+  const searchBoot: SearchSnapshot | null =
+    boot && "query" in boot && "total" in boot && !("sentence" in boot) ? boot : null;
+  const [data, setData] = useState<SearchSnapshot | null>(searchBoot);
+  const [query, setQuery] = useState(searchBoot ? searchBoot.query : (initialQuery ?? ""));
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

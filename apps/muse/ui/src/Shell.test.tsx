@@ -71,6 +71,30 @@ const settings: SettingsSnapshot = {
 const answer = (command: string) => {
   if (command === "chat.snapshot") return { ok: true, ...chat };
   if (command === "settings.snapshot") return { ok: true, ...settings };
+  if (command === "notes.snapshot") {
+    return {
+      ok: true,
+      page: "notes",
+      rows: [
+        {
+          id: 1,
+          title: "Trip plan",
+          preview: "Ferry at 09:00",
+          updated: "2026-11-27 09:15 UTC",
+          chars: 20,
+        },
+      ],
+      loaded: true,
+      busy: false,
+      error: null,
+      selected: null,
+      opening: false,
+      openError: null,
+      armedDelete: null,
+      sentence: "1 note(s).",
+      detailSentence: "No note is open. Write one above, or choose a note from the list.",
+    };
+  }
   if (command === "shell.snapshot") {
     // The shell asks its own state once it has mounted: the boot it painted,
     // unless the test answers with a newer payload for itself.
@@ -137,6 +161,24 @@ describe("the web shell", () => {
     );
     // The page it replaced is gone, not stacked underneath.
     expect(screen.queryByText("hello from the shell")).not.toBeInTheDocument();
+  });
+
+  // The shell mounts the Notes component itself, not a shell-shaped copy: the
+  // page's own heading, editor and rows come from its own snapshot.
+  it("mounts the real Notes page and asks the app for its snapshot", async () => {
+    window.__MUSE_BOOT__ = shell({ pages: [{ name: "notes", title: "Notes" }] });
+    const commands = installChannel(answer);
+
+    render(<Shell />);
+
+    expect(await screen.findByRole("heading", { name: "Notes", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(commands).toContain("notes.snapshot"));
+    expect(screen.getByLabelText("Note title")).toBeInTheDocument();
+    expect(await screen.findByText("Trip plan")).toBeInTheDocument();
+    expect(within(pageList()).getByRole("button", { name: "Notes" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   // Upcoming is its own surface, so its rail glyph is its own too: a page that

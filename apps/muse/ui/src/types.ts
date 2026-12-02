@@ -83,6 +83,205 @@ export type SearchSnapshot = {
   error?: string | null;
 };
 
+// One memory hit as both windows paint it: the service's own address (the only
+// string `memory.get` accepts), the passage's words, and the source the hit
+// named.
+export type MemoryRow = {
+  memory_uri: string;
+  text: string;
+  source: string;
+};
+
+// One opened passage. `found: false` is the service's answer about an address
+// it no longer holds, so `reason` is data the page prints rather than an error.
+export type MemoryEntryView = {
+  memory_uri: string;
+  found: boolean;
+  text: string;
+  source: string;
+  reason?: string | null;
+};
+
+// The memory read as both windows hold it: the query, the ranked hits, the one
+// opened passage, and the native page's own sentence for all three.
+export type MemorySnapshot = {
+  query: string;
+  rows: MemoryRow[];
+  recognized: number;
+  skipped: number;
+  loaded: boolean;
+  searching: boolean;
+  error?: string | null;
+  entry?: MemoryEntryView | null;
+  sentence: string;
+};
+
+// One event on the agenda the calendar connector read.
+export type CalendarRow = {
+  title: string;
+  when: string;
+  calendar: string;
+};
+
+// One calendar discovery named, as the picker offers it.
+export type CalendarChoice = {
+  name: string;
+  path: string;
+};
+
+// An event creation staged in the app's own memory, before any request exists.
+export type CalendarStage = {
+  title: string;
+  when: string;
+  calendar: string;
+  // The exact calendar path the approving PUT targets.
+  calendar_path: string;
+};
+
+// The calendar page as both windows hold it. No field can carry the session's
+// password: the app keeps that in process memory and never answers it back.
+export type CalendarSnapshot = {
+  host: string;
+  port: number;
+  username: string;
+  path: string;
+  linked: boolean;
+  rows: CalendarRow[];
+  calendars: number;
+  unread: number;
+  loaded: boolean;
+  busy: boolean;
+  error?: string | null;
+  // The calendars the last read named, and the path the picker holds.
+  choices?: CalendarChoice[];
+  selected?: string;
+  staged?: CalendarStage | null;
+  added?: string | null;
+  // The presses' own refusals, kept apart from `error` (the agenda read).
+  stageError?: string | null;
+  addError?: string | null;
+  sentence: string;
+};
+
+// One message header from the inbox.
+export type MailRow = {
+  from: string;
+  subject: string;
+  date: string;
+  uid: number;
+};
+
+// One message's real plain-text body, as the crate fetched it.
+export type MailBody = {
+  uid: number;
+  from: string;
+  subject: string;
+  text: string;
+  bytes: number;
+  truncated: boolean;
+};
+
+// A message staged in memory, before any socket opens.
+export type MailStage = {
+  to: string;
+  subject: string;
+  body: string;
+  bytes: number;
+};
+
+// The mail page as both windows hold it, with the same rule about passwords.
+export type MailSnapshot = {
+  host: string;
+  port: number;
+  username: string;
+  linked: boolean;
+  rows: MailRow[];
+  inbox: string;
+  loaded: boolean;
+  busy: boolean;
+  error?: string | null;
+  // The opened message, kept apart from the inbox read's failure so "the body
+  // could not be read" never reads as "no mail".
+  body?: MailBody | null;
+  opening?: boolean;
+  openError?: string | null;
+  bodySentence?: string;
+  staged?: MailStage | null;
+  sent?: string | null;
+  // The presses' own refusals, kept apart from `error` (the inbox read).
+  stageError?: string | null;
+  sendError?: string | null;
+  sentence: string;
+};
+
+// One contact as the CardDAV listing returned it: the card's own name, first
+// address and organization, plus the href that opens it.
+export type ContactRow = {
+  name: string;
+  email: string;
+  organization: string;
+  href: string;
+};
+
+// One contact's real fields, as the vCard carried them.
+export type ContactCard = {
+  href: string;
+  uid: string;
+  name: string;
+  emails: string[];
+  phones: string[];
+  organization: string;
+  title: string;
+  note: string;
+};
+
+// One address book the service named.
+export type ContactsBook = {
+  name: string;
+  path: string;
+};
+
+// The contacts page as both windows hold it. No field can carry the session's
+// password: the app keeps that in process memory and never answers it back.
+// One card staged in memory: the fields typed, and the address book the
+// approving PUT will write to.
+export type ContactStage = {
+  name: string;
+  email: string;
+  phone: string;
+  book: string;
+  book_path: string;
+};
+
+export type ContactsSnapshot = {
+  host: string;
+  port: number;
+  username: string;
+  path: string;
+  linked: boolean;
+  books: ContactsBook[];
+  rows: ContactRow[];
+  unread: number;
+  loaded: boolean;
+  busy: boolean;
+  error?: string | null;
+  // The opened card, kept apart from the listing's failure so a card that
+  // could not be read never reads as "no contacts".
+  detail?: ContactCard | null;
+  opening?: boolean;
+  openError?: string | null;
+  // The book a staged card is created in, and the card itself before
+  // approval: nothing leaves the process until Add contact is pressed.
+  selected?: string;
+  staged?: ContactStage | null;
+  added?: string | null;
+  // The presses' own refusals, kept apart from `error` (the books read).
+  stageError?: string | null;
+  addError?: string | null;
+  sentence: string;
+  detailSentence?: string;
+};
+
 // One Feed card: the native page's own meta line, relative time, action
 // label and graphic rule. `widget_html` is service markup for the card's
 // frame; `widget_text` is the extracted text the native page falls back to.
@@ -106,10 +305,60 @@ export type FeedCard = {
 export type FeedSnapshot = {
   cards: FeedCard[];
   prompt: string;
+  prompt_id?: string;
   status: string;
   total: number;
   loaded: boolean;
   error?: string | null;
+};
+
+// One result of the Feed's own search: the unit the service matched, with
+// the fields its card prints and nothing it did not send.
+export type FeedSearchUnit = {
+  unit_id: string;
+  title: string;
+  kicker: string;
+  body_md: string;
+  category: string;
+  emoji: string;
+  edition_kind: string;
+  edition_local_date: string;
+  seen: boolean;
+  origin: string;
+};
+
+// The search's answer: the query the app ran and the units it matched. A
+// refusal rejects with a sentence instead.
+export type FeedSearchAnswer = {
+  query: string;
+  units: FeedSearchUnit[];
+};
+
+// One unit read on its own: the fields the bridge projects for `feed.unit`.
+// The service's markup, icon URL and ids stay on the native side; the body is
+// plain text here.
+export type FeedUnitDetail = {
+  unit_id: string;
+  title: string;
+  kicker: string;
+  body_md: string;
+  category: string;
+  emoji: string;
+  edition_kind: string;
+  edition_local_date: string;
+  position: number;
+  seen: boolean;
+  origin: string;
+  why: string;
+  attachment_kind: string;
+  image_url: string;
+  social_source_name: string;
+  social_source_icon_url: string;
+};
+
+// The unit read's answer. A refusal rejects with a sentence instead.
+export type FeedUnitAnswer = {
+  unit: FeedUnitDetail;
 };
 
 // One Threads row: the group header, the snippet-and-clock line and the
@@ -291,12 +540,67 @@ export type SettingsPolicy = {
   note?: string | null;
 };
 
-// The Settings surface as this window opens it: three things the page cannot
+// One voice as Muse lists it: the service's own words, projected per voice.
+// Nothing here is a choice the window can act on -- it is read-only.
+export type SettingsVoiceRow = {
+  id: string;
+  name: string;
+  description: string;
+  gender: string;
+  accent: string;
+  tone: string;
+};
+
+// One suggested voice: the service names an id and a name, nothing more.
+export type SettingsVoiceSuggestion = {
+  id: string;
+  name: string;
+};
+
+// The voice the account has now, as the service reports it. `source` reads
+// "stored" in an answered read: the strip is the account's own state.
+export type SettingsVoiceCurrent = {
+  voice_id: string;
+  voice_name: string;
+  sample_line: string;
+  source: string;
+};
+
+// The read-only voice inventory. Empty rows with loaded:false mean the app has
+// not read the service yet, never that the account has no voices.
+export type SettingsVoices = {
+  loaded: boolean;
+  voices: SettingsVoiceRow[];
+  suggested: SettingsVoiceSuggestion[];
+  current: SettingsVoiceCurrent | null;
+  note: string | null;
+};
+
+// One payment method the account's wallet names (`wallet.get`). The service
+// nests this list under `result`; the app's own read projects the three fields
+// a row needs, so the page never paints a raw wallet payload.
+export type BillingMethod = {
+  name: string;
+  method: string;
+  credentials: string[];
+};
+
+// The answer to this page's own billing read: the rows and the app's sentence,
+// which is the same string the native Settings page prints.
+export type BillingAnswer = {
+  payment_methods: BillingMethod[];
+  sentence: string;
+};
+
+// The Settings surface as this window opens it: four things the page cannot
 // read on its own.
 export type SettingsSnapshot = {
   link: SettingsLink;
   updates: SettingsUpdates;
   policy: SettingsPolicy;
+  // Optional only for a fixture that predates the picker: the native payload
+  // always carries it, and a snapshot without one paints "not read yet".
+  voices?: SettingsVoices;
 };
 
 // One granted folder as the Local host page shows it: the native row's own
@@ -408,6 +712,120 @@ export type ShellPage = { name: string; title: string };
 // sidebar prints for it, and whether it is the open thread.
 export type HistoryRow = { id: string; text: string; current: boolean };
 
+// One row of the Notes listing: the title and the note's first line, as the
+// store answered.
+export type NoteRow = {
+  id: number;
+  title: string;
+  preview: string;
+  updated: string;
+  chars: number;
+};
+
+// One note as the detail pane shows it.
+export type NoteView = {
+  id: number;
+  title: string;
+  body: string;
+  updated: string;
+};
+
+// The Notes page: the app's own file. There is no host, user or password here
+// because notes are local. `selected` and `openError` belong to the detail
+// pane, so an empty notebook and a note that could not be read stay apart.
+export type NotesSnapshot = {
+  rows: NoteRow[];
+  loaded: boolean;
+  busy: boolean;
+  error: string | null;
+  selected: NoteView | null;
+  opening: boolean;
+  openError: string | null;
+  armedDelete: number | null;
+  sentence: string;
+  detailSentence: string;
+};
+
+// One entry in the account's activity log, as the app projects it: the
+// service's own words, with no field the page does not print.
+export type ActivityEntry = {
+  timestamp: string;
+  type: string;
+  title: string;
+  status_title: string;
+  subtitle: string;
+  status: string;
+  task_label: string;
+};
+
+// One day of the log: its date, the service's own count, and the entries it
+// sent. `loaded` separates an unread log from an empty one.
+export type ActivityDay = {
+  date: string;
+  count: number;
+  activities: ActivityEntry[];
+};
+
+export type ActivitySnapshot = {
+  loaded: boolean;
+  days: ActivityDay[];
+  note: string | null;
+};
+
+// One connector Muse's account offers, as Settings -> Connectors lists it.
+export type ConnectorRow = {
+  id: string;
+  name: string;
+  description: string;
+  management_kind: string;
+  state: string;
+  needs_reauth: boolean;
+  is_custom: boolean;
+  supports_multiple_accounts: boolean;
+};
+
+// One connector this account registered itself (`custom_connectors.list`).
+export type CustomConnector = {
+  name: string;
+  hosts: string[];
+  schema: string;
+  mode: string;
+  connected: boolean;
+  disabled: boolean;
+};
+
+// One permission method inside a connector's group.
+export type ConnectorMethod = {
+  key: string;
+  label: string;
+  mode: string;
+  mode_options: string[];
+};
+
+export type ConnectorGroup = { label: string; methods: ConnectorMethod[] };
+export type ConnectorSection = { label: string; groups: ConnectorGroup[] };
+
+// What a connect press would open: the service's own action, never a URL the
+// page composed.
+export type ConnectorAction = { type: string; url: string | null };
+
+// One connector's detail: its own fields, its connect action and the
+// permissions the service would ask about.
+export type ConnectorDetail = {
+  connector: ConnectorRow;
+  action: ConnectorAction | null;
+  sections: ConnectorSection[];
+};
+
+// The Connectors surface as the app holds it: the account's list, the custom
+// connectors, and whether either has been read.
+export type ConnectorsSnapshot = {
+  loaded: boolean;
+  connectors: ConnectorRow[];
+  custom: CustomConnector[];
+  note: string | null;
+};
+
 // The shell's own payload: the page list, the account and build stamp the
 // native drawer carries, and its History rows. Null History means the app's
 // read of the listing failed -- unread, never an empty account. Page data is
@@ -450,7 +868,14 @@ export type Boot =
   | (ThreadsSnapshot & { page?: "threads" })
   | (FeedSnapshot & { page?: "feed" })
   | (SearchSnapshot & { page?: "search" })
+  | (MemorySnapshot & { page?: "memory" })
+  | (CalendarSnapshot & { page?: "calendar" })
+  | (MailSnapshot & { page?: "mail" })
+  | (ContactsSnapshot & { page?: "contacts" })
+  | (NotesSnapshot & { page?: "notes" })
   | (SettingsSnapshot & { page?: "settings" })
+  | (ActivitySnapshot & { page?: "activity" })
+  | (ConnectorsSnapshot & { page?: "connectors" })
   | (LocalHostSnapshot & { page?: "localhost" })
   | (ShellSnapshot & { page?: "shell" })
   | (SigninSnapshot & { page?: "signin" })

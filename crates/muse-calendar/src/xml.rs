@@ -93,6 +93,18 @@ fn tokenize(xml: &str) -> Result<Vec<(bool, String, String)>, XmlError> {
                 i = end;
                 continue;
             }
+            // A CDATA section is character data, not markup: several CalDAV
+            // servers carry the event there, and treating it as a tag would
+            // silently drop the event instead of reading it.
+            if xml[i..].starts_with("<![CDATA[") {
+                let end = xml[i..].find("]]>").ok_or_else(bad)? + i;
+                let text = &xml[i + 9..end];
+                if !text.trim().is_empty() {
+                    toks.push((false, String::new(), text.to_string()));
+                }
+                i = end + 3;
+                continue;
+            }
             let end = xml[i..].find('>').ok_or_else(bad)? + i;
             let mut tag = xml[i + 1..end].trim().to_string();
             let mut close = false;
@@ -298,5 +310,27 @@ mod tests {
     #[test]
     fn rejects_truncated_xml() {
         assert!(responses("<D:multistatus><D:response>").is_err());
+    }
+
+    #[test]
+    fn reads_an_event_that_arrives_in_a_cdata_section() {
+        let xml = r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+            <D:response><D:href>/h/standup.ics</D:href><D:propstat><D:prop>
+            <C:calendar-data><![CDATA[BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:standup-1
+SUMMARY:Standup
+END:VEVENT
+END:VCALENDAR
+]]></C:calendar-data>
+            </D:prop></D:propstat></D:response></D:multistatus>"#;
+        let r = responses(xml).unwrap();
+        let data = r[0]
+            .calendar_data
+            .clone()
+            .expect("the event is carried through");
+        assert!(data.contains("SUMMARY:Standup"), "{data}");
+        assert!(data.starts_with("BEGIN:VCALENDAR"));
     }
 }

@@ -28,7 +28,9 @@ MAX_RESPONSE = 4 * 1024 * 1024
 # Requests whose upstream calls are cheap only on a reused connection. One
 # handshake costs 1.5-2.2s and a call on an open connection ~0.1s, so these are
 # the operations where the reuse pays for itself.
-SHARED_GATEWAY_OPS = frozenset({"send", "watch", "tasks", "delete_task", "tasks_run", "scoped_update", "chat_delete", "message_react", "space_share", "start_session", "session_op", "idea_execute", "idea_engagement", "idea_feedback", "feed_react", "feed_unit_delete", "feed_prompt_update", "artifact_pin", "file_delete", "goal_delete", "goal_rename", "goal_set_complete", "goal_get", "goal_create", "goal_add_subgoal", "goals_tracking", "idea_detail", "mark_seen", "space_unshare", "space_delete", "attach_probe", "send_images"})
+SHARED_GATEWAY_OPS = frozenset({"send", "watch", "tasks", "delete_task", "tasks_run", "scoped_update", "chat_delete", "message_react", "space_share", "start_session", "session_op", "idea_execute", "idea_engagement", "idea_feedback", "feed_react", "feed_unit_delete", "feed_prompt_update",
+                   "feed_unit_tap", "feed_units_seen", "feed_prompts_delete",
+                   "feed_regenerate", "feed_reorder", "artifact_pin", "file_delete", "goal_delete", "goal_rename", "goal_set_complete", "goal_get", "goal_create", "goal_add_subgoal", "goals_tracking", "idea_detail", "mark_seen", "space_unshare", "space_delete",                    "space_save", "space_saved_delete", "connector_disconnect", "custom_connector_delete", "attach_probe", "send_images"})
 
 # The session mutations the recorded route table names, with the
 # body shapes its own consumer sends (docs/PROTOCOL.md in the pin):
@@ -691,6 +693,23 @@ def validate_reply_to(request):
         raise BridgeFailure("invalid_request")
 
 
+SYSTEM_READ_ROUTES = (
+    "chat.history",
+    "config.get",
+    "vm.health",
+    "vm.enrollment_health",
+    "messenger.fb-check",
+    "messenger.pin_status",
+    "podcasts.episodes.list",
+    "podcasts.feed.get",
+    "feed.infinite",
+    "redteam.mocks.get",
+    "redteam.sidecar.tail",
+    "check",
+    "wallet.get",
+)
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise BridgeFailure("invalid_request")
@@ -749,15 +768,54 @@ def validate_request(request):
                "space_share": {"slug", "share_type", "disclosure_confirmation"},
                "space_unshare": {"slug"},
                "space_delete": {"slug"},
+               "space_save": {"slug"},
+               "space_saved_delete": {"slug"},
                "space_export": {"slug"},
+               "space_share_status": {"slug"},
+               "space_share_review": {"slug"},
+               "space_cvm_render": {"slug"},
+               "space_share_fix": {"slug"},
+               "connector_disconnect": {"connector_id"},
+               "custom_connector_delete": {"name"},
+               "onboarding_state": set(),
+               "onboarding_identity": set(),
+               "onboarding_questions": set(),
+               "onboarding_tasks": set(),
+               "onboarding_variants": set(),
+               "chat_themes": set(),
+               "system_read": {"route"},
+               "ideas_reset": set(),
+               "onboarding_reset": set(),
+               "onboarding_complete": set(),
+               "memory_consolidate": set(),
+               "memory_reindex": set(),
+               "chat_theme_set": {"theme_id"},
+               "invite_badge_seen": {"badge_version"},
+               "product_training_set": {"training_enabled"},
+               "chat_unread": set(),
+               "channels_status": set(),
+               "billing": set(),
+               "invite_badge": set(),
+               "product_improvements": set(),
                "memory_search": {"query"},
                "memory_get": {"memory_uri"},
                "search": {"query"},
                "tasks": set(),
+               "voices": set(),
+               "activity_log": set(),
+               "connectors": set(),
+               "connector_detail": {"id"},
                "artifacts": {"cursor", "seen_refs"},
                "ideas": set(),
                "goals": set(),
                "feed": set(),
+               "feed_search": {"q"},
+               "feed_unit": {"unit_id"},
+               "feed_unit_tap": {"unit_id", "kind"},
+               "feed_units_seen": {"unit_ids"},
+               "feed_prompts_delete": {"prompt_id"},
+               "feed_regenerate": set(),
+               "feed_reorder": {"unit_id", "position", "prompt_id"},
                "send": {"thread", "message", "reply_to", "device_id",
                         "expect_vm_id", "expect_identity_name"},
                "send_images": {"thread", "message", "images", "reply_to",
@@ -1193,13 +1251,29 @@ def validate_request(request):
             if (not isinstance(uri, str) or not uri.startswith("memory://")
                     or not 1 <= len(uri) <= 2048 or "\x00" in uri):
                 raise BridgeFailure("invalid_request")
-    if op in ("space_share", "space_unshare", "space_delete", "space_export"):
+    if op in ("space_share", "space_unshare", "space_delete", "space_save",
+              "space_saved_delete", "space_export", "space_share_status",
+              "space_share_review", "space_cvm_render", "space_share_fix"):
         # The slug is the service's own, taken from the Library
         # listing's open target; it is one path segment, so a
         # slash would be aiming the route somewhere else.
         slug = request.get("slug")
         if (not isinstance(slug, str) or not 1 <= len(slug) <= 256
                 or "\x00" in slug or "/" in slug):
+            raise BridgeFailure("invalid_request")
+    if op == "custom_connector_delete":
+        # A custom connector's name, as its own list published it
+        # (`custom.<slug>`).
+        name = request.get("name")
+        if (not isinstance(name, str) or not 1 <= len(name) <= 256
+                or "\x00" in name):
+            raise BridgeFailure("invalid_request")
+    if op == "connector_disconnect":
+        # The connector id is the service's own from `connectors.list`;
+        # it is one path segment, so a slash would aim elsewhere.
+        connector_id = request.get("connector_id")
+        if (not isinstance(connector_id, str) or not 1 <= len(connector_id) <= 256
+                or "\x00" in connector_id or "/" in connector_id):
             raise BridgeFailure("invalid_request")
     if op == "space_share":
         # The web's own share dialog always names a share_type
@@ -1261,6 +1335,74 @@ def validate_request(request):
         if (not isinstance(reaction, str) or not 1 <= len(reaction) <= 16
                 or any(ord(c) < 32 for c in reaction)):
             raise BridgeFailure("invalid_request")
+    if op == "feed_search":
+        # A search is a query string the user typed: trimmed, bounded, and
+        # free of control characters. The service rejects an empty q itself
+        # (400 "feed search needs `q` or `category`"), so an empty one is
+        # refused here -- before a gateway exists.
+        query = request.get("q")
+        if (not isinstance(query, str) or not query.strip()
+                or len(query.strip()) > 200
+                or any(ord(c) < 32 for c in query)):
+            raise BridgeFailure("invalid_request")
+    if op == "feed_unit_tap":
+        # The tap kind is the enum the service itself named when an
+        # invalid kind was refused (Dec 2, 2026): unknown values are
+        # rejected here, before a gateway exists.
+        unit_id = request.get("unit_id")
+        if (not isinstance(unit_id, str) or not 1 <= len(unit_id) <= 128
+                or re.fullmatch(r"[A-Za-z0-9_.:-]+", unit_id) is None
+                or "\x00" in unit_id):
+            raise BridgeFailure("invalid_request")
+        if request.get("kind") not in FEED_TAP_KINDS:
+            raise BridgeFailure("invalid_request")
+    if op == "feed_units_seen":
+        # Seen markers: the service's own params are unit_ids (or
+        # views), and the ids must look like the listing's.
+        unit_ids = request.get("unit_ids")
+        if not isinstance(unit_ids, list) or not 1 <= len(unit_ids) <= 50:
+            raise BridgeFailure("invalid_request")
+        for unit_id in unit_ids:
+            if (not isinstance(unit_id, str)
+                    or not 1 <= len(unit_id) <= 128
+                    or re.fullmatch(r"[A-Za-z0-9_.:-]+", unit_id) is None
+                    or "\x00" in unit_id):
+                raise BridgeFailure("invalid_request")
+    if op == "feed_reorder":
+        # The service's own parameter names, from its validation refusal
+        # (Dec 2, 2026): unit_id, position, prompt_id. The prompt id is
+        # optional; an unknown field is refused here rather than sent.
+        unit_id = request.get("unit_id")
+        if (not isinstance(unit_id, str) or not 1 <= len(unit_id) <= 128
+                or re.fullmatch(r"[A-Za-z0-9_.:-]+", unit_id) is None
+                or "\x00" in unit_id):
+            raise BridgeFailure("invalid_request")
+        position = request.get("position")
+        if not isinstance(position, int) or isinstance(position, bool) \
+                or not 0 <= position <= 10_000:
+            raise BridgeFailure("invalid_request")
+        if "prompt_id" in request:
+            prompt_id = request.get("prompt_id")
+            if (not isinstance(prompt_id, str)
+                    or not 1 <= len(prompt_id) <= 128
+                    or re.fullmatch(r"[A-Za-z0-9_.:-]+", prompt_id) is None):
+                raise BridgeFailure("invalid_request")
+    if op == "feed_prompts_delete":
+        # A path-only DELETE: the id names the prompt, no body.
+        prompt_id = request.get("prompt_id")
+        if (not isinstance(prompt_id, str) or not 1 <= len(prompt_id) <= 128
+                or re.fullmatch(r"[A-Za-z0-9_.:-]+", prompt_id) is None
+                or "\x00" in prompt_id):
+            raise BridgeFailure("invalid_request")
+    if op == "feed_unit":
+        # One unit's detail, named by the id the feed listing published.
+        # Bounded and character-checked before a gateway exists, so a page
+        # cannot use this read to probe arbitrary paths.
+        unit_id = request.get("unit_id")
+        if (not isinstance(unit_id, str) or not 1 <= len(unit_id) <= 128
+                or re.fullmatch(r"[A-Za-z0-9_.:-]+", unit_id) is None
+                or "\x00" in unit_id):
+            raise BridgeFailure("invalid_request")
     if op == "session_op":
         # Same rule: the id comes from the session listing the
         # service published, the kind from the recorded route table,
@@ -1280,6 +1422,15 @@ def validate_request(request):
                     or len(title) > 300 or "\x00" in title):
                 raise BridgeFailure("invalid_request")
         elif title is not None:
+            raise BridgeFailure("invalid_request")
+    if op == "connector_detail":
+        # The id comes from the held connector listing, never from a page
+        # that made one up: lower-case ids with dots, dashes and underscores
+        # are what the service publishes.
+        connector_id = request.get("id")
+        if (not isinstance(connector_id, str) or not 1 <= len(connector_id) <= 128
+                or re.fullmatch(r"[a-z0-9_.-]+", connector_id) is None
+                or "\x00" in connector_id):
             raise BridgeFailure("invalid_request")
     if op == "send":
         message = request.get("message")
@@ -2245,8 +2396,8 @@ def sentinel_gateway(config):
 
 
 ARTIFACT_FIELDS = ("artifact_ref", "title", "kind", "format", "status", "placement",
-                   "path", "target_kind", "slug", "updated_at_ms", "pinned",
-                   "can_open", "can_share")
+                   "path", "target_kind", "slug", "saved_space", "updated_at_ms",
+                   "pinned", "can_open", "can_share")
 
 
 def artifact_rows(payload):
@@ -2296,6 +2447,14 @@ def artifact_rows(payload):
             "path": optional_text(target.get("path")),
             "target_kind": optional_text(target.get("kind")),
             "slug": optional_text(target.get("slug")),
+            # A saved (bookmarked) space is the node whose own `source`
+            # says so; the listing's live space nodes carry
+            # `source: "space"`. Nothing here guesses from ownership or
+            # placement, so a listing that never marks one shows no
+            # saved-delete control rather than aiming a delete at a
+            # space the reader owns.
+            "saved_space": optional_text(node.get("source"))
+            in ("saved_space", "saved"),
             "updated_at_ms": updated if isinstance(updated, int)
             and not isinstance(updated, bool) else None,
             "pinned": node.get("is_pinned") is True,
@@ -2897,6 +3056,16 @@ def _feed_extras(unit):
     hero = optional_text(attachment.get("hero_image_url"))
     if hero and hero.startswith(("https://", "http://")):
         extras["image_url"] = hero[:2000]
+    # A hero_image attachment also names the social post it came from
+    # and that source's icon. The reference client renders both from
+    # these payload fields rather than fetching a route, so they ride
+    # along with the card.
+    source_name = content_text(attachment.get("social_source_name"))
+    if source_name:
+        extras["social_source_name"] = source_name[:80]
+    source_icon = optional_text(attachment.get("social_source_icon_url"))
+    if source_icon and source_icon.startswith(("https://", "http://")):
+        extras["social_source_icon_url"] = source_icon[:2000]
     widget_html = attachment.get("widget_html")
     if isinstance(widget_html, str) and widget_html.strip():
         text = _widget_text(widget_html)
@@ -2916,6 +3085,11 @@ def _feed_extras(unit):
         extras["stamp"] = stamp
     return extras
 
+
+FEED_TAP_KINDS = frozenset({
+    # The enum the service named when it refused an unknown kind.
+    "tap_image", "tap_video", "tap_social_source", "tap_link", "tap_info",
+})
 
 _IDEAS_PROBED = False
 
@@ -3111,6 +3285,7 @@ def _feed_prompt_info(gateway):
             info["feed_prompt"] = {
                 "text": text[:2000] if text else None,
                 "enabled": bool(prompt.get("enabled", False)),
+                "prompt_id": (optional_text(prompt.get("prompt_id")) or "")[:128],
             }
     except Exception:
         pass
@@ -3126,6 +3301,337 @@ def _feed_prompt_info(gateway):
     except Exception:
         pass
     return info
+
+
+ACTIVITY_DAY_LIMIT = 60
+ACTIVITY_ROW_LIMIT = 200
+ACTIVITY_TEXT_LIMIT = 500
+
+
+CONNECTOR_LIMIT = 300
+CUSTOM_CONNECTOR_LIMIT = 100
+CONNECTOR_HOST_LIMIT = 20
+CONNECTOR_TEXT_LIMIT = 500
+CONNECTOR_SECTION_LIMIT = 20
+CONNECTOR_GROUP_LIMIT = 50
+CONNECTOR_METHOD_LIMIT = 200
+PERMISSION_MODES = frozenset({"allow", "ask", "deny"})
+
+
+def _connector_result(payload):
+    """The body a connector route answered, with or without the envelope."""
+    if not isinstance(payload, dict):
+        return {}
+    result = payload.get("result")
+    return result if isinstance(result, dict) else payload
+
+
+def _connector_text(value, limit=CONNECTOR_TEXT_LIMIT):
+    """One projected string, capped: no icon URL, token or unknown key travels."""
+    text = content_text(value)
+    if text is None:
+        return ""
+    return text[:limit]
+
+
+def connector_row(row):
+    """One connector in the Settings page's own vocabulary.
+
+    The live probe (Dec 2, 2026) answered connectors.list with 177 rows of
+    {id, name, description, icon, icon_url, supports_multiple_accounts,
+    is_custom, management_kind, needs_reauth, state, consent}. Only the eight
+    fields the page shows are kept; icon URLs and consent copy stay here. A
+    row with no id or no name is skipped rather than invented.
+    """
+    if not isinstance(row, dict):
+        return None
+    connector_id = _connector_text(row.get("id"), 128)
+    name = _connector_text(row.get("name"), 200)
+    if not connector_id or not name:
+        return None
+    return {
+        "id": connector_id,
+        "name": name,
+        "description": _connector_text(row.get("description")),
+        "management_kind": _connector_text(row.get("management_kind"), 64),
+        "state": _connector_text(row.get("state"), 64),
+        "needs_reauth": row.get("needs_reauth") is True,
+        "is_custom": row.get("is_custom") is True,
+        "supports_multiple_accounts": row.get("supports_multiple_accounts") is True,
+    }
+
+
+def connector_catalog(payload):
+    """Project connectors.list: bounded rows, service order, no invention."""
+    rows = _connector_result(payload).get("connectors")
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        projected = connector_row(row)
+        if projected is None:
+            continue
+        out.append(projected)
+        if len(out) >= CONNECTOR_LIMIT:
+            break
+    return out
+
+
+def custom_connector_rows(payload):
+    """Project custom_connectors.list: name, hosts, schema, mode and two flags.
+
+    A custom connector's hosts are the only network fact the page shows; the
+    list is capped at 100 rows and 20 hosts of 200 characters each.
+    """
+    rows = _connector_result(payload).get("connectors")
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = _connector_text(row.get("name"), 200)
+        if not name:
+            continue
+        hosts = []
+        raw_hosts = row.get("hosts")
+        for host in raw_hosts if isinstance(raw_hosts, list) else []:
+            text = _connector_text(host, 200)
+            if not text:
+                continue
+            hosts.append(text)
+            if len(hosts) >= CONNECTOR_HOST_LIMIT:
+                break
+        out.append({
+            "name": name,
+            "hosts": hosts,
+            "schema": _connector_text(row.get("schema"), 64),
+            "mode": _connector_text(row.get("mode"), 64),
+            "connected": row.get("connected") is True,
+            "disabled": row.get("disabled") is True,
+        })
+        if len(out) >= CUSTOM_CONNECTOR_LIMIT:
+            break
+    return out
+
+
+def connector_action(payload):
+    """Project connect_info's `action`: a type and, only for http(s), a url.
+
+    The live probe answered {action: {type: "oauth", url: "https://..."}}; the
+    URL is how 14.1 starts a sign-in, so it travels only when it is a plain
+    http(s) address, bounded at 4000 characters.
+    """
+    action = _connector_result(payload).get("action")
+    if not isinstance(action, dict):
+        return None
+    kind = _connector_text(action.get("type"), 64)
+    if not kind:
+        return None
+    out = {"type": kind, "url": ""}
+    url = action.get("url")
+    if (isinstance(url, str) and len(url) <= 4000
+            and url.startswith(("https://", "http://"))):
+        out["url"] = url
+    return out
+
+
+def connector_sections(payload):
+    """Project permissions: sections of groups of methods, bounded.
+
+    The page names the service's own permission labels and the mode each
+    method is in; a mode option outside the three the service uses is
+    dropped, and so is any method with no key.
+    """
+    sections = _connector_result(payload).get("sections")
+    out = []
+    for section in sections if isinstance(sections, list) else []:
+        if not isinstance(section, dict):
+            continue
+        groups = []
+        raw_groups = section.get("groups")
+        for group in raw_groups if isinstance(raw_groups, list) else []:
+            if not isinstance(group, dict):
+                continue
+            methods = []
+            raw_methods = group.get("methods")
+            for method in raw_methods if isinstance(raw_methods, list) else []:
+                if not isinstance(method, dict):
+                    continue
+                key = _connector_text(method.get("key"), 128)
+                if not key:
+                    continue
+                options = []
+                raw_options = method.get("mode_options")
+                for option in raw_options if isinstance(raw_options, list) else []:
+                    if isinstance(option, str) and option in PERMISSION_MODES:
+                        options.append(option)
+                    if len(options) >= 8:
+                        break
+                methods.append({
+                    "key": key,
+                    "label": _connector_text(method.get("label"), 200),
+                    "mode": _connector_text(method.get("mode"), 32),
+                    "mode_options": options,
+                })
+                if len(methods) >= CONNECTOR_METHOD_LIMIT:
+                    break
+            groups.append({
+                "label": _connector_text(group.get("label"), 200),
+                "methods": methods,
+            })
+            if len(groups) >= CONNECTOR_GROUP_LIMIT:
+                break
+        out.append({
+            "label": _connector_text(section.get("label"), 200),
+            "groups": groups,
+        })
+        if len(out) >= CONNECTOR_SECTION_LIMIT:
+            break
+    return out
+
+
+def _activity_result(payload):
+    """The body activity.list answered, with or without the envelope."""
+    if not isinstance(payload, dict):
+        return {}
+    result = payload.get("result")
+    return result if isinstance(result, dict) else payload
+
+
+def _activity_text(value):
+    """One projected string, capped so a runaway payload cannot fill a
+    window. The service's own words; no details, ids or tokens travel."""
+    text = content_text(value)
+    if text is None:
+        return ""
+    if len(text) > ACTIVITY_TEXT_LIMIT:
+        text = text[:ACTIVITY_TEXT_LIMIT]
+    return text
+
+
+def activity_days(payload):
+    """Project activity.list for the read-only Activity log.
+
+    The live probe (Dec 2, 2026) answered
+    {ok, result: {days: [{date, count, activities: [{timestamp, type,
+    title, status_title, subtitle, status, task_label, details,
+    message_id, ...}]}]}}. One row per day with the service's own count,
+    one row per activity with the page's whole vocabulary; details,
+    message ids and anything unknown stay here. A day with no date is
+    skipped, an activity with neither title nor status title is skipped,
+    and the whole answer is bounded (60 days, 200 activities per day).
+    """
+    days = _activity_result(payload).get("days")
+    out = []
+    for day in days if isinstance(days, list) else []:
+        if not isinstance(day, dict):
+            continue
+        date = optional_text(day.get("date"))
+        if not date or len(date) > 32:
+            continue
+        rows = day.get("activities")
+        activities = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            title = _activity_text(row.get("title"))
+            status_title = _activity_text(row.get("status_title"))
+            if not title and not status_title:
+                continue
+            activities.append({
+                "timestamp": _activity_text(row.get("timestamp")),
+                "type": _activity_text(row.get("type")),
+                "title": title,
+                "status_title": status_title,
+                "subtitle": _activity_text(row.get("subtitle")),
+                "status": _activity_text(row.get("status")),
+                "task_label": _activity_text(row.get("task_label")),
+            })
+            if len(activities) >= ACTIVITY_ROW_LIMIT:
+                break
+        count = day.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            count = len(activities)
+        out.append({"date": date, "count": count, "activities": activities})
+        if len(out) >= ACTIVITY_DAY_LIMIT:
+            break
+    return out
+
+
+def _voice_result(payload):
+    """The body both voice reads answered, with or without the envelope.
+
+    The live probe (Dec 2, 2026) answered {ok, result: {...}} for GET
+    /api/voice/available-voices and GET /api/voice/active-voice; a flat body
+    is read as itself so the two shapes cost one helper, not two readers.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    result = payload.get("result")
+    return result if isinstance(result, dict) else payload
+
+
+def voice_rows(payload):
+    """Project voice.available_voices for the read-only picker.
+
+    One row per voice with the service's own words (id, name, description,
+    gender, accent, tone); the probe counted 952 of them. A row with no id or
+    no name is skipped rather than invented, anything the page has no field
+    for is dropped here, and the list is bounded so a runaway answer cannot
+    fill a window.
+    """
+    rows = _voice_result(payload).get("voices")
+    if not isinstance(rows, list):
+        return []
+    out = []
+    for row in rows[:2000]:
+        if not isinstance(row, dict):
+            continue
+        voice_id = optional_text(row.get("id"))
+        name = optional_text(row.get("name"))
+        if not voice_id or not name:
+            continue
+        out.append({
+            "id": voice_id,
+            "name": name,
+            "description": content_text(row.get("description")) or "",
+            "gender": content_text(row.get("gender")) or "",
+            "accent": content_text(row.get("accent")) or "",
+            "tone": content_text(row.get("tone")) or "",
+        })
+    return out
+
+
+def suggested_voice_rows(payload):
+    """Project the five suggested voices: an id and a name, nothing more."""
+    rows = _voice_result(payload).get("suggested")
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        voice_id = optional_text(row.get("id"))
+        name = optional_text(row.get("name"))
+        if not voice_id or not name:
+            continue
+        out.append({"id": voice_id, "name": name})
+        if len(out) >= 8:
+            break
+    return out
+
+
+def current_voice_row(payload):
+    """Project voice.active_voice: the voice the account has now.
+
+    Nothing here picks a voice -- the answer is the service's own state. A
+    read with no voice id is no current voice (None), never an invented one.
+    """
+    result = _voice_result(payload)
+    voice_id = optional_text(result.get("voice_id"))
+    if not voice_id:
+        return None
+    return {
+        "voice_id": voice_id,
+        "voice_name": optional_text(result.get("voice_name")) or "",
+        "sample_line": content_text(result.get("sample_line")) or "",
+        "source": optional_text(result.get("source")) or "",
+    }
 
 
 def agent_rows(payload):
@@ -4196,6 +4702,70 @@ class Adapter:
             }
             _probe_subagents(request.get("config_dir"), self.client, self.config)
             return answer
+        if request["op"] == "voices":
+            # The voice inventory (Mac route table, GET
+            # /api/voice/available-voices and GET /api/voice/active-voice):
+            # two reads and nothing written -- no voice selected, no call
+            # started or ended. Both answers are the service's own, and the
+            # projection is the page's whole vocabulary, so no raw payload
+            # reaches a window. A refused read raises like any other route
+            # instead of answering with an empty inventory.
+            with self.client._gateway(self.config) as gateway:
+                offered = gateway.call_json(
+                    "voice.available_voices", timeout=20)
+                current = gateway.call_json("voice.active_voice", timeout=20)
+            return {
+                "voices": voice_rows(offered),
+                "suggested": suggested_voice_rows(offered),
+                "current": current_voice_row(current),
+            }
+        if request["op"] == "activity_log":
+            # The Activity log (Mac route table, GET /api/activity/list),
+            # probed live Dec 2, 2026: one read and nothing written -- no
+            # subscribe, no stream, no event acknowledged. The projection is
+            # the page's whole vocabulary, so details, message ids and any
+            # unknown field stay in the bridge. A refused read raises like
+            # any other route instead of answering an empty log.
+            with self.client._gateway(self.config) as gateway:
+                answered = gateway.call_json("activity.list", timeout=20)
+            return {"days": activity_days(answered)}
+        if request["op"] == "connectors":
+            # The Settings→Connectors listing (Mac route table: GET
+            # /connectors and POST /v1/custom-connectors/list), probed live
+            # Dec 2, 2026: 177 connectors and the account's custom ones. Two
+            # reads, nothing written -- no link, no unlink, no disconnect. A
+            # custom list that fails is reported as empty rather than failing
+            # the whole page: the connector listing is what the page shows.
+            with self.client._gateway(self.config) as gateway:
+                listed = gateway.call_json("connectors.list", timeout=20)
+                try:
+                    custom = gateway.call_json(
+                        "custom_connectors.list", body={}, timeout=20)
+                except Exception:
+                    custom = {}
+            return {"connectors": connector_catalog(listed),
+                    "custom": custom_connector_rows(custom)}
+        if request["op"] == "connector_detail":
+            # One connector's page: GET /connectors/{id},
+            # GET /connectors/{id}/connect/info and
+            # GET /connectors/{id}/permissions -- three reads on one
+            # connection, nothing written. The connect info's OAuth URL is
+            # how 14.1 starts a sign-in; the app shows it, it never follows it.
+            connector_id = request["id"]
+            with self.client._gateway(self.config) as gateway:
+                detail = gateway.call_json(
+                    "connectors.get", path_params={"id": connector_id}, timeout=20)
+                info = gateway.call_json(
+                    "connectors.connect_info", path_params={"id": connector_id},
+                    timeout=20)
+                permissions = gateway.call_json(
+                    "connectors.permissions", path_params={"id": connector_id},
+                    timeout=20)
+            return {
+                "connector": connector_row(_connector_result(detail)),
+                "action": connector_action(info),
+                "sections": connector_sections(permissions),
+            }
         if request["op"] == "delete_task":
             # A write on the shared gateway: one deletion, never retried here.
             # The id is one the schedule listing published, and whether the
@@ -4325,6 +4895,473 @@ class Adapter:
             with self.client._gateway(self.config) as gateway:
                 gateway.call_json(
                     "spaces.delete",
+                    path_params={"slug": request["slug"]},
+                )
+            return {"slug": request["slug"], "accepted": True}
+        if request["op"] == "space_share_status":
+            # Read one space's share state, once. The route is a path-only
+            # GET (probed live Dec 2, 2026: it answers for a real slug and
+            # for an unknown one alike, with `url: null` where nothing is
+            # published, so no slug needs a special case here). Only the
+            # fields a reader can see travel; the raw payload does not.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "spaces.share.status",
+                    path_params={"slug": request["slug"]},
+                    timeout=20,
+                )
+            body = payload.get("result") if isinstance(payload, dict) else None
+            if not isinstance(body, dict):
+                body = payload if isinstance(payload, dict) else {}
+            return {
+                "slug": body.get("slug") if isinstance(body.get("slug"), str)
+                else request["slug"],
+                "url": body.get("url") if isinstance(body.get("url"), str) else None,
+                "audience_shortcode": body.get("audience_shortcode")
+                if isinstance(body.get("audience_shortcode"), str) else None,
+                "audience_policy_source": body.get("audience_policy_source")
+                if isinstance(body.get("audience_policy_source"), str) else None,
+                "serve_published_version": body.get("serve_published_version") is True,
+                "published_manifest_sha256": body.get("published_manifest_sha256")
+                if isinstance(body.get("published_manifest_sha256"), str) else None,
+                "ok": body.get("ok") is not False,
+            }
+        if request["op"] == "onboarding_state":
+            # Read the onboarding state, once. Path-only GET (probed Dec 2,
+            # 2026): `{bootstrap_mode, questions:[...]}`; only the flag and
+            # a count travel.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("onboarding.state", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            questions = body.get("questions")
+            return {
+                "bootstrap_mode": body.get("bootstrap_mode") is True,
+                "question_count": len(questions)
+                if isinstance(questions, list) else 0,
+            }
+        if request["op"] == "onboarding_identity":
+            # Read the assistant-name suggestions, once. Path-only GET
+            # (probed Dec 2, 2026): `{assistant_names:[...]}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("onboarding.identity", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            names = body.get("assistant_names")
+            names = [name for name in names if isinstance(name, str)][:64] \
+                if isinstance(names, list) else []
+            return {"assistant_names": names, "name_count": len(names)}
+        if request["op"] == "onboarding_questions":
+            # Read the onboarding questions, once. Path-only GET (probed
+            # Dec 2, 2026): `{bootstrap_mode, questions:[{id,title,body,
+            # question,options,media}]}`; only ids, prompts and option
+            # counts travel.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "onboarding.questions", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            rows = body.get("questions")
+            projected = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or len(projected) >= 32:
+                    continue
+                options = row.get("options")
+                projected.append({
+                    "id": row.get("id") if isinstance(row.get("id"), str) else "",
+                    "question": row.get("question")
+                    if isinstance(row.get("question"), str) else "",
+                    "option_count": len(options)
+                    if isinstance(options, list) else 0,
+                })
+            return {
+                "bootstrap_mode": body.get("bootstrap_mode") is True,
+                "questions": projected,
+            }
+        if request["op"] == "onboarding_tasks":
+            # Read the onboarding task suggestions, once. Path-only GET
+            # (probed Dec 2, 2026): `{tasks:[{id,title,summary,icon_uri}]}`;
+            # the icon URI stays behind.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("onboarding.tasks", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            rows = body.get("tasks")
+            projected = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or len(projected) >= 32:
+                    continue
+                projected.append({
+                    "id": row.get("id") if isinstance(row.get("id"), str) else "",
+                    "title": row.get("title")
+                    if isinstance(row.get("title"), str) else "",
+                })
+            return {"tasks": projected}
+        if request["op"] == "onboarding_variants":
+            # Read the onboarding variant names, once. Path-only GET (probed
+            # Dec 2, 2026): `{variants:[...]}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("onboarding.variants", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            variants = body.get("variants")
+            variants = [item for item in variants if isinstance(item, str)][:64] \
+                if isinstance(variants, list) else []
+            return {"variants": variants, "variant_count": len(variants)}
+        if request["op"] == "chat_themes":
+            # Read the selected chat theme and the theme order, once.
+            # Path-only GET (probed Dec 2, 2026): `{selected_theme_id,
+            # order:[...], options:{id:{colors...}}}`; colors stay behind.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("chat.themes", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            order = body.get("order")
+            order = [item for item in order if isinstance(item, str)][:64] \
+                if isinstance(order, list) else []
+            return {
+                "selected_theme_id": body.get("selected_theme_id")
+                if isinstance(body.get("selected_theme_id"), str) else "",
+                "order": order,
+            }
+        if request["op"] == "onboarding_complete":
+            # Finish onboarding, once. Probed live Dec 2, 2026: `POST
+            # /onboarding/complete` with `{}` → `{ok:true,
+            # completed_at:"2026-12-02T15:49:05Z", entry_context_accepted:true,
+            # entry_context_status:"not_requested"}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "onboarding.complete", body={}, timeout=30)
+            body = payload if isinstance(payload, dict) else {}
+            return {
+                "ok": body.get("ok") is True,
+                "completed_at": body.get("completed_at")
+                if isinstance(body.get("completed_at"), str) else "",
+            }
+        if request["op"] in ("ideas_reset", "onboarding_reset",
+                             "memory_consolidate", "memory_reindex"):
+            # Four authorized writes, each one POST with an empty JSON body,
+            # probed live Dec 2, 2026: ideas.reset `{ok:true,
+            # ideas_deleted:362, feeds_deleted:1, ...}`; onboarding.reset
+            # `{ok:true}`; both memory routes `{accepted:false,
+            # status:"internalized", summary:"… self-improvement
+            # maintenance"}`.
+            route = {"ideas_reset": "api.ideas.reset",
+                     "onboarding_reset": "onboarding.reset",
+                     "memory_consolidate": "memory.consolidate",
+                     "memory_reindex": "memory.reindex"}[request["op"]]
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(route, body={}, timeout=60)
+            body = payload if isinstance(payload, dict) else {}
+            projected = {"ok": body.get("ok") is True}
+            for key in ("accepted", "status", "summary", "ideas_deleted",
+                        "feeds_deleted"):
+                value = body.get(key)
+                if isinstance(value, bool):
+                    projected[key] = value
+                elif isinstance(value, int) and not isinstance(value, bool):
+                    projected[key] = value
+                elif isinstance(value, str):
+                    projected[key] = value[:160]
+            return projected
+        if request["op"] == "system_read":
+            # The desktop/agent-VM GETs that answer this account: one
+            # whitelisted route per press, projected to top-level scalars.
+            # Probed live Dec 2, 2026 (each answered 200).
+            route = request.get("route")
+            if route not in SYSTEM_READ_ROUTES:
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(route, timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            inner = body.get("result")
+            if isinstance(inner, dict):
+                body = inner
+            fields = []
+            for key in sorted(body):
+                value = body[key]
+                if isinstance(value, bool):
+                    fields.append({"key": str(key)[:64], "value": "true" if value else "false"})
+                elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                    fields.append({"key": str(key)[:64], "value": str(value)[:160]})
+                elif isinstance(value, str):
+                    fields.append({"key": str(key)[:64], "value": value[:160]})
+                if len(fields) >= 12:
+                    break
+            return {"route": route, "fields": fields}
+        if request["op"] == "chat_theme_set":
+            # Change the chat theme, once. Body and answer probed Dec 2,
+            # 2026: `{theme_id:"default"}` → `{result:"ok",
+            # selected_theme_id:"default"}`; a body without the field is
+            # refused 400 "missing field `theme_id`".
+            theme_id = request.get("theme_id")
+            if (not isinstance(theme_id, str) or not 1 <= len(theme_id) <= 64
+                    or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789_-"
+                           for ch in theme_id)):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "chat.themes.set", body={"theme_id": theme_id}, timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            return {"selected_theme_id": body.get("selected_theme_id")
+                    if isinstance(body.get("selected_theme_id"), str)
+                    else theme_id}
+        if request["op"] == "invite_badge_seen":
+            # Mark the invite badge seen at one version, once. Probed Dec 2,
+            # 2026: `{badge_version:0}` → `{seen_badge_version:0}`; the only
+            # field is `badge_version`.
+            version = request.get("badge_version")
+            if (not isinstance(version, int) or isinstance(version, bool)
+                    or not 0 <= version <= 1_000_000):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "invite.badge.seen", body={"badge_version": version},
+                    timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            seen = body.get("seen_badge_version")
+            return {"seen_badge_version": seen
+                    if isinstance(seen, int) and not isinstance(seen, bool)
+                    else version}
+        if request["op"] == "product_training_set":
+            # Set the training preference, once. Probed Dec 2, 2026:
+            # `{training_enabled:false}` → `{result:"ok", training_enabled:
+            # false, training_objection:{...}}`; a body without the field is
+            # refused 400 "missing field `training_enabled`".
+            enabled = request.get("training_enabled")
+            if not isinstance(enabled, bool):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "product_improvements.set",
+                    body={"training_enabled": enabled}, timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            return {"training_enabled": body.get("training_enabled") is True}
+        if request["op"] == "chat_unread":
+            # Read the unread counter, once. Path-only GET (probed Dec 2,
+            # 2026): `{seen_at_ms, thread_id, unread_count}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("chat.unread_count", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            count = body.get("unread_count")
+            return {
+                "thread_id": body.get("thread_id")
+                if isinstance(body.get("thread_id"), str) else "",
+                "unread_count": count
+                if isinstance(count, int) and not isinstance(count, bool) else 0,
+                "seen_at_ms": body.get("seen_at_ms")
+                if isinstance(body.get("seen_at_ms"), int)
+                and not isinstance(body.get("seen_at_ms"), bool) else None,
+            }
+        if request["op"] == "channels_status":
+            # Read the channel inventory, once. Path-only GET (probed Dec 2,
+            # 2026): two rows with `provider`, `status`, `linked`,
+            # `enabled`, `running`, `next_action`, `supports` and
+            # `token_configured`; the raw payload does not travel.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("channels.status", timeout=20)
+            rows = payload.get("channels") if isinstance(payload, dict) else None
+            projected = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or len(projected) >= 32:
+                    continue
+                supports = row.get("supports")
+                projected.append({
+                    "provider": row.get("provider")
+                    if isinstance(row.get("provider"), str) else "",
+                    "status": row.get("status")
+                    if isinstance(row.get("status"), str) else "",
+                    "linked": row.get("linked") is True,
+                    "enabled": row.get("enabled") is True,
+                    "running": row.get("running") is True,
+                    "next_action": row.get("next_action")
+                    if isinstance(row.get("next_action"), str) else "",
+                    "token_configured": row.get("token_configured") is True,
+                    "supports": [item for item in supports
+                                 if isinstance(item, str)][:8]
+                    if isinstance(supports, list) else [],
+                })
+            return {"channels": projected}
+        if request["op"] == "billing":
+            # Read the account's own payment-method inventory, once. The
+            # route answers `{result: {payment_methods: [...]}}` (probe Dec
+            # 2, 2026), and the generic scalar projection drops that nested
+            # list, so this read names the rows instead of painting nothing.
+            # Changing a plan or a card is `wallet.set`, whose body is
+            # recorded nowhere; nothing here writes.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("wallet.get", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            inner = body.get("result")
+            if isinstance(inner, dict):
+                body = inner
+            rows = body.get("payment_methods")
+            projected = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or len(projected) >= 12:
+                    continue
+                kinds = row.get("supported_credentials")
+                projected.append({
+                    "name": (content_text(row.get("display_name"))
+                             or content_text(row.get("payment_method"))
+                             or "")[:80],
+                    "method": (content_text(row.get("payment_method")) or "")[:40],
+                    "credentials": [item[:40] for item in kinds
+                                    if isinstance(item, str)][:6]
+                    if isinstance(kinds, list) else [],
+                })
+            return {"payment_methods": projected}
+        if request["op"] == "invite_badge":
+            # Read the invite badge, once. Path-only GET (probed Dec 2,
+            # 2026): `{has_unseen_invite_redemptions, badge_version,
+            # seen_badge_version}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json("invite.badge.get", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            return {
+                "has_unseen_invite_redemptions":
+                body.get("has_unseen_invite_redemptions") is True,
+                "badge_version": body.get("badge_version")
+                if isinstance(body.get("badge_version"), int)
+                and not isinstance(body.get("badge_version"), bool) else 0,
+                "seen_badge_version": body.get("seen_badge_version")
+                if isinstance(body.get("seen_badge_version"), int)
+                and not isinstance(body.get("seen_badge_version"), bool) else 0,
+            }
+        if request["op"] == "product_improvements":
+            # Read the product-improvement preference, once. Path-only GET
+            # (probed Dec 2, 2026): `{training_enabled, training_objection:
+            # {status, objected_at_ms}}`.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "product_improvements.get", timeout=20)
+            body = payload if isinstance(payload, dict) else {}
+            objection = body.get("training_objection")
+            objection = objection if isinstance(objection, dict) else {}
+            return {
+                "training_enabled": body.get("training_enabled") is True,
+                "objection_status": objection.get("status")
+                if isinstance(objection.get("status"), str) else "",
+                "objected_at_ms": objection.get("objected_at_ms")
+                if isinstance(objection.get("objected_at_ms"), int)
+                and not isinstance(objection.get("objected_at_ms"), bool) else None,
+            }
+        if request["op"] == "space_share_fix":
+            # Repair one space's published share, once. The route is a
+            # path-only POST (probed Dec 2, 2026: an unknown slug answered
+            # 404 "space has no share to fix; share it first with POST
+            # /spaces/share/{slug}"), so the slug is the whole request.
+            # Acceptance is the call not failing; the listing read again
+            # after it is what shows the repaired row.
+            with self.client._gateway(self.config) as gateway:
+                gateway.call_json(
+                    "spaces.share.fix",
+                    path_params={"slug": request["slug"]},
+                    timeout=20,
+                )
+            return {"slug": request["slug"], "accepted": True}
+        if request["op"] == "space_cvm_render":
+            # Render one space's runtime page, once, read-only. The route
+            # is a binary GET (probed live Dec 2, 2026): a real slug
+            # answered HTML bytes (417554 and 107935 bytes for the two
+            # TypeScript/static spaces), and an unknown slug was refused
+            # 404 "space source directory was not found". The body is
+            # bounded by the same preview cap the HTML export uses.
+            with self.client._gateway(self.config) as gateway:
+                raw = gateway.request(
+                    "spaces.cvm.render",
+                    path_params={"slug": request["slug"]},
+                    timeout=25,
+                )
+            if not isinstance(raw, (bytes, bytearray)):
+                raise BridgeFailure("protocol_error")
+            return _space_export_answer(request["slug"], bytes(raw))
+        if request["op"] == "space_share_review":
+            # Read one space's content review and disclosure flags, once.
+            # The route is a path-only GET (probed live Dec 2, 2026): a
+            # real slug answered a review with `status`, counts and an
+            # empty `findings`, and an unknown slug was refused 404
+            # "space source directory was not found". Only the visible
+            # fields travel; a finding is counted, never copied raw.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "spaces.share.review",
+                    path_params={"slug": request["slug"]},
+                    timeout=20,
+                )
+            body = payload.get("result") if isinstance(payload, dict) else None
+            if not isinstance(body, dict):
+                body = payload if isinstance(payload, dict) else {}
+            review = body.get("review") if isinstance(body.get("review"), dict) else {}
+            disclosure = body.get("disclosure") if isinstance(body.get("disclosure"), dict) else {}
+            findings = review.get("findings")
+            return {
+                "slug": review.get("slug") if isinstance(review.get("slug"), str)
+                else request["slug"],
+                "status": review.get("status")
+                if isinstance(review.get("status"), str) else "",
+                "checked_files": review.get("checked_files")
+                if isinstance(review.get("checked_files"), int)
+                and not isinstance(review.get("checked_files"), bool) else 0,
+                "scanned_bytes": review.get("scanned_bytes")
+                if isinstance(review.get("scanned_bytes"), int)
+                and not isinstance(review.get("scanned_bytes"), bool) else 0,
+                "reviewed_at": review.get("reviewed_at")
+                if isinstance(review.get("reviewed_at"), str) else None,
+                "findings_count": len(findings) if isinstance(findings, list) else 0,
+                "contains_personal_information":
+                disclosure.get("contains_personal_information") is True,
+                "contains_chat_history": disclosure.get("contains_chat_history") is True,
+                "contains_user_shared_media":
+                disclosure.get("contains_user_shared_media") is True,
+                "contains_secrets_or_credentials":
+                disclosure.get("contains_secrets_or_credentials") is True,
+            }
+        if request["op"] == "custom_connector_delete":
+            # Remove one custom connector, once. Probes (Dec 2, 2026): the
+            # body requires `name` (an unknown field alone answered
+            # "missing field `name`"), an extra field beside a name is
+            # ignored, and a non-`custom.` or missing name is refused
+            # before anything changes ("must start with `custom.`", then
+            # "does not exist"). So the body is the name the custom list
+            # published and nothing else.
+            with self.client._gateway(self.config) as gateway:
+                gateway.call_json(
+                    "custom_connectors.delete",
+                    body={"name": request["name"]},
+                )
+            return {"name": request["name"], "accepted": True}
+        if request["op"] == "connector_disconnect":
+            # Disconnect one connector, once. A probe (Dec 2, 2026) showed
+            # the route wants a JSON body (no body: "requires
+            # Content-Type: application/json") and whose only field is the
+            # optional `session_id` (an unknown field was refused with
+            # "expected `session_id`"); an empty body with an unknown id
+            # answered 404 "unknown connector", before anything changed.
+            # So `{}` is the whole request besides the path id.
+            with self.client._gateway(self.config) as gateway:
+                gateway.call_json(
+                    "connectors.disconnect",
+                    path_params={"id": request["connector_id"]},
+                    body={},
+                )
+            return {"connector_id": request["connector_id"], "accepted": True}
+        if request["op"] == "space_save":
+            # A write on the shared gateway: save one space once. The
+            # route is a path-only POST (`spaces.save`); a probe with a
+            # missing slug answered 404 "shared artifact not found", so
+            # the route takes no body and this sends none. Acceptance is
+            # the call not failing; the re-read says whether the saved
+            # row appears.
+            with self.client._gateway(self.config) as gateway:
+                gateway.call_json(
+                    "spaces.save",
+                    path_params={"slug": request["slug"]},
+                )
+            return {"slug": request["slug"], "accepted": True}
+        if request["op"] == "space_saved_delete":
+            # A write on the shared gateway: delete one *saved* space
+            # once. The recorded route is the DELETE whose query is part
+            # of the template (`/spaces/v2/{slug}?source=saved_space`),
+            # so only the slug travels: sending source again was refused
+            # with "duplicate field `source`" (probe Dec 2, 2026).
+            with self.client._gateway(self.config) as gateway:
+                gateway.call_json(
+                    "spaces.saved.delete",
                     path_params={"slug": request["slug"]},
                 )
             return {"slug": request["slug"], "accepted": True}
@@ -4682,6 +5719,80 @@ class Adapter:
                 raise BridgeFailure("protocol_error")
             return {"unit_id": request["unit_id"], "accepted": True,
                     "reaction": request["reaction"]}
+        if request["op"] == "feed_unit_tap":
+            # A write on the shared gateway: one tap, never retried here.
+            # The body is the contract the service's own validation named
+            # (Dec 2, 2026): {"kind": <one of tap_image, tap_video,
+            # tap_social_source, tap_link, tap_info>}. Whether the tap
+            # registered is proven by the unit's own counters, not by
+            # this answer.
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json(
+                    "feed.unit.tap",
+                    path_params={"unit_id": request["unit_id"]},
+                    body={"kind": request["kind"]},
+                )
+            if not isinstance(answer, dict):
+                raise BridgeFailure("protocol_error")
+            return {"unit_id": request["unit_id"], "accepted": True,
+                    "kind": request["kind"]}
+        if request["op"] == "feed_units_seen":
+            # A write on the shared gateway: one seen marker for the ids
+            # named, never retried here. `unit_ids` is the service's own
+            # parameter (an empty body was refused with "provide at least
+            # one unit id in `unit_ids` or `views`", Dec 2, 2026).
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json(
+                    "feed.units.seen",
+                    body={"unit_ids": list(request["unit_ids"])},
+                )
+            if not isinstance(answer, dict):
+                raise BridgeFailure("protocol_error")
+            updated = answer.get("updated")
+            return {"unit_ids": list(request["unit_ids"]), "accepted": True,
+                    "updated": updated if isinstance(updated, int) else None}
+        if request["op"] == "feed_reorder":
+            # A write on the shared gateway: one reorder, never retried
+            # here. The body uses exactly the fields the service named.
+            body = {"unit_id": request["unit_id"],
+                    "position": request["position"]}
+            if "prompt_id" in request:
+                body["prompt_id"] = request["prompt_id"]
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json("feed.reorder", body=body)
+            if not isinstance(answer, dict):
+                raise BridgeFailure("protocol_error")
+            return {"unit_id": request["unit_id"],
+                    "position": request["position"], "accepted": True}
+        if request["op"] == "feed_regenerate":
+            # A write on the shared gateway: one generation request, never
+            # retried here. The service accepted an empty body (Dec 2,
+            # 2026) and answered {run_id, already_in_progress, queued,
+            # prompt_enabled}; whether the run filled the feed is proven
+            # by re-reading the listing, not by this answer.
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json("feed.regenerate", body={})
+            if not isinstance(answer, dict):
+                raise BridgeFailure("protocol_error")
+            run_id = answer.get("run_id")
+            return {"accepted": True,
+                    "run_id": run_id if isinstance(run_id, str) else None,
+                    "already_in_progress": bool(answer.get("already_in_progress")),
+                    "queued": bool(answer.get("queued"))}
+        if request["op"] == "feed_prompts_delete":
+            # A write on the shared gateway: one path-only DELETE, never
+            # retried here. An unknown id answers 404 (observed Dec 2,
+            # 2026), so this op cannot delete anything by mistake.
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json(
+                    "feed.prompts.delete",
+                    path_params={"prompt_id": request["prompt_id"]},
+                )
+            if not isinstance(answer, dict):
+                raise BridgeFailure("protocol_error")
+            deleted = answer.get("deleted")
+            return {"prompt_id": request["prompt_id"], "accepted": True,
+                    "deleted": deleted if isinstance(deleted, bool) else None}
         if request["op"] == "feed":
             # Read-only: the feed units the recorded list route returns.
             # Reactions, reordering and regeneration are writes and stay
@@ -4694,6 +5805,97 @@ class Adapter:
             rows = feed_rows(payload)
             rows.update(prompt_info)
             return rows
+        if request["op"] == "feed_search":
+            # Read-only: the service's own search over the feed, one page of
+            # at most 20 units. The query travels as the recorded route's
+            # query string (`q`, optional `limit`), never in a body.
+            query = request["q"].strip()
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "feed.search",
+                    query={"q": query, "limit": 20},
+                    timeout=20,
+                )
+            units = payload.get("units") if isinstance(payload, dict) else payload
+            if not isinstance(units, list):
+                raise BridgeFailure("protocol_error")
+            if len(units) > 500:
+                raise BridgeFailure("protocol_error")
+            rows = []
+            for unit in units:
+                if not isinstance(unit, dict):
+                    continue
+                unit_id = required_text(unit.get("unit_id"))
+                title = required_text(unit.get("title"))
+                if not unit_id or not title:
+                    continue
+                rows.append({
+                    "unit_id": unit_id[:256],
+                    "title": title[:300],
+                    "kicker": (content_text(unit.get("kicker")) or "")[:200],
+                    "body_md": (content_text(unit.get("body_md")) or "")[:4000],
+                    "category": (content_text(unit.get("category")) or "")[:120],
+                    "emoji": (content_text(unit.get("emoji")) or "")[:16],
+                    "edition_kind": (content_text(unit.get("edition_kind")) or "")[:40],
+                    "edition_local_date": (
+                        content_text(unit.get("edition_local_date")) or ""
+                    )[:40],
+                    "seen": unit.get("seen_at_ms") is not None,
+                    "origin": (content_text(unit.get("origin")) or "")[:40],
+                })
+                if len(rows) >= 20:
+                    break
+            return {"query": query, "units": rows}
+        if request["op"] == "feed_unit":
+            # Read-only: one unit's detail, by the id the listing published.
+            # The route takes the id as a path param and answers {unit: {...}};
+            # the widget markup, icon and internal ids stay on the service.
+            with self.client._gateway(self.config) as gateway:
+                payload = gateway.call_json(
+                    "feed.unit",
+                    path_params={"unit_id": request["unit_id"]},
+                    timeout=20,
+                )
+            unit = payload.get("unit") if isinstance(payload, dict) else None
+            if not isinstance(unit, dict):
+                raise BridgeFailure("protocol_error")
+            attachment = unit.get("attachment")
+            attachment_kind = (
+                required_text(attachment.get("kind"))[:40]
+                if isinstance(attachment, dict) else ""
+            )
+            attachment = attachment if isinstance(attachment, dict) else {}
+            hero = optional_text(attachment.get("hero_image_url"))
+            hero_url = hero[:2000] if hero and hero.startswith(
+                ("https://", "http://")) else ""
+            source_name = (content_text(attachment.get("social_source_name"))
+                           or "")[:80]
+            source_icon = optional_text(attachment.get("social_source_icon_url"))
+            source_icon_url = source_icon[:2000] if source_icon and (
+                source_icon.startswith(("https://", "http://"))) else ""
+            position = unit.get("position")
+            if not isinstance(position, int) or isinstance(position, bool):
+                position = 0
+            return {"unit": {
+                "unit_id": (required_text(unit.get("unit_id")) or request["unit_id"])[:128],
+                "title": (content_text(unit.get("title")) or "")[:300],
+                "kicker": (content_text(unit.get("kicker")) or "")[:200],
+                "body_md": (content_text(unit.get("body_md")) or "")[:4000],
+                "category": (content_text(unit.get("category")) or "")[:120],
+                "emoji": (content_text(unit.get("emoji")) or "")[:16],
+                "edition_kind": (content_text(unit.get("edition_kind")) or "")[:40],
+                "edition_local_date": (
+                    content_text(unit.get("edition_local_date")) or ""
+                )[:40],
+                "position": position,
+                "seen": unit.get("seen_at_ms") is not None,
+                "origin": (content_text(unit.get("origin")) or "")[:40],
+                "why": (content_text(unit.get("why_did_i_see_this")) or "")[:1000],
+                "attachment_kind": attachment_kind,
+                "image_url": hero_url,
+                "social_source_name": source_name,
+                "social_source_icon_url": source_icon_url,
+            }}
         if request["op"] == "approvals":
             # Read-only, and deliberately on its own connection: listing what the
             # agent is asking for must never decide it, and the sentinel service

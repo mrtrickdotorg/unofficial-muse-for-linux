@@ -4,11 +4,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it } from "vitest";
 import { Settings } from "./Settings";
 import { installChannel } from "./testChannel";
-import type { SettingsSnapshot } from "./types";
+import type { SettingsSnapshot, SettingsVoices } from "./types";
 
-const bootPayload = (overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot & {
-  page: "settings";
-} => ({
+const bootPayload = (
+  overrides: Partial<SettingsSnapshot> = {},
+): SettingsSnapshot & { page: "settings"; voices: SettingsVoices } => ({
   page: "settings",
   link: {
     linked: true,
@@ -31,6 +31,37 @@ const bootPayload = (overrides: Partial<SettingsSnapshot> = {}): SettingsSnapsho
     ],
     connectors: ["calendar"],
     withheld: 2,
+    note: null,
+  },
+  voices: {
+    loaded: true,
+    voices: [
+      {
+        id: "avocado_v2:MAI_01",
+        name: "Aria",
+        description: "Feminine, American, Friendly, Warm",
+        gender: "Feminine",
+        accent: "American",
+        tone: "Warm",
+      },
+      {
+        id: "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k",
+        name: "Gentle Snowdrift",
+        description: "Feminine, American, Gentle",
+        gender: "Feminine",
+        accent: "American",
+        tone: "Gentle",
+      },
+    ],
+    suggested: [
+      { id: "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k", name: "Gentle Snowdrift" },
+    ],
+    current: {
+      voice_id: "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k",
+      voice_name: "Gentle Snowdrift",
+      sample_line: "Hi, I'm Lotus. This is a quick preview of how I sound.",
+      source: "stored",
+    },
     note: null,
   },
   ...overrides,
@@ -387,5 +418,166 @@ describe("the Settings web page", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/muse\/account-bridge/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
+  });
+
+  it("shows the account's voice, its suggestions and the whole inventory", async () => {
+    const held = bootPayload();
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(() => ({ ok: true, ...held }));
+
+    render(<Settings />);
+
+    expect(
+      screen.getByRole("heading", { name: "Voice", level: 2 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Current voice")).toBeInTheDocument();
+    expect(
+      screen.getByText("Hi, I'm Lotus. This is a quick preview of how I sound."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Suggested")).toBeInTheDocument();
+    // The list is the service's count, not a number this page chose.
+    expect(screen.getByText("2 voice(s).")).toBeInTheDocument();
+    expect(screen.getByText("Aria")).toBeInTheDocument();
+    expect(screen.getByText("Feminine, American, Friendly, Warm")).toBeInTheDocument();
+    // The suggested row and the current row both carry the service's name.
+    expect(screen.getAllByText(/Gentle Snowdrift/).length).toBeGreaterThan(0);
+    expect(commands).toEqual(["settings.snapshot"]);
+  });
+
+  it("narrows the inventory locally, without asking the app", async () => {
+    const held = bootPayload();
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(() => ({ ok: true, ...held }));
+
+    render(<Settings />);
+    await waitFor(() => expect(screen.getByText("2 voice(s).")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Filter voices"), {
+      target: { value: "aria" },
+    });
+
+    expect(await screen.findByText("1 of 2 voice(s).")).toBeInTheDocument();
+    expect(screen.getByText("Aria")).toBeInTheDocument();
+    expect(screen.queryByText("Feminine, American, Gentle")).not.toBeInTheDocument();
+    // Narrowing is this window's own work: no command goes out for it.
+    expect(commands).toEqual(["settings.snapshot"]);
+  });
+
+  it("re-reads the inventory through the app's own route", async () => {
+    const held = bootPayload();
+    window.__MUSE_BOOT__ = held;
+    const reread = bootPayload({
+      voices: {
+        loaded: true,
+        voices: [held.voices.voices[0]],
+        suggested: [],
+        current: {
+          voice_id: "avocado_v2:MAI_01",
+          voice_name: "Aria",
+          sample_line: "Hi, I'm Aria.",
+          source: "stored",
+        },
+        note: null,
+      },
+    });
+    let calls = 0;
+    const commands = installChannel(() => {
+      calls += 1;
+      return calls === 1 ? { ok: true, ...held } : { ok: true, ...reread };
+    });
+
+    render(<Settings />);
+    await waitFor(() => expect(screen.getByText("2 voice(s).")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh voices" }));
+
+    expect(await screen.findByText("1 voice(s).")).toBeInTheDocument();
+    expect(screen.getByText("Hi, I'm Aria.")).toBeInTheDocument();
+    // One read goes out for one press, and nothing else does.
+    expect(commands).toEqual(["settings.snapshot", "settings.voices"]);
+  });
+
+  it("names an unread inventory instead of claiming there are no voices", async () => {
+    window.__MUSE_BOOT__ = undefined;
+    installChannel(() => ({
+      ok: true,
+      ...bootPayload({
+        voices: {
+          loaded: false,
+          voices: [],
+          suggested: [],
+          current: null,
+          note: "The service did not answer the voice list.",
+        },
+      }),
+    }));
+
+    render(<Settings />);
+
+    expect(
+      await screen.findByText("The service did not answer the voice list."),
+    ).toBeInTheDocument();
+    // An unread inventory is not an empty one.
+    expect(screen.queryByText("0 voice(s).")).not.toBeInTheDocument();
+  });
+
+  it("reads the wallet on its own press and prints the app's sentence", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const commands = installChannel((command) =>
+      command === "settings.billing"
+        ? {
+            ok: true,
+            payment_methods: [
+              {
+                name: "Stripe Link",
+                method: "stripe_link",
+                credentials: ["card", "shared_payment_token"],
+              },
+            ],
+            sentence:
+              "1 payment method(s)\nStripe Link (stripe_link): card, shared_payment_token",
+          }
+        : { ok: true, ...bootPayload() },
+    );
+
+    render(<Settings />);
+    // Nothing in the boot snapshot carries the wallet, so the page says it
+    // has not read it rather than painting an empty list.
+    expect(
+      await screen.findByText(
+        "This page has not read the account's payment methods yet, so it is not claiming there are none.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Read payment methods" }));
+
+    expect(await screen.findByText("Stripe Link")).toBeInTheDocument();
+    expect(screen.getByText(/1 payment method\(s\)/)).toBeInTheDocument();
+    expect(screen.getByText("stripe_link")).toBeInTheDocument();
+    // One press, one read of the wallet: nothing else goes out.
+    expect(commands).toEqual(["settings.snapshot", "settings.billing"]);
+  });
+
+  it("prints a wallet refusal instead of an empty method list", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    installChannel((command) =>
+      command === "settings.billing"
+        ? { ok: false, error: "forbidden" }
+        : { ok: true, ...bootPayload() },
+    );
+
+    render(<Settings />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Read payment methods" }),
+    );
+
+    expect(await screen.findByText("forbidden")).toBeInTheDocument();
+    // A refused read is not a wallet with no methods in it.
+    expect(screen.queryByText(/payment method\(s\)/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This page has not read the account's payment methods yet, so it is not claiming there are none.",
+      ),
+    ).toBeInTheDocument();
   });
 });

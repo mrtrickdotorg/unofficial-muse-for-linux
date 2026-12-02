@@ -393,6 +393,17 @@ pub(crate) enum SendStart {
     Refused(&'static str),
 }
 
+/// Where a refused send's words go back to.
+///
+/// The composer is the reader's own draft in the chat panel. Quick Chat owns
+/// its own entry and shows the refusal beside it, so a press there must never
+/// fill the chat panel's entry with another surface's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendHome {
+    Composer,
+    QuickChat,
+}
+
 impl Chat {
     pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
         let scrolled = gtk4::ScrolledWindow::new();
@@ -674,7 +685,7 @@ impl Chat {
             if let Some(chat) = weak.upgrade() {
                 // An option press sends its text as the reader's next
                 // message -- the same single-press path as the composer.
-                let _ = chat.send_text(text, Vec::new(), None);
+                let _ = chat.send_text(text, Vec::new(), None, SendHome::Composer);
             }
         }) as OptionCallback);
         {
@@ -1486,6 +1497,249 @@ impl Chat {
         );
     }
 
+    /// The voice inventory, fresh on its own dispatch, only while unread and
+    /// not already requested. Nothing is written: the read lists voices and
+    /// which one is active; it never selects one.
+    pub fn refresh_voices(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.voices(),
+            move |_chat, answer| {
+                match answer {
+                    Ok(snapshot) => {
+                        crate::pages::voices_cache(crate::pages::held_voices_from(&snapshot));
+                    }
+                    Err(error) => {
+                        // A failed read keeps the rows the page already
+                        // holds; the sentence says the read failed rather
+                        // than that the account offers no voices.
+                        let mut held = crate::pages::voices_snapshot();
+                        held.note = Some(format!("Could not read the voice inventory: {error}."));
+                        crate::pages::voices_cache(held);
+                    }
+                }
+                crate::pages::repaint_settings_voices();
+                crate::webui::settings_voices_changed();
+            },
+        );
+    }
+
+    /// One feed unit's detail (`feed.unit` with its unit id), read-only.
+    /// A refusal keeps the feed and prints its own sentence.
+    pub fn load_feed_unit(self: &Rc<Self>, unit_id: String) {
+        let Some(client) = self.client.borrow().clone() else {
+            crate::pages::feed_unit_cache(crate::pages::HeldFeedUnitDetail {
+                note: Some("Link your account first.".to_owned()),
+                ..Default::default()
+            });
+            crate::pages::repaint_feed_unit();
+            crate::webui::feed_unit_changed();
+            return;
+        };
+        dispatch(
+            self,
+            move || client.feed_unit(&unit_id),
+            move |_chat, answer| {
+                match answer {
+                    Ok(found) => {
+                        crate::pages::feed_unit_cache(crate::pages::held_feed_unit_from(&found));
+                    }
+                    Err(error) => crate::pages::feed_unit_cache(crate::pages::HeldFeedUnitDetail {
+                        note: Some(format!("Could not read that unit: {error}.")),
+                        ..Default::default()
+                    }),
+                }
+                crate::pages::repaint_feed_unit();
+                crate::webui::feed_unit_changed();
+            },
+        );
+    }
+
+    /// One feed search on the service's own index, read-only. An empty query
+    /// is answered in place with its own sentence, never sent to the wire.
+    /// One Feed write per press: the native Feed page's controls call
+    /// these, and each maps to exactly one bridge op. No retry here.
+    pub fn feed_seen(self: &Rc<Self>, unit_id: String) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.feed_units_seen(&[unit_id]),
+            |_chat, _answer| {},
+        );
+    }
+
+    pub fn feed_tap(self: &Rc<Self>, unit_id: String, kind: String) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.feed_unit_tap(&unit_id, &kind),
+            |_chat, _answer| {},
+        );
+    }
+
+    pub fn feed_regenerate(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(self, move || client.feed_regenerate(), |_chat, _answer| {});
+    }
+
+    pub fn feed_reorder(self: &Rc<Self>, unit_id: String, position: i64) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.feed_reorder(&unit_id, position, None),
+            |_chat, _answer| {},
+        );
+    }
+
+    pub fn feed_prompt_delete(self: &Rc<Self>, prompt_id: String) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.feed_prompts_delete(&prompt_id),
+            |_chat, _answer| {},
+        );
+    }
+
+    pub fn search_feed(self: &Rc<Self>, query: String) {
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
+                note: Some("Type a word to search the feed.".to_owned()),
+                ..Default::default()
+            });
+            crate::pages::repaint_feed_search();
+            crate::webui::feed_search_changed();
+            return;
+        }
+        let Some(client) = self.client.borrow().clone() else {
+            crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
+                query,
+                note: Some("Link your account first.".to_owned()),
+                ..Default::default()
+            });
+            crate::pages::repaint_feed_search();
+            crate::webui::feed_search_changed();
+            return;
+        };
+        crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
+            query: query.clone(),
+            requested: false,
+            ..Default::default()
+        });
+        crate::pages::repaint_feed_search();
+        dispatch(
+            self,
+            move || client.feed_search(&query),
+            move |_chat, answer| {
+                match answer {
+                    Ok(found) => {
+                        crate::pages::feed_search_cache(crate::pages::held_feed_search_from(&found))
+                    }
+                    Err(error) => crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
+                        note: Some(format!("Could not search the feed: {error}.")),
+                        ..Default::default()
+                    }),
+                }
+                crate::pages::repaint_feed_search();
+                crate::webui::feed_search_changed();
+            },
+        );
+    }
+
+    /// The connector catalog, fresh on its own dispatch. Read-only: every
+    /// connector write route's body is unrecorded, so nothing here writes.
+    pub fn refresh_connectors(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.connectors(),
+            move |_chat, answer| {
+                match answer {
+                    Ok(snapshot) => {
+                        crate::pages::connectors_cache(crate::pages::held_connectors_from(
+                            &snapshot,
+                        ));
+                    }
+                    Err(error) => {
+                        let mut held = crate::pages::connectors_snapshot();
+                        held.note = Some(format!("Could not read the connectors: {error}."));
+                        crate::pages::connectors_cache(held);
+                    }
+                }
+                crate::pages::connector_detail_forget();
+                crate::pages::repaint_connectors();
+                crate::webui::connectors_changed();
+            },
+        );
+    }
+
+    /// One connector's detail: get + connect info + permissions, read-only.
+    pub fn load_connector_detail(self: &Rc<Self>, id: String) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.connector_detail(&id),
+            move |_chat, answer| {
+                match answer {
+                    Ok(detail) => crate::pages::connector_detail_cache(
+                        crate::pages::held_connector_detail_from(&detail),
+                    ),
+                    Err(error) => {
+                        crate::pages::connector_detail_cache(crate::pages::HeldConnectorDetail {
+                            note: Some(format!("Could not read that connector: {error}.")),
+                            ..Default::default()
+                        })
+                    }
+                }
+                crate::pages::repaint_connectors();
+                crate::webui::connector_detail_changed();
+            },
+        );
+    }
+
+    /// The activity log, fresh on its own dispatch, only while unread and not
+    /// already requested. Read-only: `activity.list` has no write.
+    pub fn refresh_activity(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        dispatch(
+            self,
+            move || client.activity_log(),
+            move |_chat, answer| {
+                match answer {
+                    Ok(snapshot) => {
+                        crate::pages::activity_cache(crate::pages::held_activity_from(&snapshot));
+                    }
+                    Err(error) => {
+                        let mut held = crate::pages::activity_snapshot();
+                        held.note = Some(format!("Could not read the activity log: {error}."));
+                        crate::pages::activity_cache(held);
+                    }
+                }
+                crate::pages::repaint_activity();
+                crate::webui::activity_changed();
+            },
+        );
+    }
+
     /// One policy flip: exactly one settings PATCH, then a re-read
     /// that proves what the press did. The editor itself is the
     /// undo: every word it writes can be written back.
@@ -2157,6 +2411,10 @@ impl Chat {
             error: None,
             ..crate::pages::HeldChat::default()
         });
+        // Quick Chat reads the same held transcript, so the paint that grows a
+        // streamed reply repaints its one reply line too. The hook is a no-op
+        // until that surface has been opened.
+        crate::pages::repaint_quick_chat();
         // The name the pages print is this read's, and the shell window's boot
         // payload was painted before it: the window is told once, here, rather
         // than left asking the app until the drawer looks complete.
@@ -2561,7 +2819,12 @@ impl Chat {
         self.paint_chips();
         self.paint_reply();
         self.composer_row.refresh(&self.composer.borrow());
-        let _ = self.send_text(dispatch.text, dispatch.images, dispatch.reply);
+        let _ = self.send_text(
+            dispatch.text,
+            dispatch.images,
+            dispatch.reply,
+            SendHome::Composer,
+        );
     }
 
     /// Stage the clipboard's picture as a chip. Returns whether the
@@ -2743,6 +3006,26 @@ impl Chat {
         self.publish_composer();
     }
 
+    /// The reader's own draft, as the chat panel's entry holds it. Quick
+    /// Chat asserts against this: its send path must never write another
+    /// surface's words into the composer.
+    #[cfg(test)]
+    pub(crate) fn draft_text(&self) -> String {
+        self.composer_row.input_text()
+    }
+
+    /// Quick Chat's send: one plain message into the thread this panel holds,
+    /// through the same send slot, the same bridge stream and the same
+    /// repaint every composer press uses. The words come from Quick Chat's own
+    /// entry, so a refusal there never lands in the reader's draft.
+    pub fn quick_send(self: &Rc<Self>, text: &str) -> SendStart {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return SendStart::Refused("Type a message first.");
+        }
+        self.send_text(text, Vec::new(), None, SendHome::QuickChat)
+    }
+
     /// Dispatch one message: the composer's draft, an option button's
     /// text, staged pictures, or text with pictures. One press
     /// dispatches once; a press while the slot is held by the one
@@ -2754,10 +3037,17 @@ impl Chat {
         draft: String,
         images: Vec<StagedImage>,
         reply: Option<super::composer::ReplyQuote>,
+        home: SendHome,
     ) -> SendStart {
         let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
             Some(ticket) => ticket,
             None => {
+                // A quick press that arrives while the slot is held is refused
+                // in its own surface: queueing it would put another surface's
+                // words into the composer's line.
+                if home == SendHome::QuickChat {
+                    return SendStart::Refused("Still working — send again in a moment.");
+                }
                 let dispatch = super::composer::Dispatch {
                     text: draft,
                     images,
@@ -2801,12 +3091,14 @@ impl Chat {
         };
         let Some(client) = self.client.borrow().clone() else {
             self.session.borrow_mut().accept(&ticket);
-            let _ = self.composer.borrow_mut().finish_send();
-            self.composer.borrow_mut().restore(images);
-            self.restore_words(&draft);
-            self.paint_chips();
-            self.restore_quote(reply.clone());
-            self.composer_row.refresh(&self.composer.borrow());
+            if home == SendHome::Composer {
+                let _ = self.composer.borrow_mut().finish_send();
+                self.composer.borrow_mut().restore(images);
+                self.restore_words(&draft);
+                self.paint_chips();
+                self.restore_quote(reply.clone());
+                self.composer_row.refresh(&self.composer.borrow());
+            }
             return SendStart::Refused("Sign in before sending.");
         };
         let verified = self
@@ -2819,13 +3111,15 @@ impl Chat {
         // hand them back instead of dropping them down the plain path.
         if !images.is_empty() && verified.is_none() {
             self.session.borrow_mut().accept(&ticket);
-            let _ = self.composer.borrow_mut().finish_send();
-            self.composer.borrow_mut().restore(images);
-            self.restore_words(&draft);
-            self.paint_chips();
-            self.restore_quote(reply.clone());
-            self.say_send_note("Sign in before sending pictures.");
-            self.composer_row.refresh(&self.composer.borrow());
+            if home == SendHome::Composer {
+                let _ = self.composer.borrow_mut().finish_send();
+                self.composer.borrow_mut().restore(images);
+                self.restore_words(&draft);
+                self.paint_chips();
+                self.restore_quote(reply.clone());
+                self.say_send_note("Sign in before sending pictures.");
+                self.composer_row.refresh(&self.composer.borrow());
+            }
             return SendStart::Refused("Sign in before sending pictures.");
         }
         let scope = self.thread_scope();
@@ -2968,7 +3262,7 @@ impl Chat {
                 // messages both land, each with its own receipt and
                 // its own prove-by-re-read reload.
                 if let Some(next) = next {
-                    let _ = chat.send_text(next.text, next.images, next.reply);
+                    let _ = chat.send_text(next.text, next.images, next.reply, SendHome::Composer);
                 }
             },
         );
@@ -3035,7 +3329,7 @@ impl Chat {
         self.paint_chips();
         self.paint_reply();
         self.composer_row.refresh(&self.composer.borrow());
-        match self.send_text(dispatch.text, dispatch.images, reply) {
+        match self.send_text(dispatch.text, dispatch.images, reply, SendHome::Composer) {
             SendStart::Dispatched | SendStart::Queued => {
                 // One draft: the words the page sent leave the native window's
                 // entry too, so the two surfaces agree on an empty box after a
@@ -3567,7 +3861,7 @@ impl Chat {
         let next = self.composer.borrow_mut().finish_send();
         self.composer_row.refresh(&self.composer.borrow());
         if let Some(next) = next {
-            let _ = self.send_text(next.text, next.images, next.reply);
+            let _ = self.send_text(next.text, next.images, next.reply, SendHome::Composer);
         }
     }
 

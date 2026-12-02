@@ -89,10 +89,12 @@ impl SignIn {
             python_entry.set_text(&detected.display().to_string());
         }
         python_entry.set_placeholder_text(Some("Python interpreter"));
+        crate::widget::describe(&python_entry, "Python interpreter");
         page.append(&python_entry);
 
         let folder_entry = gtk4::Entry::new();
         folder_entry.set_placeholder_text(Some("Session folder"));
+        crate::widget::describe(&folder_entry, "Session folder");
         if let Some(default) = account_dir() {
             folder_entry.set_text(&default.display().to_string());
         }

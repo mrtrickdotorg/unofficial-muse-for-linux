@@ -1735,3 +1735,98 @@ button.search-row:focus-visible { border-color: var(--accent-border); }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Quick Chat: one compact compose surface over every page. Collapsed to a
+ * single pill at the window's foot until a press opens it, so it is reachable
+ * from any page without covering that page's own actions. */
+.quick-chat-root {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.quick-chat-open {
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text);
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.quick-chat-open:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.quick-chat-panel {
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  background: var(--surface-raised);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.quick-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quick-chat-title {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.quick-chat-close,
+.quick-chat-send {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.quick-chat-form {
+  display: flex;
+  gap: 6px;
+}
+
+.quick-chat-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--ground);
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.quick-chat-reply {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.quick-chat-note {
+  margin: 0;
+}

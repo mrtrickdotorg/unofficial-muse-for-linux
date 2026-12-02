@@ -417,6 +417,211 @@ describe("the Library web page", () => {
     expect(seen.filter((request) => request.slug === "calm-space")).toHaveLength(1);
   });
 
+  // Sharing is the one write here that makes something public: one command,
+  // the row's handle, and the published link the service answered with.
+  it("publishes a space through one share command and names the link", async () => {
+    const space = artifact({
+      artifact_ref: "space:calm-space",
+      title: "Calm space",
+      target_kind: "space",
+      slug: "calm-space",
+    });
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) =>
+        command === "library.snapshot"
+          ? { ok: true, artifacts: [space], total: 1, loaded: true }
+          : {
+              ok: true,
+              slug: "calm-space",
+              accepted: true,
+              url: "https://muse.ai/s/calm-space",
+              needs_disclosure: false,
+            },
+      (request) => seen.push(request),
+    );
+
+    render(<Library />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
+
+    expect(
+      await screen.findByText("Published: https://muse.ai/s/calm-space"),
+    ).toBeInTheDocument();
+    expect(commands).toEqual(["library.snapshot", "library.share"]);
+    const press = seen.find((request) => request.cmd === "library.share");
+    expect(press).toEqual({
+      id: press?.id,
+      cmd: "library.share",
+      slug: "calm-space",
+      share_type: "cloudflare",
+    });
+    expect(Object.keys(press ?? {}).sort()).toEqual([
+      "cmd",
+      "id",
+      "share_type",
+      "slug",
+    ]);
+  });
+
+  // A disclosure is not a publish: the page shows the service's own words and
+  // sends nothing until Publish, which carries the opaque token back exactly
+  // once.
+  it("holds a disclosure until Publish, then sends the confirmation once", async () => {
+    const space = artifact({
+      artifact_ref: "space:calm-space",
+      title: "Calm space",
+      target_kind: "space",
+      slug: "calm-space",
+    });
+    const confirmation = {
+      token: "a".repeat(64),
+      summary: "Anyone with the link can read this space.",
+    };
+    let shares = 0;
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) => {
+        if (command === "library.snapshot") {
+          return { ok: true, artifacts: [space], total: 1, loaded: true };
+        }
+        shares += 1;
+        if (shares === 1) {
+          return {
+            ok: true,
+            slug: "calm-space",
+            accepted: true,
+            needs_disclosure: true,
+            share_type: "public",
+            disclosure_summary: "Anyone with the link can read this space.",
+            disclosure_flags: ["shows_chat_titles", "includes_shared_files"],
+            disclosure_confirmation: confirmation,
+          };
+        }
+        return {
+          ok: true,
+          slug: "calm-space",
+          accepted: true,
+          url: "https://muse.ai/s/calm-space",
+          needs_disclosure: false,
+        };
+      },
+      (request) => seen.push(request),
+    );
+
+    render(<Library />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
+
+    expect(
+      await screen.findByText("Anyone with the link can read this space."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("shows_chat_titles")).toBeInTheDocument();
+    expect(screen.getByText("includes_shared_files")).toBeInTheDocument();
+    expect(commands).toEqual(["library.snapshot", "library.share"]);
+    expect(screen.queryByText(/Published:/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    expect(
+      await screen.findByText("Published: https://muse.ai/s/calm-space"),
+    ).toBeInTheDocument();
+    expect(commands).toEqual([
+      "library.snapshot",
+      "library.share",
+      "library.share",
+    ]);
+    const presses = seen.filter((request) => request.cmd === "library.share");
+    expect(presses).toHaveLength(2);
+    // The first press asks; the second is the acceptance, and it carries the
+    // service's token and type untouched.
+    expect(presses[0].confirmation).toBeUndefined();
+    expect(presses[1]).toEqual({
+      id: presses[1].id,
+      cmd: "library.share",
+      slug: "calm-space",
+      // The reply's own type, not the page's default.
+      share_type: "public",
+      confirmation,
+    });
+  });
+
+  it("sends nothing when a disclosure is cancelled", async () => {
+    const space = artifact({
+      artifact_ref: "space:calm-space",
+      title: "Calm space",
+      target_kind: "space",
+      slug: "calm-space",
+    });
+    const commands = installChannel(
+      (command) =>
+        command === "library.snapshot"
+          ? { ok: true, artifacts: [space], total: 1, loaded: true }
+          : {
+              ok: true,
+              slug: "calm-space",
+              accepted: true,
+              needs_disclosure: true,
+              share_type: "cloudflare",
+              disclosure_summary: "Anyone with the link can read this space.",
+              disclosure_flags: ["shows_chat_titles"],
+              disclosure_confirmation: { token: "b".repeat(64) },
+            },
+    );
+
+    render(<Library />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(
+      await screen.findByText("Nothing was published: the share was cancelled."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish" })).toBeNull();
+    expect(commands).toEqual(["library.snapshot", "library.share"]);
+  });
+
+  it("keeps the held rows and names a refused share", async () => {
+    const space = artifact({
+      artifact_ref: "space:held-space",
+      title: "Held space",
+      target_kind: "space",
+      slug: "held-space",
+    });
+    const commands = installChannel(
+      (command) =>
+        command === "library.snapshot"
+          ? { ok: true, artifacts: [space], total: 1, loaded: true }
+          : { ok: false, error: "the space is not ready to publish" },
+    );
+
+    render(<Library />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
+
+    expect(
+      await screen.findByText(
+        /did not take the press: the space is not ready to publish\. Nothing changed\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Held space")).toBeInTheDocument();
+    expect(commands).toEqual(["library.snapshot", "library.share"]);
+  });
+
+  it("offers no share on a file row", async () => {
+    installChannel(() => ({
+      ok: true,
+      artifacts: [artifact({ title: "Plan.pdf", format: "pdf" })],
+      total: 1,
+      loaded: true,
+    }));
+
+    render(<Library />);
+
+    expect(await screen.findByText("Plan.pdf")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  });
+
   it("offers no unshare on a file row", async () => {
     installChannel(() => ({
       ok: true,

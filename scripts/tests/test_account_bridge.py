@@ -1197,7 +1197,392 @@ class BridgeTests(unittest.TestCase):
             "agents": [{"prompt": "Sweep", "status": "completed",
             "created_at": "1970-01-01T00:01:40+00:00",
             "completed_at": "1970-01-01T00:03:20+00:00",
-            "final_response": "Swept."}]})
+                            "final_response": "Swept."}]})
+
+    def test_voices_reads_only_the_inventory_and_writes_nothing(self):
+        # The picker is a read: two GET routes, no select, no call. The
+        # projection is the page's whole vocabulary, so the raw payload a
+        # route carries never reaches a window.
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, timeout=None):
+                calls.append(method)
+                if method == "voice.available_voices":
+                    return {"ok": True, "result": {
+                        "voices": [
+                            {"id": "avocado_v2:MAI_01", "name": "Aria",
+                             "description": "Feminine, American, Friendly, Warm",
+                             "gender": "Feminine", "accent": "American",
+                             "tone": "Warm", "raw": "SECRET"},
+                            {"id": "", "name": "Nameless"},
+                            {"id": "avocado_v2:dropped", "name": "Dropped",
+                             "unknown": {"secret": True}},
+                        ],
+                        "suggested": [{"id": "avocado_v2:MAI_01",
+                                        "name": "Aria", "raw": "SECRET"}],
+                        "sample_line": "not a voice row",
+                        "current": {"voice_id": "ignored"}}}
+                if method == "voice.active_voice":
+                    return {"ok": True, "result": {
+                        "voice_id": "avocado_v2:MAI_01", "voice_name": "Aria",
+                        "sample_line": "Hi, I'm Aria.", "source": "stored",
+                        "raw": "SECRET"}}
+                raise AssertionError("nonallowlisted route")
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "voices"})
+        self.assertEqual(calls, ["voice.available_voices", "voice.active_voice"])
+        self.assertEqual(result, {
+            "voices": [{"id": "avocado_v2:MAI_01", "name": "Aria",
+                "description": "Feminine, American, Friendly, Warm",
+                "gender": "Feminine", "accent": "American", "tone": "Warm"},
+                {"id": "avocado_v2:dropped", "name": "Dropped",
+                 "description": "", "gender": "", "accent": "", "tone": ""}],
+            "suggested": [{"id": "avocado_v2:MAI_01", "name": "Aria"}],
+            "current": {"voice_id": "avocado_v2:MAI_01", "voice_name": "Aria",
+                        "sample_line": "Hi, I'm Aria.", "source": "stored"},
+        })
+
+    def test_voices_refusal_raises_instead_of_an_empty_inventory(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, timeout=None):
+                raise RuntimeError("voice.available_voices -> 403 Forbidden")
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        with self.assertRaises(Exception) as caught:
+            bridge.Adapter(Client(), {}).dispatch({"op": "voices"})
+        # A refused read is a failure the caller reports, never a list: the
+        # adapter classifies it like every other route's refusal.
+        self.assertNotIsInstance(caught.exception, AssertionError)
+        self.assertIsInstance(caught.exception, bridge.BridgeFailure)
+        self.assertTrue(caught.exception.code)
+
+    def test_voices_accepts_no_fields_and_requires_its_own_op(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "voices", "config_dir": "/unused"})
+        for bad in [{"op": "voices", "config_dir": "/unused", "voice_id": "x"},
+                    {"op": "voices", "config_dir": "/unused", "call_id": "c"}]:
+            with self.subTest(bad=bad), self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(bad)
+
+
+    def test_activity_reads_one_route_and_projects_only_the_log(self):
+        # The Activity page is a read: one GET route, no subscribe, no
+        # stream. The projection is the page's whole vocabulary, so the
+        # route's details, ids and unknown fields never reach a window.
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, timeout=None):
+                calls.append(method)
+                days = [{
+                    "date": "2026-12-01",
+                    "count": 2,
+                    "activities": [
+                        {"timestamp": "2026-12-01T23:58:27Z", "type": "web_search",
+                         "title": "Searched: lots", "status_title": "Searched",
+                         "subtitle": None, "status": "success",
+                         "task_label": "Searching", "message_id": "SECRET-ID",
+                         "details": {"query": "SECRET"}, "raw": "SECRET"},
+                        {"timestamp": "2026-12-01T23:00:00Z", "type": "write",
+                         "title": "", "status_title": ""},
+                        {"timestamp": "2026-12-01T22:00:00Z", "type": "goal",
+                         "title": "Goal done", "status_title": "",
+                         "subtitle": "two", "status": "success",
+                         "task_label": "", "unknown": {"secret": True}},
+                    ],
+                }, {"count": 1, "activities": [{"title": "no date"}]},
+                   {"date": "2026-11-30", "count": "not an int",
+                    "activities": [{"title": "x"}]}]
+                days.extend({"date": f"2026-01-{i:02d}", "count": 0,
+                             "activities": []} for i in range(1, 61))
+                crowded = {"date": "2026-10-01", "count": 999,
+                           "activities": [{"title": f"row {i}"} for i in range(205)]}
+                return {"ok": True, "result": {"days": [crowded] + days}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "activity_log"})
+        self.assertEqual(calls, ["activity.list"])
+        self.assertNotIn("SECRET", str(result))
+        # Bounds: at most 60 days, at most 200 activities in one day.
+        self.assertEqual(len(result["days"]), 60)
+        self.assertEqual(len(result["days"][0]["activities"]), 200)
+        self.assertEqual(result["days"][0]["count"], 999)
+        # A day with no date is skipped; a non-int count falls back to the
+        # projected rows; a row with neither title nor status title is skipped.
+        first = result["days"][0]
+        self.assertEqual(set(first["activities"][0]), {
+            "timestamp", "type", "title", "status_title", "subtitle",
+            "status", "task_label"})
+        self.assertEqual(first["activities"][0]["title"], "row 0")
+        day = next(day for day in result["days"] if day["date"] == "2026-11-30")
+        self.assertEqual(day["count"], 1)
+        self.assertEqual(day["activities"][0]["subtitle"], "")
+        self.assertTrue(all(day["date"] for day in result["days"]))
+        for day in result["days"]:
+            self.assertNotIn("message_id", str(day))
+        bridge.validate_request({"op": "activity_log", "config_dir": "/unused"})
+        with self.assertRaises(bridge.BridgeFailure):
+            bridge.validate_request({"op": "activity_log", "config_dir": "/unused",
+                                     "days": 1})
+
+    def test_activity_refusal_raises_instead_of_an_empty_log(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, timeout=None):
+                raise RuntimeError("activity.list -> 503 Service Unavailable")
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        with self.assertRaises(Exception) as caught:
+            bridge.Adapter(Client(), {}).dispatch({"op": "activity_log"})
+        self.assertIsInstance(caught.exception, bridge.BridgeFailure)
+        self.assertTrue(caught.exception.code)
+
+    def test_connector_disconnect_sends_the_path_id_and_empty_json_body(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"whatever": "the answer shape is unrecorded"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connector_disconnect", "connector_id": "alpha"})
+        self.assertEqual(
+            calls,
+            [("connectors.disconnect",
+              {"path_params": {"id": "alpha"}, "body": {}})])
+        self.assertEqual(result, {"connector_id": "alpha", "accepted": True})
+
+    def test_connector_disconnect_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "connector_disconnect", "connector_id": "ok-id",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"connector_id": ""}, {"connector_id": "a/b"},
+                    {"connector_id": 7}, {"connector_id": "x" * 257}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="connector_disconnect",
+                                             config_dir="/tmp/x"))
+
+    def test_custom_connector_delete_sends_the_name_once(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"whatever": "the answer shape is unrecorded"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "custom_connector_delete", "name": "custom.acme"})
+        self.assertEqual(
+            calls, [("custom_connectors.delete", {"body": {"name": "custom.acme"}})])
+        self.assertEqual(result, {"name": "custom.acme", "accepted": True})
+
+    def test_custom_connector_delete_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "custom_connector_delete", "name": "custom.acme",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"name": ""}, {"name": 7}, {"name": "x" * 257},
+                    {"name": "a\x00b"}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="custom_connector_delete",
+                                             config_dir="/tmp/x"))
+
+    def test_connectors_reads_the_catalog_and_the_custom_list_only(self):
+        # Settings→Connectors is two reads: GET /connectors and
+        # POST /v1/custom-connectors/list (empty body). The projection is the
+        # page's whole vocabulary -- icon URLs, consent copy and any unknown
+        # key stay in the bridge -- and a failing custom list must not take
+        # the connector listing down with it.
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "connectors.list":
+                    rows = [{
+                        "id": "agentman_skills", "name": "Agentman Skills",
+                        "description": "Find, run and manage skills",
+                        "icon": "agentman_skills", "icon_url": "https://SECRET/icon.png",
+                        "supports_multiple_accounts": False, "is_custom": False,
+                        "management_kind": "auth", "needs_reauth": True,
+                        "state": "disconnected",
+                        "consent": {"hatch": {"bullets": ["SECRET consent"]}},
+                    }, {"id": "browser", "name": "Browser", "state": "connected",
+                        "management_kind": "policy_only"},
+                       {"id": "no_name", "description": "dropped"}]
+                    rows.extend({"id": f"c{i}", "name": f"Connector {i}"}
+                                for i in range(302))
+                    return {"ok": True, "result": {"connectors": rows}}
+                return {"ok": True, "result": {"connectors": [{
+                    "name": "custom.cloudflare", "hosts": [f"host{i}" for i in range(25)],
+                    "schema": "api_key", "mode": "api_key", "privsep": False,
+                    "connected": True, "disabled": False, "secret": "SECRET",
+                }, {"hosts": ["dropped.example"]}]}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "connectors"})
+        self.assertEqual([call[0] for call in calls],
+                         ["connectors.list", "custom_connectors.list"])
+        self.assertEqual(calls[1][1].get("body"), {})
+        self.assertNotIn("SECRET", str(result))
+        self.assertEqual(len(result["connectors"]), 300)
+        first = result["connectors"][0]
+        self.assertEqual(set(first), {
+            "id", "name", "description", "management_kind", "state",
+            "needs_reauth", "is_custom", "supports_multiple_accounts"})
+        self.assertTrue(first["needs_reauth"])
+        self.assertEqual(result["connectors"][1]["state"], "connected")
+        # Custom connectors: capped hosts, projected flags, nameless skipped.
+        self.assertEqual(len(result["custom"]), 1)
+        self.assertEqual(len(result["custom"][0]["hosts"]), 20)
+        self.assertEqual(set(result["custom"][0]), {
+            "name", "hosts", "schema", "mode", "connected", "disabled"})
+        self.assertTrue(result["custom"][0]["connected"])
+        bridge.validate_request({"op": "connectors", "config_dir": "/unused"})
+        with self.assertRaises(bridge.BridgeFailure):
+            bridge.validate_request({"op": "connectors", "config_dir": "/unused",
+                                     "id": "x"})
+
+    def test_a_failing_custom_list_leaves_the_connector_listing(self):
+        # The page's rows are the connector listing; a custom list that
+        # refuses is reported as empty instead of failing the whole read.
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                if method == "custom_connectors.list":
+                    raise RuntimeError("custom_connectors.list -> 503")
+                return {"ok": True, "result": {"connectors": [
+                    {"id": "asana", "name": "Asana", "state": "disconnected"}]}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "connectors"})
+        self.assertEqual([row["id"] for row in result["connectors"]], ["asana"])
+        self.assertEqual(result["custom"], [])
+
+    def test_connector_detail_reads_three_routes_and_bounds_permissions(self):
+        # One connector's page: GET /connectors/{id}, /connect/info and
+        # /permissions. The OAuth URL is shown, never followed: only an
+        # http(s) address travels, and every section list is bounded.
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "connectors.get":
+                    return {"ok": True, "result": {
+                        "id": "agentman_skills", "name": "Agentman Skills",
+                        "description": "Skills", "state": "disconnected",
+                        "management_kind": "auth", "needs_reauth": False,
+                        "is_custom": False, "supports_multiple_accounts": False,
+                        "icon_url": "https://SECRET/icon.png", "extra": "SECRET",
+                    }}
+                if method == "connectors.connect_info":
+                    return {"ok": True, "result": {"action": {
+                        "type": "oauth", "url": "https://auth.example/oauth?state=SECRET"}}}
+                sections = [{"label": "Read permissions", "groups": [{
+                    "label": "Skills", "methods": [
+                        {"key": f"tool_{i}", "label": f"Tool {i}", "mode": "ask",
+                         "mode_options": ["allow", "bogus", "deny"],
+                         "mode_source": "default"} for i in range(205)]}]}]
+                sections.extend({"label": f"s{i}", "groups": []} for i in range(20))
+                return {"ok": True, "result": {"sections": sections}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "connector_detail", "id": "agentman_skills"})
+        self.assertEqual([call[0] for call in calls], [
+            "connectors.get", "connectors.connect_info", "connectors.permissions"])
+        self.assertTrue(all(call[1].get("path_params") == {"id": "agentman_skills"}
+                            for call in calls))
+        self.assertEqual(set(result["connector"]), {
+            "id", "name", "description", "management_kind", "state",
+            "needs_reauth", "is_custom", "supports_multiple_accounts"})
+        self.assertEqual(result["action"]["type"], "oauth")
+        self.assertTrue(result["action"]["url"].startswith("https://"))
+        self.assertEqual(len(result["sections"]), 20)
+        methods = result["sections"][0]["groups"][0]["methods"]
+        self.assertEqual(len(methods), 200)
+        self.assertEqual(set(methods[0]), {"key", "label", "mode", "mode_options"})
+        self.assertEqual(methods[0]["mode_options"], ["allow", "deny"])
+        self.assertNotIn("icon_url", str(result))
+
+        # A non-http action URL is not a link the page may follow.
+        class NonHttpGateway(Gateway):
+            def call_json(self, method, **kwargs):
+                if method == "connectors.connect_info":
+                    return {"ok": True, "result": {"action": {
+                        "type": "oauth", "url": "javascript:alert(1)"}}}
+                return super().call_json(method, **kwargs)
+        class NonHttpClient(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield NonHttpGateway()
+        detail = bridge.Adapter(NonHttpClient(), {}).dispatch(
+            {"op": "connector_detail", "id": "agentman_skills"})
+        self.assertEqual(detail["action"]["url"], "")
+
+        # The id comes from the held listing: a made-up id never builds a
+        # gateway at all.
+        class UnreachableClient(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                raise AssertionError("no gateway for a refused id")
+        for bad in ["", "UPPER", "has space", "a/b", "x" * 129, "ok\x00id"]:
+            with self.subTest(bad=bad), self.assertRaises(bridge.BridgeFailure):
+                bridge.Adapter(UnreachableClient(), {}).dispatch(
+                    {"op": "connector_detail", "id": bad})
+        with self.assertRaises(bridge.BridgeFailure):
+            bridge.validate_request({"op": "connector_detail", "config_dir": "/unused"})
+        bridge.validate_request({"op": "connector_detail", "config_dir": "/unused",
+                                 "id": "agentman_skills"})
+
+    def test_connector_detail_refusal_raises_instead_of_an_empty_page(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                raise RuntimeError("connectors.get -> 403 Forbidden")
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        with self.assertRaises(Exception) as caught:
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "connector_detail", "id": "agentman_skills"})
+        self.assertIsInstance(caught.exception, bridge.BridgeFailure)
+        self.assertTrue(caught.exception.code)
 
     def test_artifacts_reads_one_route_and_projects_only_actionable_fields(self):
         from contextlib import contextmanager
@@ -1339,6 +1724,136 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(bridge.BridgeFailure):
                 bridge.validate_request(dict(bad, op="space_delete",
                                                config_dir="/tmp/x"))
+
+    def test_space_share_status_reads_one_path_only_get(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"slug": "my-space", "url": None, "ok": True,
+                        "serve_published_version": False,
+                        "audience_shortcode": None,
+                        "audience_policy_source": "cloudflare",
+                        "published_manifest_sha256": None}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_share_status", "slug": "my-space"})
+        self.assertEqual(
+            calls,
+            [("spaces.share.status",
+              {"path_params": {"slug": "my-space"}, "timeout": 20})])
+        self.assertEqual(result["slug"], "my-space")
+        self.assertIsNone(result["url"])
+        self.assertFalse(result["serve_published_version"])
+        self.assertEqual(result["audience_policy_source"], "cloudflare")
+        self.assertTrue(result["ok"])
+
+    def test_space_share_status_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "space_share_status", "slug": "ok-slug",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"slug": ""}, {"slug": "a/b"}, {"slug": 7},
+                    {"slug": "x" * 257}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="space_share_status",
+                                             config_dir="/tmp/x"))
+
+    def test_space_share_review_reads_one_path_only_get(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {
+                    "ok": True,
+                    "review": {"checked_files": 14, "findings": [], "ok": True,
+                               "reviewed_at": "2026-12-02T14:57:40Z",
+                               "scanned_bytes": 39209,
+                               "slug": "my-space", "status": "safe"},
+                    "disclosure": {
+                        "contains_personal_information": True,
+                        "contains_chat_history": True,
+                        "contains_user_shared_media": True,
+                        "contains_secrets_or_credentials": False}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_share_review", "slug": "my-space"})
+        self.assertEqual(
+            calls,
+            [("spaces.share.review",
+              {"path_params": {"slug": "my-space"}, "timeout": 20})])
+        self.assertEqual(result["status"], "safe")
+        self.assertEqual(result["checked_files"], 14)
+        self.assertEqual(result["scanned_bytes"], 39209)
+        self.assertEqual(result["findings_count"], 0)
+        self.assertTrue(result["contains_personal_information"])
+        self.assertFalse(result["contains_secrets_or_credentials"])
+
+    def test_space_share_review_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "space_share_review", "slug": "ok-slug",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"slug": ""}, {"slug": "a/b"}, {"slug": 7},
+                    {"slug": "x" * 257}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="space_share_review",
+                                             config_dir="/tmp/x"))
+
+    def test_space_save_dispatches_one_path_only_post(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"whatever": "the answer shape is unrecorded"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_save", "slug": "my-space"})
+        self.assertEqual(calls, [("spaces.save", {"path_params": {"slug": "my-space"}})])
+        self.assertEqual(result, {"slug": "my-space", "accepted": True})
+
+    def test_space_saved_delete_sends_only_the_slug(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"whatever": "the answer shape is unrecorded"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_saved_delete", "slug": "my-space"})
+        # The saved-space route's query is part of its template; sending
+        # `source` again was refused as a duplicate field.
+        self.assertEqual(
+            calls, [("spaces.saved.delete", {"path_params": {"slug": "my-space"}})])
+        self.assertEqual(result, {"slug": "my-space", "accepted": True})
+
+    def test_space_save_and_saved_delete_requests_are_validated(self):
+        bridge = load_bridge()
+        for op in ("space_save", "space_saved_delete"):
+            bridge.validate_request({"op": op, "slug": "ok-slug",
+                                     "config_dir": "/tmp/x"})
+            for bad in ({}, {"slug": ""}, {"slug": "a/b"}, {"slug": 7},
+                        {"slug": "x" * 257}):
+                with self.assertRaises(bridge.BridgeFailure):
+                    bridge.validate_request(dict(bad, op=op, config_dir="/tmp/x"))
 
     def test_space_share_sends_the_probed_publish_once(self):
         from contextlib import contextmanager
@@ -1487,6 +2002,397 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["format"], "html")
         self.assertTrue(result["truncated"])
         self.assertIsNone(result["html"])
+
+    def test_onboarding_complete_sends_one_empty_body_and_projects(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"ok": True, "completed_at": "2026-12-02T15:49:05Z",
+                        "entry_context_accepted": True}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "onboarding_complete"})
+        self.assertEqual(result, {"ok": True, "completed_at": "2026-12-02T15:49:05Z"})
+        self.assertEqual(calls, [("onboarding.complete", {"body": {}, "timeout": 30})])
+
+    def test_maintenance_writes_send_one_empty_body_each_and_project(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "api.ideas.reset":
+                    return {"ok": True, "ideas_deleted": 362, "feeds_deleted": 1,
+                            "snapshots_deleted": 60}
+                if method == "onboarding.reset":
+                    return {"ok": True}
+                return {"accepted": False, "status": "internalized",
+                        "summary": "runs inside self-improvement maintenance"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        self.assertEqual(adapter.dispatch({"op": "ideas_reset"}),
+                         {"ok": True, "ideas_deleted": 362, "feeds_deleted": 1})
+        self.assertEqual(adapter.dispatch({"op": "onboarding_reset"}), {"ok": True})
+        self.assertEqual(adapter.dispatch({"op": "memory_consolidate"}),
+                         {"ok": False, "accepted": False, "status": "internalized",
+                          "summary": "runs inside self-improvement maintenance"})
+        self.assertEqual(adapter.dispatch({"op": "memory_reindex"}),
+                         {"ok": False, "accepted": False, "status": "internalized",
+                          "summary": "runs inside self-improvement maintenance"})
+        self.assertEqual(calls, [
+            ("api.ideas.reset", {"body": {}, "timeout": 60}),
+            ("onboarding.reset", {"body": {}, "timeout": 60}),
+            ("memory.consolidate", {"body": {}, "timeout": 60}),
+            ("memory.reindex", {"body": {}, "timeout": 60}),
+        ])
+
+    def test_system_read_calls_one_whitelisted_route_and_projects_scalars(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"ok": True, "result": {"active": 2, "flag": True,
+                                               "name": "x" * 400, "nested": {"a": 1},
+                                               "list": [1, 2]}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        for route in bridge.SYSTEM_READ_ROUTES:
+            result = adapter.dispatch({"op": "system_read", "route": route})
+            self.assertEqual(result["route"], route)
+            keys = [field["key"] for field in result["fields"]]
+            self.assertEqual(keys, ["active", "flag", "name"])
+            self.assertEqual(result["fields"][2]["value"], "x" * 160)
+        self.assertEqual(calls, [(route, {"timeout": 20})
+                                 for route in bridge.SYSTEM_READ_ROUTES])
+        with self.assertRaises(bridge.BridgeFailure):
+            adapter.dispatch({"op": "system_read", "route": "fs.read"})
+        with self.assertRaises(bridge.BridgeFailure):
+            adapter.dispatch({"op": "system_read"})
+
+    def test_settings_writes_send_one_exact_body_each(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "chat.themes.set":
+                    return {"result": "ok", "selected_theme_id": kwargs["body"]["theme_id"]}
+                if method == "invite.badge.seen":
+                    return {"seen_badge_version": kwargs["body"]["badge_version"]}
+                return {"result": "ok", "training_enabled": kwargs["body"]["training_enabled"],
+                        "training_objection": {"status": "not_filed", "objected_at_ms": None}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        self.assertEqual(adapter.dispatch({"op": "chat_theme_set", "theme_id": "default"}),
+                         {"selected_theme_id": "default"})
+        self.assertEqual(adapter.dispatch({"op": "invite_badge_seen", "badge_version": 0}),
+                         {"seen_badge_version": 0})
+        self.assertEqual(adapter.dispatch({"op": "product_training_set",
+                                           "training_enabled": False}),
+                         {"training_enabled": False})
+        self.assertEqual(calls, [
+            ("chat.themes.set", {"body": {"theme_id": "default"}, "timeout": 20}),
+            ("invite.badge.seen", {"body": {"badge_version": 0}, "timeout": 20}),
+            ("product_improvements.set", {"body": {"training_enabled": False}, "timeout": 20}),
+        ])
+
+    def test_settings_write_arguments_are_validated(self):
+        bridge = load_bridge()
+        from contextlib import contextmanager
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                raise AssertionError("an invalid argument must never reach the service")
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        for bad in ({"op": "chat_theme_set", "theme_id": ""},
+                    {"op": "chat_theme_set", "theme_id": "Bad Theme"},
+                    {"op": "chat_theme_set", "theme_id": "x" * 65},
+                    {"op": "invite_badge_seen", "badge_version": -1},
+                    {"op": "invite_badge_seen", "badge_version": "0"},
+                    {"op": "product_training_set", "training_enabled": "no"}):
+            with self.assertRaises(bridge.BridgeFailure):
+                adapter.dispatch(bad)
+
+    def test_onboarding_reads_are_one_path_only_get_each_and_projected(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {
+                    "onboarding.state": {"bootstrap_mode": True,
+                                         "questions": [{}, {}], "raw": "drop"},
+                    "onboarding.identity": {"assistant_names": ["Lotus", 7],
+                                            "raw": "drop"},
+                    "onboarding.questions": {"bootstrap_mode": False, "questions": [
+                        {"id": "busy", "question": "Are you busy?",
+                         "body": "long body", "media": None,
+                         "options": [{"id": "yes"}, {"id": "no"}]}]},
+                    "onboarding.tasks": {"tasks": [{
+                        "id": "inbox_triage", "title": "Triage",
+                        "summary": "long", "icon_uri": "/api/idea-cards/media/icon-x"}]},
+                    "onboarding.variants": {"variants": ["a", "b", 3]},
+                }[method]
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        self.assertEqual(adapter.dispatch({"op": "onboarding_state"}),
+                         {"bootstrap_mode": True, "question_count": 2})
+        self.assertEqual(adapter.dispatch({"op": "onboarding_identity"}),
+                         {"assistant_names": ["Lotus"], "name_count": 1})
+        self.assertEqual(
+            adapter.dispatch({"op": "onboarding_questions"}),
+            {"bootstrap_mode": False, "questions": [
+                {"id": "busy", "question": "Are you busy?", "option_count": 2}]})
+        self.assertEqual(adapter.dispatch({"op": "onboarding_tasks"}),
+                         {"tasks": [{"id": "inbox_triage", "title": "Triage"}]})
+        self.assertEqual(adapter.dispatch({"op": "onboarding_variants"}),
+                         {"variants": ["a", "b"], "variant_count": 2})
+        self.assertEqual(
+            calls, [("onboarding.state", {"timeout": 20}),
+                    ("onboarding.identity", {"timeout": 20}),
+                    ("onboarding.questions", {"timeout": 20}),
+                    ("onboarding.tasks", {"timeout": 20}),
+                    ("onboarding.variants", {"timeout": 20})])
+
+    def test_chat_themes_and_unread_read_one_path_only_get(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "chat.themes":
+                    return {"selected_theme_id": "blue", "order": ["default", "blue"],
+                            "options": {"blue": {"userText": {}}}}
+                return {"seen_at_ms": 12, "thread_id": "t-1", "unread_count": 2,
+                        "raw": "drop"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        adapter = bridge.Adapter(Client(), {})
+        self.assertEqual(adapter.dispatch({"op": "chat_themes"}),
+                         {"selected_theme_id": "blue", "order": ["default", "blue"]})
+        self.assertEqual(adapter.dispatch({"op": "chat_unread"}),
+                         {"thread_id": "t-1", "unread_count": 2, "seen_at_ms": 12})
+        self.assertEqual(calls, [("chat.themes", {"timeout": 20}),
+                                 ("chat.unread_count", {"timeout": 20})])
+
+    def test_channels_status_reads_one_path_only_get_and_projects_rows(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"channels": [
+                    {"provider": "whatsapp", "status": "unlinked", "linked": False,
+                     "enabled": True, "running": False, "next_action": "link",
+                     "token_configured": True, "supports": ["link", "unlink"],
+                     "secret": "must not travel"},
+                ], "ts_ms": 179, "raw": "dropped"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "channels_status"})
+        self.assertEqual(calls, [("channels.status", {"timeout": 20})])
+        self.assertEqual(result, {"channels": [{
+            "provider": "whatsapp", "status": "unlinked", "linked": False,
+            "enabled": True, "running": False, "next_action": "link",
+            "token_configured": True, "supports": ["link", "unlink"],
+        }]})
+
+    def test_channels_status_refusal_raises_and_drops_malformed_rows(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                raise RuntimeError("gateway status=503")
+        class Failing(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        with self.assertRaises(Exception):
+            bridge.Adapter(Failing(), {}).dispatch({"op": "channels_status"})
+        class Sloppy:
+            def call_json(self, method, **kwargs):
+                return {"channels": ["not a row", {"provider": 7}]}
+        class Loose(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Sloppy()
+        result = bridge.Adapter(Loose(), {}).dispatch({"op": "channels_status"})
+        self.assertEqual(result["channels"][0]["provider"], "")
+        self.assertEqual(result["channels"][0]["supports"], [])
+
+    def test_billing_reads_the_wallet_and_projects_only_the_rows_it_names(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                # The live answer nests the list under `result`; the generic
+                # scalar projection cannot see it, which is why this read is
+                # typed.
+                return {"ok": True, "result": {"payment_methods": [
+                    {"payment_method": "stripe_link",
+                     "display_name": "Stripe Link",
+                     "supported_credentials": ["card", "shared_payment_token"],
+                     "supported_credential_modes": ["card_shaped"],
+                     "secret": "must not travel"},
+                    "not a row",
+                ], "billing_email": "private@example.com"}}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch({"op": "billing"})
+        self.assertEqual(calls, [("wallet.get", {"timeout": 20})])
+        self.assertEqual(result, {"payment_methods": [
+            {"name": "Stripe Link", "method": "stripe_link",
+             "credentials": ["card", "shared_payment_token"]},
+        ]})
+
+    def test_billing_refusal_raises_and_an_empty_wallet_stays_empty(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                raise RuntimeError("gateway status=403")
+        class Failing(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        with self.assertRaises(Exception):
+            bridge.Adapter(Failing(), {}).dispatch({"op": "billing"})
+        class Empty:
+            def call_json(self, method, **kwargs):
+                return {"ok": True, "result": {}}
+        class Loose(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Empty()
+        self.assertEqual(bridge.Adapter(Loose(), {}).dispatch({"op": "billing"}),
+                         {"payment_methods": []})
+
+    def test_invite_badge_and_product_improvements_read_one_path_only_get(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "invite.badge.get":
+                    return {"has_unseen_invite_redemptions": True,
+                            "badge_version": 3, "seen_badge_version": 2,
+                            "extra": "dropped"}
+                return {"training_enabled": False,
+                        "training_objection": {"status": "filed",
+                                               "objected_at_ms": 12},
+                        "extra": "dropped"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "invite_badge"}),
+            {"has_unseen_invite_redemptions": True,
+             "badge_version": 3, "seen_badge_version": 2})
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "product_improvements"}),
+            {"training_enabled": False, "objection_status": "filed",
+             "objected_at_ms": 12})
+        self.assertEqual(calls, [("invite.badge.get", {"timeout": 20}),
+                                 ("product_improvements.get", {"timeout": 20})])
+
+    def test_space_share_fix_sends_one_path_only_post(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"whatever": "the answer shape is unrecorded"}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_share_fix", "slug": "my-space"})
+        self.assertEqual(
+            calls,
+            [("spaces.share.fix",
+              {"path_params": {"slug": "my-space"}, "timeout": 20})])
+        self.assertEqual(result, {"slug": "my-space", "accepted": True})
+
+    def test_space_share_fix_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "space_share_fix", "slug": "ok-slug",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"slug": ""}, {"slug": "a/b"}, {"slug": 7},
+                    {"slug": "x" * 257}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="space_share_fix",
+                                             config_dir="/tmp/x"))
+
+    def test_space_cvm_render_reads_one_path_only_get(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def request(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return b"<!doctype html><html><body>runtime</body></html>"
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "space_cvm_render", "slug": "my-space"})
+        self.assertEqual(
+            calls, [("spaces.cvm.render",
+                     {"path_params": {"slug": "my-space"}, "timeout": 25})])
+        self.assertEqual(result["slug"], "my-space")
+        self.assertEqual(result["format"], "html")
+        self.assertFalse(result["truncated"])
+        self.assertIn("runtime", result["html"])
+
+    def test_space_cvm_render_requests_are_validated(self):
+        bridge = load_bridge()
+        bridge.validate_request({"op": "space_cvm_render", "slug": "ok-slug",
+                                 "config_dir": "/tmp/x"})
+        for bad in ({}, {"slug": ""}, {"slug": "a/b"}, {"slug": 7},
+                    {"slug": "x" * 257}):
+            with self.assertRaises(bridge.BridgeFailure):
+                bridge.validate_request(dict(bad, op="space_cvm_render",
+                                             config_dir="/tmp/x"))
 
     def test_space_export_requests_are_validated(self):
         bridge = load_bridge()
@@ -3538,12 +4444,14 @@ class ProbeShapeBuildTests(unittest.TestCase):
 
         info = bridge._feed_prompt_info(Gateway({
             "feed.prompt.get": {"prompt": {"free_text": "Keep it brief",
-                                           "enabled": True}},
+                                           "enabled": True,
+                                           "prompt_id": "prompt-1"}},
             "feed.status": {"refresh_in_progress": True,
                             "next_edition_kind": "evening"},
         }))
         self.assertEqual(info["feed_prompt"],
-                         {"text": "Keep it brief", "enabled": True})
+                         {"text": "Keep it brief", "enabled": True,
+                          "prompt_id": "prompt-1"})
         self.assertEqual(info["feed_status"],
                          {"refresh_in_progress": True,
                           "next_edition_kind": "evening"})
@@ -3600,6 +4508,109 @@ class WriteActionTests(unittest.TestCase):
             {"path_params": {"unit_id": "u1"}, "body": {"reaction": "❤"}})])
         self.assertEqual(result, {"unit_id": "u1", "accepted": True,
                                   "reaction": "❤"})
+
+    def test_feed_unit_projects_the_hero_and_its_social_source(self):
+        bridge = load_bridge()
+        payload = {"unit": {
+            "unit_id": "u1", "title": "A hero unit",
+            "attachment": {
+                "kind": "hero_image",
+                "hero_image_url": "https://example.com/h.jpg",
+                "social_embed_url": "https://example.com/post",
+                "social_source_name": "Threads",
+                "social_source_icon_url": "https://example.com/threads.png",
+            },
+        }}
+
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                return payload
+
+        from contextlib import contextmanager
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        unit = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "feed_unit", "unit_id": "u1"})["unit"]
+        self.assertEqual(unit["attachment_kind"], "hero_image")
+        self.assertEqual(unit["image_url"], "https://example.com/h.jpg")
+        self.assertEqual(unit["social_source_name"], "Threads")
+        self.assertEqual(unit["social_source_icon_url"],
+                         "https://example.com/threads.png")
+        self.assertNotIn("social_embed_url", str(unit))
+
+    def test_feed_unit_tap_sends_the_named_kind_once(self):
+        calls = []
+        bridge, client = self._client(calls, {})
+        result = bridge.Adapter(client, {}).dispatch(
+            {"op": "feed_unit_tap", "unit_id": "u1", "kind": "tap_image"})
+        self.assertEqual(calls, [(
+            "feed.unit.tap",
+            {"path_params": {"unit_id": "u1"}, "body": {"kind": "tap_image"}})])
+        self.assertEqual(result, {"unit_id": "u1", "accepted": True,
+                                  "kind": "tap_image"})
+
+    def test_feed_unit_tap_refuses_an_unknown_kind_before_a_gateway(self):
+        bridge = load_bridge()
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.validate_request({"op": "feed_unit_tap", "unit_id": "u1", "kind": "tap_secret"})
+        self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_feed_units_seen_sends_the_ids_once(self):
+        calls = []
+        bridge, client = self._client(calls, {"updated": 2})
+        result = bridge.Adapter(client, {}).dispatch(
+            {"op": "feed_units_seen", "unit_ids": ["u1", "u2"]})
+        self.assertEqual(calls, [("feed.units.seen",
+                                  {"body": {"unit_ids": ["u1", "u2"]}})])
+        self.assertEqual(result, {"unit_ids": ["u1", "u2"],
+                                  "accepted": True, "updated": 2})
+
+    def test_feed_units_seen_refuses_an_empty_list_before_a_gateway(self):
+        bridge = load_bridge()
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.validate_request({"op": "feed_units_seen", "unit_ids": []})
+        self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_feed_prompts_delete_sends_the_path_only_delete_once(self):
+        calls = []
+        bridge, client = self._client(calls, {"deleted": True})
+        result = bridge.Adapter(client, {}).dispatch(
+            {"op": "feed_prompts_delete", "prompt_id": "p1"})
+        self.assertEqual(calls, [("feed.prompts.delete",
+                                  {"path_params": {"prompt_id": "p1"}})])
+        self.assertEqual(result, {"prompt_id": "p1", "accepted": True,
+                                  "deleted": True})
+
+    def test_feed_reorder_sends_the_named_fields_once(self):
+        calls = []
+        bridge, client = self._client(calls, {})
+        result = bridge.Adapter(client, {}).dispatch({
+            "op": "feed_reorder", "unit_id": "u1", "position": 2,
+            "prompt_id": "p1"})
+        self.assertEqual(calls, [("feed.reorder", {"body": {
+            "unit_id": "u1", "position": 2, "prompt_id": "p1"}})])
+        self.assertEqual(result, {"unit_id": "u1", "position": 2,
+                                  "accepted": True})
+
+    def test_feed_reorder_refuses_a_missing_position_before_a_gateway(self):
+        bridge = load_bridge()
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.validate_request({"op": "feed_reorder", "unit_id": "u1"})
+        self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_feed_regenerate_sends_one_empty_body_request(self):
+        calls = []
+        bridge, client = self._client(calls, {
+            "run_id": "r1", "already_in_progress": False, "queued": True,
+            "prompt_enabled": True})
+        result = bridge.Adapter(client, {}).dispatch({"op": "feed_regenerate"})
+        self.assertEqual(calls, [("feed.regenerate", {"body": {}})])
+        self.assertEqual(result, {"accepted": True, "run_id": "r1",
+                                  "already_in_progress": False, "queued": True})
 
     def test_goal_delete_sends_the_path_only_delete_once(self):
         calls = []
@@ -3929,6 +4940,233 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "protocol_error")
         with self.assertRaises(bridge.BridgeFailure):
             bridge.listing_rows([{"title": "x"}] * 501, ("units",))
+
+    def test_a_feed_search_sends_one_query_and_projects_the_units(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        payload = {"units": [
+            {"unit_id": "u1", "title": "First", "kicker": "Kicker one",
+             "body_md": "The body.", "category": "Linux", "emoji": "\U0001F427",
+             "edition_kind": "morning", "edition_local_date": "2026-12-02",
+             "seen_at_ms": 1793008270656, "origin": "generated",
+             "attachment": {"kind": "widget", "widget_html": "<b>x</b>"},
+             "icon_url": "SECRET", "why_did_i_see_this": "SECRET"},
+            {"unit_id": "u2", "title": "Second", "seen_at_ms": None,
+             "body_md": "y" * 5000},
+            {"title": "no id is skipped"},
+            {"unit_id": "u3"},
+        ] + [{"unit_id": f"extra-{i}", "title": "Extra"} for i in range(30)]}
+
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return payload
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "feed_search", "q": "  linux  "})
+        self.assertEqual(calls, [("feed.search", {
+            "query": {"q": "linux", "limit": 20}, "timeout": 20})])
+        self.assertEqual(result["query"], "linux")
+        self.assertEqual(len(result["units"]), 20, "one page, no more")
+        self.assertEqual([row["unit_id"] for row in result["units"][:2]],
+                         ["u1", "u2"])
+        first, second = result["units"][0], result["units"][1]
+        self.assertEqual(set(first), {
+            "unit_id", "title", "kicker", "body_md", "category", "emoji",
+            "edition_kind", "edition_local_date", "seen", "origin"})
+        self.assertEqual(first["kicker"], "Kicker one")
+        self.assertEqual(first["category"], "Linux")
+        self.assertEqual(first["seen"], True)
+        self.assertEqual(second["seen"], False, "a null seen_at_ms is unseen")
+        self.assertEqual(len(second["body_md"]), 4000, "bounded body")
+        self.assertNotIn("SECRET", str(result))
+        self.assertNotIn("widget_html", str(result))
+
+    def test_feed_search_refuses_an_empty_query_and_a_malformed_answer(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        builds = []
+
+        class Gateway:
+            def __init__(self, payload=None, raises=None):
+                self.payload = payload
+                self.raises = raises
+
+            def call_json(self, method, **kwargs):
+                calls.append(method)
+                if self.raises is not None:
+                    raise self.raises
+                return self.payload
+
+        class Client(FakeClient):
+            def __init__(self, gateway):
+                self.gateway = gateway
+
+            @contextmanager
+            def _gateway(self, config):
+                builds.append(1)
+                yield self.gateway
+
+        bridge.validate_request(
+            {"op": "feed_search", "q": "linux", "config_dir": "/tmp/x"})
+        for bad in ("", "   ", "\x00hidden", "q" * 201):
+            with self.assertRaises(bridge.BridgeFailure) as caught:
+                bridge.validate_request(
+                    {"op": "feed_search", "q": bad, "config_dir": "/tmp/x"})
+            self.assertEqual(caught.exception.code, "invalid_request", repr(bad))
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.validate_request(
+                {"op": "feed_search", "q": "linux", "extra": 1,
+                 "config_dir": "/tmp/x"})
+        self.assertEqual(caught.exception.code, "invalid_request")
+        self.assertEqual(builds, [], "a refused query never builds a gateway")
+        self.assertEqual(calls, [])
+
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.Adapter(Client(Gateway({"units": {"not": "a list"}})), {}).dispatch(
+                {"op": "feed_search", "q": "linux"})
+        self.assertEqual(caught.exception.code, "protocol_error")
+
+        refused = bridge.BridgeFailure("auth_required")
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.Adapter(Client(Gateway(raises=refused)), {}).dispatch(
+                {"op": "feed_search", "q": "linux"})
+        self.assertEqual(caught.exception.code, "auth_required")
+
+    def test_feed_unit_reads_one_id_and_projects_the_detail(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        payload = {"unit": {
+            "unit_id": "d232bf3f-82aa-40e1-92d5-541005e75e56",
+            "run_id": "SECRET-RUN", "prompt_id": "SECRET-PROMPT",
+            "title": "HPE warns of hardcoded credentials",
+            "kicker": "Keys baked in", "body_md": "b" * 5000,
+            "category": "Cybersecurity", "emoji": "\U0001F511",
+            "edition_kind": "morning", "edition_local_date": "2026-12-02",
+            "position": 3, "seen_at_ms": None, "origin": "generated",
+            "why_did_i_see_this": "w" * 2000,
+            "attachment": {"kind": "widget", "widget_html": "<b>SECRET-HTML</b>"},
+            "icon_url": "SECRET-ICON", "share_count": 9, "discuss_count": 2,
+        }}
+
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return payload
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+
+        result = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "feed_unit", "unit_id": "d232bf3f-82aa-40e1-92d5-541005e75e56"})
+        self.assertEqual(calls, [("feed.unit", {
+            "path_params": {"unit_id": "d232bf3f-82aa-40e1-92d5-541005e75e56"},
+            "timeout": 20})])
+        unit = result["unit"]
+        self.assertEqual(set(unit), {
+            "unit_id", "title", "kicker", "body_md", "category", "emoji",
+            "edition_kind", "edition_local_date", "position", "seen",
+            "origin", "why", "attachment_kind", "image_url",
+            "social_source_name", "social_source_icon_url"})
+        self.assertEqual(unit["image_url"], "")
+        self.assertEqual(unit["social_source_name"], "")
+        self.assertEqual(unit["social_source_icon_url"], "")
+        self.assertEqual(unit["position"], 3)
+        self.assertEqual(unit["seen"], False, "a null seen_at_ms is unseen")
+        self.assertEqual(unit["attachment_kind"], "widget")
+        self.assertEqual(len(unit["body_md"]), 4000, "bounded body")
+        self.assertEqual(len(unit["why"]), 1000, "bounded why")
+        self.assertEqual(unit["kicker"], "Keys baked in")
+        self.assertNotIn("SECRET", str(result))
+        self.assertNotIn("widget_html", str(result))
+
+        class BareGateway:
+            def call_json(self, method, **kwargs):
+                return {"unit": {"unit_id": "u1", "title": "No position"}}
+
+        class BareClient(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield BareGateway()
+
+        bare = bridge.Adapter(BareClient(), {}).dispatch({"op": "feed_unit", "unit_id": "u1"})
+        self.assertEqual(bare["unit"]["position"], 0,
+                         "a missing position reads as zero")
+
+    def test_feed_unit_refuses_a_malformed_answer(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+
+        class Gateway:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def call_json(self, method, **kwargs):
+                return self.payload
+
+        class Client(FakeClient):
+            def __init__(self, payload):
+                self.payload = payload
+
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway(self.payload)
+
+        for payload in ({}, {"unit": "not a dict"}, {"unit": None}, []):
+            with self.assertRaises(bridge.BridgeFailure) as caught:
+                bridge.Adapter(Client(payload), {}).dispatch(
+                    {"op": "feed_unit", "unit_id": "u1"})
+            self.assertEqual(caught.exception.code, "protocol_error", repr(payload))
+
+    def test_feed_unit_propagates_a_refusal_and_validates_the_id(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        builds = []
+
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append(method)
+                # The gateway's 404 arrives as the bridge's classified
+                # failure, detail carrying the service's own message.
+                raise bridge.BridgeFailure(
+                    "bridge_failure", detail="feed unit not found: missing-unit")
+
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                builds.append(1)
+                yield Gateway()
+
+        for bad in ("", "has space", "slash/../etc", "\x00hidden", "u" * 129):
+            with self.assertRaises(bridge.BridgeFailure) as caught:
+                bridge.validate_request(
+                    {"op": "feed_unit", "unit_id": bad, "config_dir": "/tmp/x"})
+            self.assertEqual(caught.exception.code, "invalid_request", repr(bad))
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.validate_request(
+                {"op": "feed_unit", "unit_id": "u1", "extra": 1,
+                 "config_dir": "/tmp/x"})
+        self.assertEqual(caught.exception.code, "invalid_request")
+        self.assertEqual(builds, [], "a refused id never builds a gateway")
+        self.assertEqual(calls, [])
+
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "feed_unit", "unit_id": "missing-unit"})
+        self.assertEqual(caught.exception.code, "bridge_failure")
+        self.assertIn("feed unit not found", caught.exception.detail or "")
+        self.assertEqual(calls, ["feed.unit"], "one read, never a retry")
 
     def test_ideas_sections_shape_projects_the_nested_cards(self):
         # The production shape the community client itself reads: cards

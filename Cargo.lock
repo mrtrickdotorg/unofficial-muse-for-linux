@@ -1034,8 +1034,12 @@ dependencies = [
  "libadwaita",
  "libc",
  "muse-account",
+ "muse-calendar",
+ "muse-contacts",
  "muse-local-link",
  "muse-local-tools",
+ "muse-mail",
+ "muse-notes",
  "muse-tasks",
  "serde",
  "serde_json",
@@ -1070,6 +1074,13 @@ name = "muse-calendar"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+]
+
+[[package]]
+name = "muse-contacts"
+version = "0.1.0"
+dependencies = [
+ "muse-calendar",
 ]
 
 [[package]]
@@ -1110,6 +1121,14 @@ name = "muse-meta-api"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+ "serde_json",
+]
+
+[[package]]
+name = "muse-notes"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 

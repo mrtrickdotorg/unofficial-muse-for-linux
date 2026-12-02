@@ -18,4 +18,9 @@ pub use client::{
     CalError, CalendarAccount, CalendarClient, CalendarDraft, CalendarInfo, CreateReceipt,
     EventDetail, EventSummary, PendingCreate, MAX_EVENT_BYTES, MAX_RESULTS,
 };
-pub use transport::{HttpTransport, LoopbackTransport, ReqwestTransport};
+// `HttpResponse` and `TransportError` travel with the trait: a second WebDAV
+// connector (contacts) implements against the same transport rather than
+// growing a copy of it.
+pub use transport::{
+    HttpResponse, HttpTransport, LoopbackTransport, ReqwestTransport, TransportError,
+};

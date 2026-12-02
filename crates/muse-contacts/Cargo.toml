@@ -1,0 +1,12 @@
+[package]
+name = "muse-contacts"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Generic CardDAV read-only contacts connector (no OAuth, no UI)"
+
+[dependencies]
+# The WebDAV transport (TLS-only production client plus the loopback test
+# client) is the one the calendar connector already carries; reusing it keeps
+# one HTTP stack instead of a second copy that could drift.
+muse-calendar = { path = "../muse-calendar" }

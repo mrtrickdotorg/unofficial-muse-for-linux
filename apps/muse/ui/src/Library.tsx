@@ -22,6 +22,32 @@ function relative(ms?: number | null): string {
 
 type SpaceWrite = "unshare" | "delete";
 
+/// What the app's `library.share` answer carries. The disclosure confirmation
+/// is opaque: it rides back to the app on the Publish press and is never
+/// rendered as text.
+type ShareAnswer = {
+  ok?: boolean;
+  slug?: string;
+  accepted?: boolean;
+  url?: string | null;
+  share_type?: string | null;
+  needs_disclosure?: boolean;
+  disclosure_summary?: string | null;
+  disclosure_flags?: string[];
+  disclosure_confirmation?: Record<string, unknown> | null;
+  error?: string;
+};
+
+/// The service's disclosure, held while the reader decides. Nothing has been
+/// published at this point: the Publish press is the one that sends it.
+type SharePanel = {
+  slug: string;
+  summary: string | null;
+  flags: string[];
+  share_type: string;
+  confirmation: Record<string, unknown> | null;
+};
+
 function Card({
   artifact,
   armed,
@@ -30,15 +56,19 @@ function Card({
   opening,
   onUnshare,
   onDelete,
+  onShare,
   onOpen,
+  sharing,
 }: {
   artifact: Artifact;
   armed: boolean;
   deleteArmed: boolean;
   pressing: SpaceWrite | null;
   opening: boolean;
+  sharing: boolean;
   onUnshare: (artifact: Artifact) => void;
   onDelete: (artifact: Artifact) => void;
+  onShare: (artifact: Artifact) => void;
   onOpen: (artifact: Artifact) => void;
 }) {
   const label = isSpace(artifact)
@@ -87,6 +117,18 @@ function Card({
                 ? "Confirm unshare"
                 : "Unshare"}
           </button>
+          {/* Sharing is the one write here that creates something public, so
+              it asks the app first and paints the service's own disclosure
+              before this page sends the Publish press. */}
+          <button
+            type="button"
+            className="inline-button"
+            disabled={pressing !== null || sharing}
+            onClick={() => onShare(artifact)}
+            title="Publishing a space makes it readable by anyone with its link"
+          >
+            {sharing ? "Sharing…" : "Share"}
+          </button>
           <button
             type="button"
             className={`inline-button danger${deleteArmed ? " armed" : ""}`}
@@ -128,6 +170,11 @@ export function Library() {
   // The space whose Open is on the wire. Opening is a read, so it has no arm:
   // one press asks the app to export that space and draw its preview window.
   const [opening, setOpening] = useState<string | null>(null);
+  // The space whose share is on the wire, and the service's disclosure while
+  // the reader decides. One share at a time: a second press is refused in
+  // words rather than queued behind the first.
+  const [sharing, setSharing] = useState<string | null>(null);
+  const [sharePanel, setSharePanel] = useState<SharePanel | null>(null);
 
   // Opening the page costs nothing on the wire: the native side answers
   // from the rows it already holds, which is the same list the boot payload
@@ -204,6 +251,80 @@ export function Library() {
     },
     [opening],
   );
+
+  // A space's Share: one command to the app, which sends the service's own
+  // `spaces.share` and hands back either a published link or the disclosure
+  // the reader must accept. A disclosure is not a publish: the Publish press
+  // is the one that carries the confirmation token back.
+  const shareSpace = useCallback(
+    async (
+      slug: string,
+      confirmation?: Record<string, unknown> | null,
+      shareType = "cloudflare",
+    ) => {
+      if (!slug) return;
+      if (sharing) {
+        setNote("One share is already in flight. Wait for it to answer.");
+        return;
+      }
+      if (!channelAvailable()) {
+        setError("The app's command channel is not available in this window.");
+        return;
+      }
+      const extra: Record<string, unknown> = {
+        slug,
+        share_type: shareType,
+      };
+      if (confirmation) extra.confirmation = confirmation;
+      setSharing(slug);
+      try {
+        const answer = await call<ShareAnswer>("library.share", 40_000, extra);
+        if (answer.needs_disclosure) {
+          setSharePanel({
+            slug,
+            summary: answer.disclosure_summary ?? null,
+            flags: answer.disclosure_flags ?? [],
+            share_type: answer.share_type ?? "cloudflare",
+            confirmation: answer.disclosure_confirmation ?? null,
+          });
+          setNote(
+            "Nothing has been published yet: review what becomes public, then press Publish.",
+          );
+        } else if (answer.accepted && answer.url) {
+          setSharePanel(null);
+          setNote(`Published: ${answer.url}`);
+        } else {
+          setSharePanel(null);
+          setNote("The service did not share it. Nothing changed.");
+        }
+        setError(null);
+      } catch (failure) {
+        // A refusal is the app's sentence, and the rows stay as they were.
+        setNote(
+          `The app did not take the press: ${
+            failure instanceof Error ? failure.message : String(failure)
+          }. Nothing changed.`,
+        );
+      } finally {
+        setSharing(null);
+      }
+    },
+    [sharing],
+  );
+
+  const publishShare = useCallback(async () => {
+    const panel = sharePanel;
+    if (!panel) return;
+    if (!panel.confirmation) {
+      setNote(
+        "The service sent no confirmation token, so this space cannot be published from here.",
+      );
+      return;
+    }
+    // The service's own type rides back with the token, so the acceptance
+    // press asks for exactly what it disclosed.
+    await shareSpace(panel.slug, panel.confirmation, panel.share_type);
+  }, [sharePanel, shareSpace]);
 
   // A space write, on the app's one-armed-press rule: the first press sends
   // nothing, the second press on the same row and write sends the app's own
@@ -347,6 +468,42 @@ export function Library() {
       {error && <div className="banner">Command failed: {error}</div>}
       {note && <div className="note write-note">{note}</div>}
 
+      {sharePanel && (
+        <div className="card share-confirm">
+          <h3>Share {sharePanel.slug}</h3>
+          <p>Before publishing, review what becomes public:</p>
+          {sharePanel.summary && <p>{sharePanel.summary}</p>}
+          {sharePanel.flags.length > 0 && (
+            <ul className="disclosure-flags">
+              {sharePanel.flags.map((flag) => (
+                <li key={flag}>{flag}</li>
+              ))}
+            </ul>
+          )}
+          <div className="card-actions">
+            <button
+              type="button"
+              className="inline-button primary"
+              disabled={sharing !== null}
+              onClick={() => void publishShare()}
+            >
+              {sharing ? "Publishing…" : "Publish"}
+            </button>
+            <button
+              type="button"
+              className="inline-button"
+              disabled={sharing !== null}
+              onClick={() => {
+                setSharePanel(null);
+                setNote("Nothing was published: the share was cancelled.");
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {!loaded ? (
         <div className="empty">
           {reading
@@ -379,6 +536,8 @@ export function Library() {
                     onUnshare={(artifact) => void spaceWrite(artifact, "unshare")}
                     onDelete={(artifact) => void spaceWrite(artifact, "delete")}
                     opening={opening === a.slug}
+                    sharing={sharing === a.slug}
+                    onShare={(row) => void shareSpace(row.slug ?? "")}
                     onOpen={(row) => void openSpace(row)}
                   />
                 ))}
@@ -403,6 +562,8 @@ export function Library() {
                     onUnshare={(artifact) => void spaceWrite(artifact, "unshare")}
                     onDelete={(artifact) => void spaceWrite(artifact, "delete")}
                     opening={opening === a.slug}
+                    sharing={sharing === a.slug}
+                    onShare={(row) => void shareSpace(row.slug ?? "")}
                     onOpen={(row) => void openSpace(row)}
                   />
                 ))}
@@ -415,6 +576,7 @@ export function Library() {
       <div className="foot">
         Web UI slice of the port: rendered from the same rows the native page
         holds. Opening a space previews the export the native row fetches;
+        sharing one publishes it after the service's own disclosure, and
         unsharing and deleting one are the writes here, each the app's own
         path-only DELETE behind its own armed press.
       </div>

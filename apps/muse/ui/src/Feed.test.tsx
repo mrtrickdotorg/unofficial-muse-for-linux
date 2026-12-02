@@ -1,6 +1,6 @@
 // S2's gate for the Feed page: the page's behaviour against the same
 // channel the app speaks, with no window and no service.
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Feed } from "./Feed";
 import { installChannel } from "./testChannel";
@@ -225,6 +225,356 @@ describe("the Feed web page", () => {
     render(<Feed />);
 
     expect(screen.getByText(/The last read failed: the gateway went away/)).toBeInTheDocument();
+    expect(screen.getByText("Held card")).toBeInTheDocument();
+  });
+
+  const hit = (overrides: Record<string, unknown> = {}) => ({
+    unit_id: "s-1",
+    title: "Search hit one",
+    kicker: "Disclosure didn't stick",
+    body_md: "A matched body.",
+    category: "Linux",
+    emoji: "",
+    edition_kind: "morning",
+    edition_local_date: "2026-10-26",
+    seen: false,
+    origin: "generated",
+    ...overrides,
+  });
+
+  it("sends exactly one search with the trimmed query and paints its results", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    const requests: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) =>
+        command === "feed.search"
+          ? {
+              ok: true,
+              query: "HPE",
+              units: [
+                hit(),
+                hit({
+                  unit_id: "s-2",
+                  title: "Search hit two",
+                  body_md: "Second matched body.",
+                  seen: true,
+                }),
+              ],
+            }
+          : { ok: true, ...held },
+      (request) => requests.push(request),
+    );
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "  HPE  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(await screen.findByText("Search hit one")).toBeInTheDocument();
+    expect(screen.getByText("Search hit two")).toBeInTheDocument();
+    expect(screen.getByText(/Results for “HPE”/)).toBeInTheDocument();
+    expect(screen.getByText(/2 units/)).toBeInTheDocument();
+    expect(screen.getByText("A matched body.")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Disclosure didn't stick · Linux · 2026-10-26"),
+    ).toHaveLength(2);
+    // Only the seen unit wears the marker.
+    expect(screen.getAllByText("seen")).toHaveLength(1);
+    // The held cards stay under the results.
+    expect(screen.getByText("Held card")).toBeInTheDocument();
+    const searches = requests.filter((request) => request.cmd === "feed.search");
+    expect(searches).toHaveLength(1);
+    expect(searches[0].query).toBe("HPE");
+    expect(commands.filter((command) => command === "feed.search")).toHaveLength(1);
+  });
+
+  it("sends nothing for an empty query and says a word is needed", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(() => ({ ok: true, ...held }));
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "   " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(screen.getByText("Type a word to search the feed.")).toBeInTheDocument();
+    expect(commands).toEqual(["feed.snapshot"]);
+  });
+
+  it("sends nothing for a second submit while the first search is in flight", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(
+      (command) =>
+        command === "feed.search"
+          ? { ok: true, query: "HPE", units: [hit()] }
+          : { ok: true, ...held },
+      undefined,
+      (command) => (command === "feed.search" ? 60 : 0),
+    );
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "HPE" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Searching…" }));
+
+    expect(await screen.findByText("Search hit one")).toBeInTheDocument();
+    expect(commands.filter((command) => command === "feed.search")).toHaveLength(1);
+  });
+
+  it("keeps the held cards and prints a refused search's sentence", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) =>
+      command === "feed.search"
+        ? { ok: false, error: "the feed search timed out" }
+        : { ok: true, ...held },
+    );
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "HPE" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(await screen.findByText("the feed search timed out")).toBeInTheDocument();
+    expect(screen.getByText("Held card")).toBeInTheDocument();
+    expect(screen.queryByText(/Results for/)).not.toBeInTheDocument();
+  });
+
+  it("clears the results when the query is cleared and Search is pressed", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) =>
+      command === "feed.search"
+        ? { ok: true, query: "HPE", units: [hit()] }
+        : { ok: true, ...held },
+    );
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "HPE" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByText("Search hit one")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search the feed"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(screen.queryByText("Search hit one")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Results for/)).not.toBeInTheDocument();
+    expect(screen.getByText("Held card")).toBeInTheDocument();
+  });
+
+  const unitDetail = (overrides: Record<string, unknown> = {}) => ({
+    unit_id: "u-1",
+    title: "The unit read on its own",
+    kicker: "Keys baked in",
+    body_md: "A plain-text body.",
+    category: "Linux",
+    emoji: "🔑",
+    edition_kind: "morning",
+    edition_local_date: "2026-12-02",
+    position: 0,
+    seen: false,
+    origin: "generated",
+    why: "Because you follow this area.",
+    attachment_kind: "widget",
+    image_url: "",
+    social_source_name: "",
+    social_source_icon_url: "",
+    ...overrides,
+  });
+
+  it("reads one unit on its own press and paints only the projected text", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    const requests: Record<string, unknown>[] = [];
+    installChannel(
+      (command) =>
+        command === "feed.unit"
+          ? {
+              ok: true,
+              unit: unitDetail({ body_md: "<b>not markup</b>", seen: true }),
+            }
+          : { ok: true, ...held },
+      (request) => requests.push(request),
+    );
+
+    render(<Feed />);
+    fireEvent.click(screen.getByRole("button", { name: "Read Held card" }));
+
+    const section = await screen.findByLabelText("Feed unit detail");
+    expect(await within(section).findByText("The unit read on its own")).toBeInTheDocument();
+    expect(within(section).getByText(/Keys baked in · Linux · 2026-12-02 · seen/)).toBeInTheDocument();
+    expect(within(section).getByText("<b>not markup</b>")).toBeInTheDocument();
+    expect(within(section).getByText("Because you follow this area.")).toBeInTheDocument();
+    expect(within(section).getByText("Graphic: widget")).toBeInTheDocument();
+    // The body is text: no element was created from the angle brackets.
+    expect(section.querySelector("b")).toBeNull();
+    const reads = requests.filter((request) => request.cmd === "feed.unit");
+    expect(reads).toHaveLength(1);
+    expect(reads[0].unit_id).toBe("u-1");
+  });
+
+  it("renders the hero picture and the social source the payload carries", async () => {
+    const held = bootPayload({ cards: [card({ id: "u-1", title: "Held card" })], total: 1 });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) => {
+      if (command === "feed.unit") {
+        return {
+          ok: true,
+          unit: unitDetail({
+            attachment_kind: "hero_image",
+            image_url: "https://example.com/hero.jpg",
+            social_source_name: "Threads",
+            social_source_icon_url: "https://example.com/threads.png",
+          }),
+        };
+      }
+      if (command === "feed.hero") {
+        return { ok: true, data: "data:image/png;base64,AAAA" };
+      }
+      return { ok: true, ...held };
+    });
+
+    render(<Feed />);
+    fireEvent.click(screen.getByRole("button", { name: "Read Held card" }));
+
+    const section = await screen.findByLabelText("Feed unit detail");
+    expect(within(section).getByText("Threads")).toBeInTheDocument();
+    const icon = section.querySelector(".feed-source-icon") as HTMLImageElement;
+    expect(icon.src).toBe("https://example.com/threads.png");
+    const hero = await waitFor(() => {
+      const img = section.querySelector("img.feed-hero") as HTMLImageElement | null;
+      expect(img).not.toBeNull();
+      return img!;
+    });
+    expect(hero.src).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("sends nothing for a second press while a unit is being read", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "First card" }), card({ id: "u-2", title: "Second card" })],
+      total: 2,
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(
+      (command) =>
+        command === "feed.unit"
+          ? { ok: true, unit: unitDetail() }
+          : { ok: true, ...held },
+      undefined,
+      (command) => (command === "feed.unit" ? 60 : 0),
+    );
+
+    render(<Feed />);
+    fireEvent.click(screen.getByRole("button", { name: "Read First card" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read Second card" }));
+
+    expect(await screen.findByText("A unit is already being read; wait for its answer.")).toBeInTheDocument();
+    expect(await screen.findByText("The unit read on its own")).toBeInTheDocument();
+    expect(commands.filter((command) => command === "feed.unit")).toHaveLength(1);
+  });
+
+  it("keeps the cards and search results when a unit read is refused", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) =>
+      command === "feed.search"
+        ? { ok: true, query: "HPE", units: [hit()] }
+        : command === "feed.unit"
+          ? { ok: false, error: "the unit read timed out" }
+          : { ok: true, ...held },
+    );
+
+    render(<Feed />);
+    fireEvent.change(screen.getByLabelText("Search the feed"), { target: { value: "HPE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByText("Search hit one")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Read Search hit one" }));
+
+    expect(await screen.findByText("the unit read timed out")).toBeInTheDocument();
+    expect(screen.getByText("Held card")).toBeInTheDocument();
+    expect(screen.getByText("Search hit one")).toBeInTheDocument();
+    expect(screen.queryByText("The unit read on its own")).not.toBeInTheDocument();
+  });
+
+  it("replaces the detail when a different unit is read", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "First card" }), card({ id: "u-2", title: "Second card" })],
+      total: 2,
+    });
+    window.__MUSE_BOOT__ = held;
+    let reads = 0;
+    installChannel((command) => {
+      if (command !== "feed.unit") return { ok: true, ...held };
+      reads += 1;
+      return {
+        ok: true,
+        unit: unitDetail({ title: reads === 1 ? "First read" : "Second read" }),
+      };
+    });
+
+    render(<Feed />);
+    fireEvent.click(screen.getByRole("button", { name: "Read First card" }));
+    const section = await screen.findByLabelText("Feed unit detail");
+    expect(await within(section).findByText("First read")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Read Second card" }));
+    await waitFor(() => expect(within(section).getByText("Second read")).toBeInTheDocument());
+    expect(within(section).queryByText("First read")).not.toBeInTheDocument();
+    // The cards themselves are untouched.
+    expect(screen.getByRole("button", { name: "Read First card" })).toBeInTheDocument();
+  });
+
+  it("removes the detail section on Close", async () => {
+    const held = bootPayload({
+      cards: [card({ id: "u-1", title: "Held card" })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) =>
+      command === "feed.unit" ? { ok: true, unit: unitDetail() } : { ok: true, ...held },
+    );
+
+    render(<Feed />);
+    fireEvent.click(screen.getByRole("button", { name: "Read Held card" }));
+    const section = await screen.findByLabelText("Feed unit detail");
+    expect(await within(section).findByText("The unit read on its own")).toBeInTheDocument();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Close" }));
+    expect(screen.queryByLabelText("Feed unit detail")).not.toBeInTheDocument();
     expect(screen.getByText("Held card")).toBeInTheDocument();
   });
 

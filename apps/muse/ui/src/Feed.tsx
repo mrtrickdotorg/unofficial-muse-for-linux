@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { call, channelAvailable } from "./api";
+import { call, channelAvailable, failureText } from "./api";
 import { useHeldRead } from "./held";
-import type { FeedCard as Card, FeedSnapshot } from "./types";
+import type {
+  FeedCard as Card,
+  FeedSearchAnswer,
+  FeedSearchUnit,
+  FeedSnapshot,
+  FeedUnitAnswer,
+  FeedUnitDetail,
+} from "./types";
 
 /// One graphic's markup, in a shadow root: the service's own `<style>` stays
 /// inside the widget (no leak into this page), its `<script>` never runs
@@ -69,7 +76,13 @@ function Hero({ url }: { url: string }) {
 /// time, body, hero, and the unit's graphic. Graphics render live only where
 /// the native paint proved they load; everywhere else the service's
 /// extracted text carries the card.
-function FeedCard({ card }: { card: Card }) {
+function FeedCard({
+  card,
+  onRead,
+}: {
+  card: Card;
+  onRead: (unitId: string) => void;
+}) {
   return (
     <article className="feed-card">
       {card.meta && <div className="feed-meta">{card.meta}</div>}
@@ -91,8 +104,9 @@ function FeedCard({ card }: { card: Card }) {
       ) : (
         card.widget_text && <p className="feed-graphic-text">{card.widget_text}</p>
       )}
-      {/* A label, not a control: this page cannot run the service action,
-          so it must not offer a button that does nothing. */}
+      {/* The service's action is a label: its own handler lives in the
+          macOS client and no recorded route names it, so there is nothing
+          this page could send. */}
       {card.action && (
         <span className="feed-action" title="Read-only in the web slice">
           <span className="feed-action-name">Action</span>
@@ -100,7 +114,70 @@ function FeedCard({ card }: { card: Card }) {
         </span>
       )}
       {card.why && <div className="feed-why">{card.why}</div>}
+      {/* Reading one unit is the only press the web slice offers. The
+          writes live on the native Feed page, which the app opens; this
+          window cannot reach the bridge's write ops. */}
+      {card.id && (
+        <button
+          type="button"
+          className="feed-unit-read"
+          aria-label={`Read ${card.title}`}
+          onClick={() => onRead(card.id)}
+        >
+          Read this unit
+        </button>
+      )}
     </article>
+  );
+}
+
+/// The service's own matches for the query this page ran: plain text, one row
+/// per unit, with the fields the card already prints. Nothing here can act on
+/// a unit (tap, seen and share are writes the port does not send).
+function SearchResults({
+  query,
+  units,
+  onRead,
+}: {
+  query: string;
+  units: FeedSearchUnit[];
+  onRead: (unitId: string) => void;
+}) {
+  return (
+    <section className="feed-search-results" aria-label="Feed search results">
+      <div className="feed-search-head">
+        Results for “{query}” · {units.length} {units.length === 1 ? "unit" : "units"}
+      </div>
+      {units.length === 0 ? (
+        <div className="empty">No units match that search.</div>
+      ) : (
+        units.map((unit, index) => (
+          <article className="feed-search-row" key={unit.unit_id || `hit-${index}`}>
+            <div className="feed-search-meta">
+              {[unit.kicker, unit.category, unit.edition_local_date]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+            <h3 className="feed-search-title">
+              {unit.emoji ? `${unit.emoji} ` : ""}
+              {unit.title}
+              {unit.seen && <span className="feed-search-seen">seen</span>}
+            </h3>
+            {unit.body_md && <p className="feed-search-body">{unit.body_md}</p>}
+            {unit.unit_id && (
+              <button
+                type="button"
+                className="feed-unit-read"
+                aria-label={`Read ${unit.title}`}
+                onClick={() => onRead(unit.unit_id)}
+              >
+                Read this unit
+              </button>
+            )}
+          </article>
+        ))
+      )}
+    </section>
   );
 }
 
@@ -150,6 +227,85 @@ export function Feed() {
 
   const reading = useHeldRead("feed", loadSnapshot, refresh);
 
+  // The Feed's own search: the service's `feed.search` with a trimmed query,
+  // one command per submit, and the last answer held until the next one. The
+  // results sit above the held cards and never replace them.
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<FeedSearchUnit[] | null>(null);
+  const [searched, setSearched] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  const search = useCallback(async () => {
+    const text = query.trim();
+    if (!text) {
+      setSearchError("Type a word to search the feed.");
+      setResults(null);
+      setSearched(null);
+      return;
+    }
+    if (searching) return;
+    if (!channelAvailable()) {
+      setSearchError("The app's command channel is not available in this window.");
+      return;
+    }
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const answer = await call<FeedSearchAnswer>("feed.search", 30_000, {
+        query: text,
+      });
+      setResults(answer.units ?? []);
+      setSearched(answer.query || text);
+    } catch (failure) {
+      setSearchError(failureText(failure));
+    } finally {
+      setSearching(false);
+    }
+  }, [query, searching]);
+
+  // One unit read on its own, off the cards or the search results. The
+  // section keeps the last good detail while a refusal prints beside it, and
+  // a press while a read is in flight says so instead of sending a second.
+  const [detail, setDetail] = useState<FeedUnitDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailBusy, setDetailBusy] = useState(false);
+
+  const readUnit = useCallback(
+    async (unitId: string) => {
+      if (detailBusy) {
+        setDetailError("A unit is already being read; wait for its answer.");
+        return;
+      }
+      if (!unitId) {
+        setDetailError("That unit has no id to read.");
+        return;
+      }
+      if (!channelAvailable()) {
+        setDetailError("The app's command channel is not available in this window.");
+        return;
+      }
+      setDetailBusy(true);
+      setDetailError(null);
+      try {
+        const answer = await call<FeedUnitAnswer>("feed.unit", 30_000, {
+          unit_id: unitId,
+        });
+        setDetail(answer.unit ?? null);
+      } catch (failure) {
+        setDetailError(failureText(failure));
+      } finally {
+        setDetailBusy(false);
+      }
+    },
+    [detailBusy],
+  );
+
+  const closeUnit = useCallback(() => {
+    setDetail(null);
+    setDetailError(null);
+  }, []);
+
   const cards = useMemo(() => data?.cards ?? [], [data]);
   const loaded = data?.loaded ?? false;
 
@@ -169,7 +325,8 @@ export function Feed() {
         <h1 className="title">Feed</h1>
         <span className="count">{count}</span>
         <button className="refresh" onClick={() => void refresh()} disabled={busy}>
-          {busy ? "Refreshing…" : "Refresh"}
+          {busy ? "Refreshing…" 
+            : "Refresh"}
         </button>
       </div>
 
@@ -186,6 +343,90 @@ export function Feed() {
         <div className="feed-status">{data.status}</div>
       )}
 
+      <form
+        className="feed-search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void search();
+        }}
+      >
+        <label className="feed-search-label" htmlFor="feed-search">
+          Search the feed
+        </label>
+        <input
+          id="feed-search"
+          className="feed-search-input"
+          value={query}
+          placeholder="Search the feed"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <button className="feed-search-go" type="submit" disabled={searching}>
+          {searching ? "Searching…" : "Search"}
+        </button>
+      </form>
+      {searchError && <div className="banner feed-search-error">{searchError}</div>}
+      {results && searched && (
+        <SearchResults query={searched} units={results} onRead={(unitId) => void readUnit(unitId)} />
+      )}
+
+      {(detail || detailError) && (
+        <section className="feed-unit" aria-label="Feed unit detail">
+          <div className="feed-unit-head">
+            <h2 className="feed-unit-title">
+              {detail ? detail.title : "One unit"}
+            </h2>
+            <button type="button" className="feed-unit-close" onClick={closeUnit}>
+              Close
+            </button>
+          </div>
+          {detailError && (
+            <div className="banner feed-unit-error">{detailError}</div>
+          )}
+          {detail && (
+            <>
+              <div className="feed-unit-meta">
+                {[detail.kicker, detail.category, detail.edition_local_date]
+                  .filter(Boolean)
+                  .join(" · ")}
+                {detail.seen ? " · seen" : ""}
+              </div>
+              {detail.emoji && (
+                <div className="feed-unit-emoji" aria-hidden="true">
+                  {detail.emoji}
+                </div>
+              )}
+              {/* The body is text, never markup: the bridge sends the
+                  service's markdown as a string and this page does not
+                  render it. */}
+              {detail.body_md && <p className="feed-unit-body">{detail.body_md}</p>}
+              {/* A hero_image attachment carries its picture and the
+                  social source's name and icon; the reference client
+                  renders them from the payload rather than fetching a
+                  route, and so does this page. */}
+              {detail.image_url && <Hero url={detail.image_url} />}
+              {detail.social_source_name && (
+                <div className="feed-unit-source">
+                  {detail.social_source_icon_url && (
+                    <img
+                      className="feed-source-icon"
+                      src={detail.social_source_icon_url}
+                      alt=""
+                    />
+                  )}
+                  {detail.social_source_name}
+                </div>
+              )}
+              {detail.why && <p className="feed-unit-why">{detail.why}</p>}
+              {detail.attachment_kind && detail.attachment_kind !== "none" && (
+                <div className="feed-unit-attachment">
+                  Graphic: {detail.attachment_kind}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       {!loaded ? (
         <div className="empty">
           {reading
@@ -197,14 +438,20 @@ export function Feed() {
       ) : (
         <div className="feed-cards">
           {cards.map((card, index) => (
-            <FeedCard key={card.id || `card-${index}`} card={card} />
+            <FeedCard
+              key={card.id || `card-${index}`}
+              card={card}
+              onRead={(unitId) => void readUnit(unitId)}
+            />
           ))}
         </div>
       )}
 
       <div className="foot">
         Web UI slice of the port: read-only, rendered from the same cards the
-        native page holds.
+        native page holds. The Feed's writes (seen, tap, regenerate, reorder,
+        prompt delete) live on the native Feed page, which is the page the app
+        opens.
       </div>
     </div>
   );

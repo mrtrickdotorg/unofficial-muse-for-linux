@@ -166,6 +166,62 @@ describe("the Tasks web page", () => {
     expect(commands.filter((c) => c === "tasks.delete")).toHaveLength(2);
   });
 
+  // Running a schedule is one press, and the listing read back is the proof:
+  // acceptance alone is the service's word, so the runs the page paints are
+  // what say a run started.
+  it("runs a schedule on one press and paints the runs read back", async () => {
+    const held = bootPayload({ schedules: [row("job-1", "Nightly build (on)")] });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(
+      (command) => {
+        if (command === "tasks.snapshot") return { ok: true, ...held };
+        return {
+          ok: true,
+          accepted: true,
+          job: "job-1",
+          ...bootPayload({
+            schedules: [row("job-1", "Nightly build (on)")],
+            runs: [row("run-9", "ok: built")],
+          }),
+        };
+      },
+      undefined,
+    );
+
+    render(<Tasks />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
+
+    await waitFor(() => expect(screen.getByText("ok: built")).toBeInTheDocument());
+    expect(
+      screen.getByText(/accepted the run, and the listing was read again/),
+    ).toBeInTheDocument();
+    expect(commands.filter((c) => c === "tasks.run")).toHaveLength(1);
+  });
+
+  // A refusal is the service's answer about this schedule rather than a
+  // transport failure: the page says nothing started and keeps its rows.
+  it("keeps the row and says nothing started when the run is refused", async () => {
+    const held = bootPayload({ schedules: [row("job-1", "Nightly build (on)")] });
+    window.__MUSE_BOOT__ = held;
+    installChannel((command) =>
+      command === "tasks.run"
+        ? { ...held, ok: true, accepted: false, job: "job-1", error: "unsupported_method" }
+        : { ok: true, ...held },
+    );
+
+    render(<Tasks />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/The service did not start it\. \(unsupported_method\)/),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText("Nightly build (on)")).toBeInTheDocument();
+  });
+
   it("drops an armed delete when the listing is read again", async () => {
     const held = bootPayload({ schedules: [row("job-1", "Nightly build (on)")] });
     window.__MUSE_BOOT__ = held;

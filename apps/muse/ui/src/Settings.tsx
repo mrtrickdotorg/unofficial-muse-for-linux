@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, channelAvailable } from "./api";
-import type { SettingsSnapshot, SettingsUpdates } from "./types";
+import type {
+  BillingAnswer,
+  SettingsSnapshot,
+  SettingsUpdates,
+  SettingsVoices,
+} from "./types";
 
 /// The app's own sentence, word for word: the native card shows the same
 /// string, so the page adds no clause of its own -- not while checking, not
@@ -43,9 +48,9 @@ function sentence(failure: unknown): string {
 
 export function Settings() {
   const boot = window.__MUSE_BOOT__;
-  const [data, setData] = useState<SettingsSnapshot | null>(
-    boot && "link" in boot ? boot : null,
-  );
+  const bootData: SettingsSnapshot | null =
+    boot && "link" in boot ? boot : null;
+  const [data, setData] = useState<SettingsSnapshot | null>(bootData);
   const [error, setError] = useState<string | null>(null);
   // One settings change at a time: the app holds a single ticket for the
   // panel's presses, so every flip control waits while one is in flight --
@@ -69,6 +74,25 @@ export function Settings() {
   // to print.
   const [signingOut, setSigningOut] = useState(false);
   const [signOutRefusal, setSignOutRefusal] = useState<string | null>(null);
+  // The voice inventory is a read of the app's own route: one press at a time,
+  // and the reply is what this page paints -- never a list it made up.
+  const [refreshingVoices, setRefreshingVoices] = useState(false);
+  const [voiceRefusal, setVoiceRefusal] = useState<string | null>(null);
+  // The filter is this window's own work: it narrows the rows the app already
+  // sent and asks nothing of the service.
+  const [voiceFilter, setVoiceFilter] = useState("");
+  // The inventory the app last answered. The boot payload carries one; a press
+  // on this page replaces it, so a read of the route never has to rebuild the
+  // rest of the surface.
+  const [voices, setVoices] = useState<SettingsVoices | null>(
+    bootData?.voices ?? null,
+  );
+  // The wallet is a read of its own: nothing in the boot snapshot carries it,
+  // so the page is explicit that it has not read the payment methods yet
+  // instead of painting an empty list as if the account had none.
+  const [billing, setBilling] = useState<BillingAnswer | null>(null);
+  const [readingBilling, setReadingBilling] = useState(false);
+  const [billingRefusal, setBillingRefusal] = useState<string | null>(null);
 
   // Opening the page costs nothing: the native side answers with the state its
   // own paints left behind.
@@ -80,6 +104,7 @@ export function Settings() {
     try {
       const held = await call<SettingsSnapshot>("settings.snapshot");
       setData(held);
+      setVoices(held.voices ?? null);
       setError(null);
       if (
         updateStatusSeen.current !== null &&
@@ -188,8 +213,49 @@ export function Settings() {
     }
   };
 
+  const refreshVoices = async () => {
+    if (refreshingVoices) return;
+    setRefreshingVoices(true);
+    setVoiceRefusal(null);
+    try {
+      // The inventory is read by the app, through the route the two settled
+      // reads came from; the answer is the whole settings surface again, so the
+      // page paints what it was handed and the other sections stay current.
+      const held = await call<SettingsSnapshot>("settings.voices", 15_000);
+      setData(held);
+      setVoices(held.voices ?? null);
+    } catch (failure) {
+      setVoiceRefusal(sentence(failure));
+    } finally {
+      setRefreshingVoices(false);
+    }
+  };
+
+  const readBilling = async () => {
+    if (readingBilling) return;
+    setReadingBilling(true);
+    setBillingRefusal(null);
+    try {
+      // One read per press, through the app's own wallet route. Changing a
+      // plan or a card is not recorded in this client, so nothing here writes.
+      const answer = await call<BillingAnswer>("settings.billing", 20_000);
+      setBilling(answer);
+    } catch (failure) {
+      setBillingRefusal(sentence(failure));
+    } finally {
+      setReadingBilling(false);
+    }
+  };
+
   const link = data?.link;
   const updates = data?.updates;
+  const needle = voiceFilter.trim().toLowerCase();
+  const shownVoices = (voices?.voices ?? []).filter((voice) =>
+    needle === ""
+      ? true
+      : voice.name.toLowerCase().includes(needle) ||
+        voice.description.toLowerCase().includes(needle),
+  );
 
   return (
     <div className="page settings-page">
@@ -321,11 +387,124 @@ export function Settings() {
         </p>
       )}
 
+      <h2 className="section">Voice</h2>
+      {voices?.loaded ? (
+        <div className="voices-loaded">
+          {voices.current && (
+            <div className="settings-row voice-current">
+              <span className="settings-label">Current voice</span>
+              <span className="settings-value">
+                {voices.current.voice_name}
+                <span className="note">
+                  {" "}· {voices.current.source} · {voices.current.voice_id}
+                </span>
+              </span>
+            </div>
+          )}
+          {voices.current?.sample_line && (
+            <p className="note voice-sample">{voices.current.sample_line}</p>
+          )}
+          {voices.suggested.length > 0 && (
+            <div className="voice-suggested">
+              <p className="note">Suggested</p>
+              {voices.suggested.map((voice) => (
+                <Row
+                  key={`suggested-${voice.id}`}
+                  label={voice.name}
+                  value={voice.id}
+                  className="voice-suggested-row"
+                />
+              ))}
+            </div>
+          )}
+          <div className="settings-row voice-filter">
+            <label className="settings-label" htmlFor="voice-filter">
+              Filter voices
+            </label>
+            <span className="settings-value">
+              <input
+                id="voice-filter"
+                value={voiceFilter}
+                onChange={(event) => setVoiceFilter(event.target.value)}
+              />
+            </span>
+          </div>
+          <p className="note voice-count">
+            {needle === ""
+              ? `${voices.voices.length} voice(s).`
+              : `${shownVoices.length} of ${voices.voices.length} voice(s).`}
+          </p>
+          {shownVoices.map((voice) => (
+            <Row
+              key={voice.id}
+              label={voice.name}
+              value={voice.description || voice.id}
+              className="voice-row"
+              hint={voice.tone || undefined}
+            />
+          ))}
+          <div className="host-actions">
+            <button
+              type="button"
+              className="inline-button"
+              disabled={refreshingVoices}
+              onClick={() => void refreshVoices()}
+            >
+              {refreshingVoices ? "Reading…" : "Refresh voices"}
+            </button>
+          </div>
+          {voiceRefusal && (
+            <p className="note write-refusal">{voiceRefusal}</p>
+          )}
+        </div>
+      ) : (
+        <p className="note">
+          {voices?.note ??
+            "The app has not read the voice list yet, so this page is not claiming there are none."}
+        </p>
+      )}
+
+      <h2 className="section">Plan and billing</h2>
+      <div className="host-actions">
+        <button
+          type="button"
+          className="inline-button"
+          disabled={readingBilling}
+          onClick={() => void readBilling()}
+        >
+          {readingBilling ? "Reading…" : "Read payment methods"}
+        </button>
+      </div>
+      {billingRefusal && (
+        <p className="note write-refusal">{billingRefusal}</p>
+      )}
+      {billing ? (
+        <>
+          <p className="note">{billing.sentence}</p>
+          {billing.payment_methods.map((row) => (
+            <Row
+              key={`${row.method}-${row.name}`}
+              label={row.name || row.method}
+              value={row.method}
+              hint={row.credentials.join(", ")}
+            />
+          ))}
+        </>
+      ) : (
+        <p className="note">
+          This page has not read the account&apos;s payment methods yet, so it is
+          not claiming there are none.
+        </p>
+      )}
+
       <div className="foot">
         Web UI slice of the port: rendered from the same link, update state and
         policy the native pages hold. A policy flip, a connector reset and Sign
         out go through the app's own paths; check, download and restart go
-        through its own updater.
+        through its own updater. The voice inventory is read-only: this page can
+        re-read it and narrow it, but nothing here picks a voice. Plan and
+        billing is the wallet's own read; changing a plan or a card has no
+        recorded route, so no press here tries.
       </div>
     </div>
   );

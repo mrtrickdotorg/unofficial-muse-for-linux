@@ -40,6 +40,16 @@ export function channelAvailable(): boolean {
   return Boolean(window.webkit?.messageHandlers?.muse);
 }
 
+/// One failure as the sentence a page paints: `call` rejects with the app's own
+/// words, or with "no channel" when no window is attached -- which the pages
+/// say in full rather than echoing the channel's short name.
+export function failureText(failure: unknown): string {
+  const text = failure instanceof Error ? failure.message : String(failure);
+  return text === "no channel"
+    ? "The app's command channel is not available in this window."
+    : text;
+}
+
 export function call<T>(
   cmd: string,
   timeoutMs = 15_000,

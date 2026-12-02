@@ -12,6 +12,7 @@ mod archived;
 mod chat;
 mod chat_view;
 mod composer;
+mod connectors;
 mod images;
 mod local_host;
 mod login;
@@ -572,6 +573,14 @@ fn show_main(split: &adw::OverlaySplitView) {
     shell_button.add_css_class("flat");
     widget::describe(&shell_button, "Open the web shell");
     tools.append(&shell_button);
+    // Quick Chat: one message from wherever the reader is. The drawer carries
+    // the button; the Ctrl+Shift+Space handler below reaches the same surface
+    // with the drawer folded.
+    let quick_button = gtk4::Button::with_label("✦");
+    quick_button.set_widget_name("quick-chat-open");
+    quick_button.add_css_class("flat");
+    widget::describe(&quick_button, "Quick chat");
+    tools.append(&quick_button);
     side.append(&tools);
     let sidebar = gtk4::ListBox::new();
     for name in pages::PAGES {
@@ -777,6 +786,12 @@ fn show_main(split: &adw::OverlaySplitView) {
             });
         }
     }
+    {
+        let ctx = ctx.clone();
+        if let Some(quick) = pages::named_button(&side, "quick-chat-open") {
+            quick.connect_clicked(move |_| pages::show_quick_chat(&ctx));
+        }
+    }
     let nav_ctx = ctx.clone();
     // A page opens on activation — Return, Space or a press — not on
     // selection: browsing the list with the arrow keys would otherwise
@@ -938,6 +953,10 @@ fn show_main(split: &adw::OverlaySplitView) {
                         }
                         gtk4::gdk::Key::comma if ctrl => {
                             pages::show(&ctx, "settings");
+                            true
+                        }
+                        gtk4::gdk::Key::space if ctrl && shift => {
+                            pages::show_quick_chat(&ctx);
                             true
                         }
                         gtk4::gdk::Key::F6 => {

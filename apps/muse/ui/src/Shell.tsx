@@ -12,12 +12,20 @@ import shapesIcon from "../../assets/icons/shapes.svg?raw";
 import tasksIcon from "../../assets/icons/tasks.svg?raw";
 import upcomingIcon from "../../assets/icons/upcoming.svg?raw";
 import { call, channelAvailable } from "./api";
+import { Activity } from "./Activity";
+import { Calendar } from "./Calendar";
+import { Connectors } from "./Connectors";
+import { QuickChat } from "./QuickChat";
+import { Contacts } from "./Contacts";
 import { Chat } from "./Chat";
 import { Feed } from "./Feed";
 import { Goals } from "./Goals";
 import { Ideas } from "./Ideas";
 import { Library } from "./Library";
 import { LocalHost } from "./LocalHost";
+import { Mail } from "./Mail";
+import { Memory } from "./Memory";
+import { Notes } from "./Notes";
 import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { Tasks } from "./Tasks";
@@ -37,9 +45,16 @@ const COMPONENTS: Record<string, ComponentType> = {
   library: Library,
   feed: Feed,
   search: Search,
+  memory: Memory,
+  calendar: Calendar,
+  mail: Mail,
+  contacts: Contacts,
+  notes: Notes,
   ideas: Ideas,
   goals: Goals,
   settings: Settings,
+  activity: Activity,
+  connectors: Connectors,
   localhost: LocalHost,
 };
 
@@ -53,9 +68,20 @@ const ICONS: Record<string, string> = {
   library: shapesIcon,
   feed: libraryIcon,
   search: searchIcon,
+  memory: libraryIcon,
+  calendar: tasksIcon,
+  mail: libraryIcon,
+  contacts: libraryIcon,
+  notes: libraryIcon,
   ideas: ideasIcon,
   goals: tasksIcon,
   settings: menuIcon,
+  // The log's icon is the clock the native rail uses for Tasks, and the
+  // pages the native rail does not carry borrow a sibling rather than
+  // inventing a glyph.
+  activity: tasksIcon,
+  // The connectors page borrows the Library glyph rather than inventing one.
+  connectors: shapesIcon,
   localhost: monitorIcon,
 };
 
@@ -360,6 +386,10 @@ export function Shell() {
             approvals open Chat); the provider is the shell's own switch. */}
         <PageNav.Provider value={setCurrent}>{renderPage()}</PageNav.Provider>
       </main>
+
+      {/* One compose surface over every page: the same send and the same
+          transcript the Chat page uses, so no page is without a way in. */}
+      <QuickChat />
     </div>
   );
 }

@@ -589,6 +589,39 @@ fn approve_puts_once_with_if_none_match() {
 }
 
 #[test]
+fn a_creation_lands_in_the_calendar_that_was_picked() {
+    // Two calendars exist. The fake answers a PUT only under the picked one, so
+    // this fails if approval ignores the draft's calendar path (or falls back
+    // to whichever calendar the service happened to list first).
+    for picked in ["/dav/calendars/user/home/", "/dav/calendars/user/work/"] {
+        let script_path: &'static str = if picked == "/dav/calendars/user/home/" {
+            "/dav/calendars/user/home/*"
+        } else {
+            "/dav/calendars/user/work/*"
+        };
+        let fake = Fake::spawn(vec![Scripted {
+            method: "PUT",
+            path: script_path,
+            status: 201,
+            body: b"".to_vec(),
+            hangup: false,
+            require_header: Some(("if-none-match", "*")),
+        }]);
+        let c = client();
+        let pending = c.queue_create(draft(picked)).unwrap();
+        let receipt = c.approve_create(&account(&fake), "pw", &pending).unwrap();
+        let puts = fake.puts();
+        assert_eq!(puts.len(), 1);
+        assert!(
+            puts[0].path.starts_with(picked),
+            "picked {picked}, but the PUT went to {}",
+            puts[0].path
+        );
+        assert!(receipt.href.starts_with(picked));
+    }
+}
+
+#[test]
 fn double_approve_replay_fails_without_second_put() {
     let fake = Fake::spawn(put_server(201));
     let c = client();

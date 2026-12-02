@@ -18,7 +18,12 @@ import { Library } from "./Library";
 import { Tasks } from "./Tasks";
 import { Settings } from "./Settings";
 import { LocalHost } from "./LocalHost";
+import { Mail } from "./Mail";
+import { Memory } from "./Memory";
 import { Threads } from "./Threads";
+import { Calendar } from "./Calendar";
+import { Contacts } from "./Contacts";
+import { Notes } from "./Notes";
 import { Chat } from "./Chat";
 import { Shell } from "./Shell";
 import { Signin } from "./Signin";
@@ -30,7 +35,9 @@ import "./hub.css";
 const boot = window.__MUSE_BOOT__;
 const page =
   boot?.page ??
-  (boot && "goals" in boot
+  (boot && "armedDelete" in boot
+    ? "notes"
+    : boot && "goals" in boot
     ? "goals"
     : boot && "schedules" in boot
       ? "tasks"
@@ -40,7 +47,7 @@ const page =
           ? "threads"
           : boot && "cards" in boot
             ? "feed"
-            : boot && "query" in boot
+            : boot && "query" in boot && "total" in boot && !("sentence" in boot)
               ? "search"
               : boot && "pages" in boot
                 ? "shell"
@@ -71,6 +78,16 @@ if (mount) {
       <Threads />
     ) : page === "feed" ? (
       <Feed />
+    ) : page === "memory" ? (
+      <Memory />
+    ) : page === "calendar" ? (
+      <Calendar />
+    ) : page === "mail" ? (
+      <Mail />
+    ) : page === "contacts" ? (
+      <Contacts />
+    ) : page === "notes" ? (
+      <Notes />
     ) : page === "search" ? (
       <Search />
     ) : page === "shell" ? (

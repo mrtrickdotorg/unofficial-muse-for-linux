@@ -27,6 +27,9 @@ export function Tasks() {
   // second sends the one delete and the listing read back is what is painted.
   const [armed, setArmed] = useState<string | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
+  // The row whose run is in flight: a run is one press, not an arm, so the
+  // only state it needs is which row is waiting for its answer.
+  const [running, setRunning] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   // Opening the page costs nothing on the wire for the schedules and runs:
@@ -121,6 +124,54 @@ export function Tasks() {
     [pressing],
   );
 
+  // Running a schedule now is one press: it starts work, but it destroys
+  // nothing, so there is no arm to hold. The acceptance is the service's own
+  // word; the runs painted from the listing read back are the proof.
+  const runNow = useCallback(
+    async (row: TaskRow) => {
+      if (!channelAvailable() || running || pressing) return;
+      setRunning(row.id);
+      try {
+        const answer = await call<
+          TasksSnapshot & {
+            ok?: boolean;
+            accepted?: boolean;
+            error?: string;
+            reread_error?: string;
+          }
+        >("tasks.run", 180_000, { job: row.id });
+        setData({
+          schedules: answer.schedules ?? [],
+          runs: answer.runs ?? [],
+          local: answer.local ?? [],
+          loaded: answer.loaded,
+          error: answer.error ?? null,
+        });
+        setArmed(null);
+        if (answer.accepted && answer.reread_error) {
+          setNote(
+            `The service accepted the run, but the listing could not be read again: ${answer.reread_error}`,
+          );
+        } else if (answer.accepted) {
+          setNote("The service accepted the run, and the listing was read again.");
+        } else {
+          setNote(
+            `The service did not start it.${answer.error ? ` (${answer.error})` : ""}`,
+          );
+        }
+      } catch (failure) {
+        setNote(
+          `The app did not answer the run: ${
+            failure instanceof Error ? failure.message : String(failure)
+          }`,
+        );
+      } finally {
+        setRunning(null);
+      }
+    },
+    [pressing, running],
+  );
+
   const reading = useHeldRead("tasks", loadSnapshot, refresh);
 
   const schedules = data?.schedules ?? [];
@@ -164,12 +215,21 @@ export function Tasks() {
               {schedules.map((row) => (
                 <div className="task" key={row.id}>
                   <span>{row.label}</span>
+                  <button
+                    type="button"
+                    className="inline-button"
+                    disabled={pressing !== null || running !== null}
+                    onClick={() => void runNow(row)}
+                    title="Ask the service to run this schedule now"
+                  >
+                    {running === row.id ? "Running…" : "Run now"}
+                  </button>
                   {/* The app holds the arm: this label is the app's answer to
                       the first press, so it cannot disagree with the row. */}
                   <button
                     type="button"
                     className={`inline-button danger${armed === row.id ? " armed" : ""}`}
-                    disabled={pressing !== null}
+                    disabled={pressing !== null || running !== null}
                     onClick={() => void remove(row)}
                     title={
                       armed === row.id
@@ -207,8 +267,8 @@ export function Tasks() {
       )}
 
       <div className="foot">
-        Web UI slice of the port: read-only, rendered from the same rows the
-        native page holds.
+        Web UI slice of the port: the rows are the app's own, and Run now and
+        Delete ask the service and paint the listing read back.
       </div>
     </div>
   );

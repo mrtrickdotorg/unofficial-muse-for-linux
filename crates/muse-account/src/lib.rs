@@ -371,6 +371,13 @@ pub struct ArtifactSummary {
     /// artifact reference.
     #[serde(default)]
     pub slug: Option<String>,
+    /// Whether the listing marked this row as a *saved* space: the
+    /// node's own `source` said `saved_space`/`saved`. The saved-space
+    /// delete is offered only on such a row, because the two deletes
+    /// are different routes and neither may be aimed at the other's
+    /// space.
+    #[serde(default)]
+    pub saved_space: bool,
     #[serde(default)]
     pub updated_at_ms: Option<i64>,
     pub pinned: bool,
@@ -482,6 +489,9 @@ pub struct FeedPrompt {
     pub text: Option<String>,
     #[serde(default)]
     pub enabled: bool,
+    /// The service's prompt id: the path segment `feed.prompts.delete` takes.
+    #[serde(default)]
+    pub prompt_id: String,
 }
 
 /// Whether a feed edition is being generated right now.
@@ -928,6 +938,260 @@ pub struct SpaceDeleteAnswer {
     pub accepted: bool,
 }
 
+/// What the service said about a space save it took.
+///
+/// Acceptance only: whether the saved row now appears is proven by
+/// re-reading the Library, never by this answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceSaveAnswer {
+    pub slug: String,
+    pub accepted: bool,
+}
+
+/// One space's share state, as `spaces.share.status` reports it.
+///
+/// Read-only: `url` is the published address when one exists, and the
+/// audience fields are the service's own words. The live read (Dec 2,
+/// 2026) answered with `url: null` for a space that is not published at
+/// that address, and answered an unknown slug the same way, so a null is
+/// a state, not a failure.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceShareStatus {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub audience_shortcode: Option<String>,
+    #[serde(default)]
+    pub audience_policy_source: Option<String>,
+    #[serde(default)]
+    pub serve_published_version: bool,
+    #[serde(default)]
+    pub published_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingTasksAnswer {
+    pub tasks: Vec<OnboardingTask>,
+}
+
+/// The onboarding state (`onboarding.state`): the flag and a count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingState {
+    pub bootstrap_mode: bool,
+    pub question_count: usize,
+}
+
+/// The assistant-name suggestions (`onboarding.identity`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingIdentity {
+    pub assistant_names: Vec<String>,
+    pub name_count: usize,
+}
+
+/// One onboarding question: its id, its prompt and how many options it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingQuestion {
+    pub id: String,
+    pub question: String,
+    pub option_count: usize,
+}
+
+/// The onboarding questions read (`onboarding.questions`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingQuestions {
+    pub bootstrap_mode: bool,
+    pub questions: Vec<OnboardingQuestion>,
+}
+
+/// One onboarding task suggestion: id and title only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingTask {
+    pub id: String,
+    pub title: String,
+}
+
+/// The onboarding variant names (`onboarding.variants`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingVariants {
+    pub variants: Vec<String>,
+    pub variant_count: usize,
+}
+
+/// What finishing onboarding answered (`onboarding.complete`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingComplete {
+    pub ok: bool,
+    pub completed_at: String,
+}
+
+/// What an authorized maintenance write answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaintenanceAnswer {
+    pub ok: bool,
+    pub accepted: Option<bool>,
+    pub status: Option<String>,
+    pub summary: Option<String>,
+    pub ideas_deleted: Option<i64>,
+    pub feeds_deleted: Option<i64>,
+}
+
+/// One projected scalar from a desktop/agent-VM read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemField {
+    pub key: String,
+    pub value: String,
+}
+
+/// One whitelisted system read's projected answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemRead {
+    pub route: String,
+    pub fields: Vec<SystemField>,
+}
+
+/// The theme the service selected after a write (`chat.themes.set`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatThemeSet {
+    pub selected_theme_id: String,
+}
+
+/// The badge version the service recorded as seen (`invite.badge.seen`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteBadgeSeen {
+    pub seen_badge_version: i64,
+}
+
+/// The training preference the service recorded (`product_improvements.set`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductTrainingSet {
+    pub training_enabled: bool,
+}
+
+/// The selected chat theme and its order (`chat.themes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatThemes {
+    pub selected_theme_id: String,
+    pub order: Vec<String>,
+}
+
+/// The unread counter (`chat.unread-count`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatUnread {
+    pub thread_id: String,
+    pub unread_count: i64,
+    pub seen_at_ms: Option<i64>,
+}
+
+/// One row of the service's channel inventory (`channels.status`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelsStatusAnswer {
+    pub channels: Vec<ChannelStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelStatus {
+    pub provider: String,
+    pub status: String,
+    pub linked: bool,
+    pub enabled: bool,
+    pub running: bool,
+    pub next_action: String,
+    pub token_configured: bool,
+    pub supports: Vec<String>,
+}
+
+/// One payment method the account's wallet names (`wallet.get`).
+///
+/// The live answer nests this list under `result`, which is why the generic
+/// scalar projection painted nothing for the route: the typed read keeps the
+/// display name, the method id and the credential kinds, and drops the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentMethod {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub credentials: Vec<String>,
+}
+
+/// The account's payment-method inventory (`wallet.get`), read-only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingAnswer {
+    #[serde(default)]
+    pub payment_methods: Vec<PaymentMethod>,
+}
+
+/// The invite badge's counters (`invite.badge.get`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteBadge {
+    pub has_unseen_invite_redemptions: bool,
+    pub badge_version: i64,
+    pub seen_badge_version: i64,
+}
+
+/// The account's product-improvement preference (`product_improvements.get`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductImprovements {
+    pub training_enabled: bool,
+    pub objection_status: String,
+    pub objected_at_ms: Option<i64>,
+}
+
+/// What the service said about a space share repair it took.
+///
+/// Acceptance only: the sentence or the refusal is the answer, and the
+/// listing read again after it shows the repaired share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceShareFixAnswer {
+    pub slug: String,
+    pub accepted: bool,
+}
+
+/// One space's content review and disclosure flags, read-only.
+///
+/// The live read (Dec 2, 2026) answered a `review` with a status word,
+/// file and byte counts and an empty `findings` list, plus a
+/// `disclosure` object of four booleans. A finding is counted here,
+/// never copied raw, so nothing unbounded reaches the page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceShareReview {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub checked_files: u64,
+    #[serde(default)]
+    pub scanned_bytes: u64,
+    #[serde(default)]
+    pub reviewed_at: Option<String>,
+    #[serde(default)]
+    pub findings_count: u64,
+    #[serde(default)]
+    pub contains_personal_information: bool,
+    #[serde(default)]
+    pub contains_chat_history: bool,
+    #[serde(default)]
+    pub contains_user_shared_media: bool,
+    #[serde(default)]
+    pub contains_secrets_or_credentials: bool,
+}
+
+/// What the service said about deleting a saved space.
+///
+/// Acceptance only: whether the saved row is gone is proven by
+/// re-reading the Library, never by this answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceSavedDeleteAnswer {
+    pub slug: String,
+    pub accepted: bool,
+}
+
 // The disclosure flags the web's share dialog reads. Fixed names
 // per the 12.1 bundle; the bridge drops anything else.
 const SHARE_DISCLOSURE_FLAG_NAMES: [&str; 4] = [
@@ -1067,6 +1331,14 @@ pub struct FeedReactAnswer {
 /// supplied one; whether the unit is actually gone is proven by
 /// re-reading the feed. The route is the same evidence class as
 /// the goal deletion: a path-only DELETE from the recorded table.
+/// What the service said about a Feed write it took (seen, tap,
+/// regenerate, reorder, prompt delete). One press is one request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedWriteAnswer {
+    #[serde(default)]
+    pub accepted: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedUnitDeleteAnswer {
     pub unit_id: String,
@@ -1664,6 +1936,259 @@ impl AccountClient {
         }
         self.request(
             serde_json::json!({"op": "space_delete", "slug": slug}),
+            false,
+        )
+    }
+    /// Read the onboarding state, once (path-only GET, no parameters).
+    pub fn onboarding_state(&self) -> Result<OnboardingState, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_state" }), true)
+    }
+
+    /// Read the assistant-name suggestions, once (path-only GET).
+    pub fn onboarding_identity(&self) -> Result<OnboardingIdentity, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_identity" }), true)
+    }
+
+    /// Read the onboarding questions, once (path-only GET).
+    pub fn onboarding_questions(&self) -> Result<OnboardingQuestions, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_questions" }), true)
+    }
+
+    /// Read the onboarding task suggestions, once (path-only GET).
+    pub fn onboarding_tasks(&self) -> Result<Vec<OnboardingTask>, AccountError> {
+        let answer: OnboardingTasksAnswer =
+            self.request(serde_json::json!({ "op": "onboarding_tasks" }), true)?;
+        Ok(answer.tasks)
+    }
+
+    /// Read the onboarding variant names, once (path-only GET).
+    pub fn onboarding_variants(&self) -> Result<OnboardingVariants, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_variants" }), true)
+    }
+
+    /// Read the selected chat theme and its order, once (path-only GET).
+    pub fn chat_themes(&self) -> Result<ChatThemes, AccountError> {
+        self.request(serde_json::json!({ "op": "chat_themes" }), true)
+    }
+
+    /// Reset the account's ideas, once. Destructive and authorized by the
+    /// reader on Dec 2, 2026; the service answers with its deletion counts.
+    pub fn ideas_reset(&self) -> Result<MaintenanceAnswer, AccountError> {
+        self.request(serde_json::json!({ "op": "ideas_reset" }), false)
+    }
+
+    /// Finish onboarding, once (empty JSON body; live-probed Dec 2, 2026).
+    pub fn onboarding_complete(&self) -> Result<OnboardingComplete, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_complete" }), false)
+    }
+
+    /// Restart onboarding, once. Destructive to the onboarding state.
+    pub fn onboarding_reset(&self) -> Result<MaintenanceAnswer, AccountError> {
+        self.request(serde_json::json!({ "op": "onboarding_reset" }), false)
+    }
+
+    /// Ask for a memory consolidation, once. The service delegates it to
+    /// self-improvement maintenance and reports that it accepted nothing.
+    pub fn memory_consolidate(&self) -> Result<MaintenanceAnswer, AccountError> {
+        self.request(serde_json::json!({ "op": "memory_consolidate" }), false)
+    }
+
+    /// Ask for a memory reindex, once; same delegation as consolidation.
+    pub fn memory_reindex(&self) -> Result<MaintenanceAnswer, AccountError> {
+        self.request(serde_json::json!({ "op": "memory_reindex" }), false)
+    }
+
+    /// Read one whitelisted desktop/agent-VM route, once. The port has no
+    /// page for these, so they sit behind Settings' System reads; the route
+    /// must be one the bridge whitelists (each answered 200 live on
+    /// Dec 2, 2026).
+    pub fn system_read(&self, route: &str) -> Result<SystemRead, AccountError> {
+        const ROUTES: &[&str] = &[
+            "chat.history",
+            "config.get",
+            "vm.health",
+            "vm.enrollment_health",
+            "messenger.fb-check",
+            "messenger.pin_status",
+            "podcasts.episodes.list",
+            "podcasts.feed.get",
+            "feed.infinite",
+            "redteam.mocks.get",
+            "redteam.sidecar.tail",
+            "check",
+            "wallet.get",
+        ];
+        if !ROUTES.contains(&route) {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({ "op": "system_read", "route": route }),
+            true,
+        )
+    }
+
+    /// Change the chat theme, once. The id must be one the themes read's
+    /// `order` carries; the service refuses a body without `theme_id`
+    /// (probed Dec 2, 2026).
+    pub fn chat_theme_set(&self, theme_id: &str) -> Result<ChatThemeSet, AccountError> {
+        if theme_id.is_empty()
+            || theme_id.len() > 64
+            || !theme_id
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({ "op": "chat_theme_set", "theme_id": theme_id }),
+            false,
+        )
+    }
+
+    /// Mark the invite badge seen at one version, once.
+    pub fn invite_badge_seen(&self, badge_version: i64) -> Result<InviteBadgeSeen, AccountError> {
+        if !(0..=1_000_000).contains(&badge_version) {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({ "op": "invite_badge_seen", "badge_version": badge_version }),
+            false,
+        )
+    }
+
+    /// Set the training preference, once.
+    pub fn product_training_set(
+        &self,
+        training_enabled: bool,
+    ) -> Result<ProductTrainingSet, AccountError> {
+        self.request(
+            serde_json::json!({
+                "op": "product_training_set",
+                "training_enabled": training_enabled
+            }),
+            false,
+        )
+    }
+
+    /// Read the unread counter, once (path-only GET).
+    pub fn chat_unread(&self) -> Result<ChatUnread, AccountError> {
+        self.request(serde_json::json!({ "op": "chat_unread" }), true)
+    }
+
+    /// Read the channel inventory, once (path-only GET, no parameters).
+    pub fn channels_status(&self) -> Result<Vec<ChannelStatus>, AccountError> {
+        let answer: ChannelsStatusAnswer =
+            self.request(serde_json::json!({ "op": "channels_status" }), true)?;
+        Ok(answer.channels)
+    }
+
+    /// Read the account's payment-method inventory, once (path-only GET, no
+    /// parameters). Changing a plan or a card is `wallet.set`, whose body is
+    /// recorded nowhere, so this read never writes.
+    pub fn billing(&self) -> Result<BillingAnswer, AccountError> {
+        self.request(serde_json::json!({ "op": "billing" }), true)
+    }
+
+    /// Read the invite badge, once (path-only GET, no parameters).
+    pub fn invite_badge(&self) -> Result<InviteBadge, AccountError> {
+        self.request(serde_json::json!({ "op": "invite_badge" }), true)
+    }
+
+    /// Read the product-improvement preference, once (path-only GET).
+    pub fn product_improvements(&self) -> Result<ProductImprovements, AccountError> {
+        self.request(serde_json::json!({ "op": "product_improvements" }), true)
+    }
+
+    /// Repair exactly one space's published share, once.
+    ///
+    /// The slug must be one the Library listing's open target published;
+    /// the route is a path-only POST and the service refuses a space that
+    /// has no share yet (probed Dec 2, 2026: 404 "space has no share to
+    /// fix; share it first").
+    pub fn space_share_fix(&self, slug: &str) -> Result<SpaceShareFixAnswer, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "space_share_fix", "slug": slug}),
+            false,
+        )
+    }
+
+    /// Render one space's runtime page for an in-app preview, read-only.
+    ///
+    /// The slug must be one the Library listing's open target published.
+    /// The route is a binary GET, so the export answer carries the size
+    /// and text under the same preview cap: an oversized render reports
+    /// its size and truncation instead of breaking the frame.
+    pub fn space_cvm_render(&self, slug: &str) -> Result<SpaceExportAnswer, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "space_cvm_render", "slug": slug}),
+            false,
+        )
+    }
+
+    /// Read one space's content review and disclosure flags, once.
+    ///
+    /// The slug must be one the Library listing's open target published;
+    /// the route is a path-only GET and the answer is projected to the
+    /// visible fields (findings counted, not copied).
+    pub fn space_share_review(&self, slug: &str) -> Result<SpaceShareReview, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "space_share_review", "slug": slug}),
+            false,
+        )
+    }
+
+    /// Read one space's share state, once.
+    ///
+    /// The slug must be one the Library listing's open target published.
+    /// The route is a path-only GET and the answer is projected to the
+    /// fields a reader can see; whether anything is published is the
+    /// answer's own `url`/`serve_published_version`, never this client's
+    /// guess.
+    pub fn space_share_status(&self, slug: &str) -> Result<SpaceShareStatus, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "space_share_status", "slug": slug}),
+            false,
+        )
+    }
+
+    /// Save exactly one space, once.
+    ///
+    /// The slug must be one the Library listing's open target published,
+    /// and the bridge makes a single path-only POST (`spaces.save`); a
+    /// probe with a missing slug answered 404, so the route takes no
+    /// body. Whether the saved row appears is proven by re-reading the
+    /// Library, never by this answer.
+    pub fn space_save(&self, slug: &str) -> Result<SpaceSaveAnswer, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(serde_json::json!({"op": "space_save", "slug": slug}), false)
+    }
+    /// Delete one *saved* space, once.
+    ///
+    /// This is the saved-space route, not `spaces.delete`: the recorded
+    /// template carries `?source=saved_space` itself, so only the slug
+    /// travels (sending the query again was refused as a duplicate
+    /// field). Offered only on a row the listing marked saved; whether
+    /// the row is gone is proven by re-reading the Library.
+    pub fn space_saved_delete(&self, slug: &str) -> Result<SpaceSavedDeleteAnswer, AccountError> {
+        if slug.is_empty() || slug.len() > 256 || slug.contains('\0') || slug.contains('/') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "space_saved_delete", "slug": slug}),
             false,
         )
     }
@@ -2320,6 +2845,83 @@ impl AccountClient {
     /// makes a single PATCH in the live-probed shape, so one
     /// confirmed press maps to one replacement. Whether the card
     /// shows the new words is proven by re-reading the feed.
+    /// Record seen markers for units the page has shown.
+    pub fn feed_units_seen(&self, unit_ids: &[String]) -> Result<FeedWriteAnswer, AccountError> {
+        if unit_ids.is_empty() || unit_ids.len() > 50 {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        for unit_id in unit_ids {
+            if unit_id.is_empty() || unit_id.len() > 128 || unit_id.contains('\0') {
+                return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+            }
+        }
+        self.request(
+            serde_json::json!({"op": "feed_units_seen", "unit_ids": unit_ids}),
+            false,
+        )
+    }
+    /// Record one tap on one unit, in the service's own kind enum.
+    pub fn feed_unit_tap(
+        &self,
+        unit_id: &str,
+        kind: &str,
+    ) -> Result<FeedWriteAnswer, AccountError> {
+        let kinds = [
+            "tap_image",
+            "tap_video",
+            "tap_social_source",
+            "tap_link",
+            "tap_info",
+        ];
+        if unit_id.is_empty() || unit_id.len() > 128 || unit_id.contains('\0') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        if !kinds.contains(&kind) {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "feed_unit_tap", "unit_id": unit_id, "kind": kind}),
+            false,
+        )
+    }
+    /// Ask the service for a fresh edition: one empty-body request.
+    pub fn feed_regenerate(&self) -> Result<FeedWriteAnswer, AccountError> {
+        self.request(serde_json::json!({"op": "feed_regenerate"}), false)
+    }
+    /// Move one unit to a new position, in the service's own fields.
+    pub fn feed_reorder(
+        &self,
+        unit_id: &str,
+        position: i64,
+        prompt_id: Option<&str>,
+    ) -> Result<FeedWriteAnswer, AccountError> {
+        if unit_id.is_empty() || unit_id.len() > 128 || unit_id.contains('\0') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        if !(0..=10_000).contains(&position) {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        let mut request = serde_json::json!({
+            "op": "feed_reorder", "unit_id": unit_id, "position": position,
+        });
+        if let Some(prompt_id) = prompt_id {
+            if prompt_id.is_empty() || prompt_id.len() > 128 || prompt_id.contains('\0') {
+                return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+            }
+            request["prompt_id"] = serde_json::json!(prompt_id);
+        }
+        self.request(request, false)
+    }
+    /// Delete one feed prompt by the id the prompt read published.
+    pub fn feed_prompts_delete(&self, prompt_id: &str) -> Result<FeedWriteAnswer, AccountError> {
+        if prompt_id.is_empty() || prompt_id.len() > 128 || prompt_id.contains('\0') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "feed_prompts_delete", "prompt_id": prompt_id}),
+            false,
+        )
+    }
     pub fn feed_prompt_update(&self, prompt: &str) -> Result<FeedPromptUpdateAnswer, AccountError> {
         if prompt.trim().is_empty() || prompt.len() > 4000 || prompt.contains('\0') {
             return Err(AccountError::new(ErrorCode::InvalidRequest, false));
@@ -3485,5 +4087,409 @@ mod deadline_tests {
         .expect("new bridge codes keep parsing");
         assert_eq!(error.code, super::ErrorCode::UnsupportedMethod);
         assert!(format!("{error}").contains("does not support"));
+    }
+}
+
+/// One voice in the account's inventory, as the picker lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub gender: String,
+    #[serde(default)]
+    pub accent: String,
+    #[serde(default)]
+    pub tone: String,
+}
+
+/// One voice the service suggests, in the picker's own short row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestedVoice {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// The voice the account speaks with now, as the service reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveVoice {
+    #[serde(default)]
+    pub voice_id: String,
+    #[serde(default)]
+    pub voice_name: String,
+    #[serde(default)]
+    pub sample_line: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// The account's voice inventory, read-only.
+///
+/// The bridge reads it with two GETs (`voice.available_voices`,
+/// `voice.active_voice`) and projects only these fields, so no raw node payload
+/// reaches the window. Nothing here selects a voice, sets a pipeline profile or
+/// starts a call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicesSnapshot {
+    #[serde(default)]
+    pub voices: Vec<VoiceEntry>,
+    #[serde(default)]
+    pub suggested: Vec<SuggestedVoice>,
+    #[serde(default)]
+    pub current: Option<ActiveVoice>,
+}
+
+impl AccountClient {
+    /// List the account's voice inventory, read-only.
+    pub fn voices(&self) -> Result<VoicesSnapshot, AccountError> {
+        self.request(serde_json::json!({"op": "voices"}), false)
+    }
+}
+
+/// One event in the account's activity log, as the page lists it.
+///
+/// The bridge projects only these seven fields from `activity.list`; the
+/// event's own `details`, `message_id` and every other key stay on the wire.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub r#type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status_title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub task_label: String,
+}
+
+/// One day of the activity log, with the service's own count.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityDay {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub activities: Vec<ActivityEntry>,
+}
+
+/// The account's activity log, read-only: `activity.list` answers days, each
+/// holding its events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivitySnapshot {
+    #[serde(default)]
+    pub days: Vec<ActivityDay>,
+}
+
+impl AccountClient {
+    /// Read the account's activity log, read-only.
+    pub fn activity_log(&self) -> Result<ActivitySnapshot, AccountError> {
+        self.request(serde_json::json!({"op": "activity_log"}), false)
+    }
+}
+
+/// One connector as the service lists it, read-only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub management_kind: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub needs_reauth: bool,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub supports_multiple_accounts: bool,
+}
+
+/// One custom connector the account registered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomConnector {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// The connector catalog, read-only: `connectors.list` plus the custom list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorsSnapshot {
+    #[serde(default)]
+    pub connectors: Vec<ConnectorRow>,
+    #[serde(default)]
+    pub custom: Vec<CustomConnector>,
+}
+
+/// What the service said about a connector disconnect it took.
+///
+/// Acceptance only: whether the connector now reads as disconnected is
+/// proven by re-reading the catalog, never by this answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorDisconnectAnswer {
+    pub connector_id: String,
+    pub accepted: bool,
+}
+
+/// What the service said about deleting a custom connector.
+///
+/// Acceptance only: whether the custom row is gone is proven by
+/// re-reading the catalog, never by this answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomConnectorDeleteAnswer {
+    pub name: String,
+    pub accepted: bool,
+}
+
+/// The connect action `connectors.connect_info` offers (an OAuth URL here).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorAction {
+    #[serde(default)]
+    pub r#type: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+/// One permission method under a group.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorMethod {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub mode_options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorGroup {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub methods: Vec<ConnectorMethod>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorSection {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub groups: Vec<ConnectorGroup>,
+}
+
+/// One connector's detail: the row, the connect action and its permissions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorDetail {
+    pub connector: ConnectorRow,
+    #[serde(default)]
+    pub action: Option<ConnectorAction>,
+    #[serde(default)]
+    pub sections: Vec<ConnectorSection>,
+}
+
+impl AccountClient {
+    /// Read the connector catalog and the custom list, read-only.
+    pub fn connectors(&self) -> Result<ConnectorsSnapshot, AccountError> {
+        self.request(serde_json::json!({"op": "connectors"}), false)
+    }
+
+    /// Disconnect exactly one connector, once.
+    ///
+    /// The id must be one `connectors.list` published. The route takes a
+    /// JSON body whose only field is the optional `session_id` (probes,
+    /// Dec 2, 2026: no body is refused for missing Content-Type, an
+    /// unknown field for being unexpected), so the bridge sends `{}`
+    /// beside the path id. Whether the connector is disconnected is
+    /// proven by re-reading the catalog, never by this answer.
+    pub fn connector_disconnect(
+        &self,
+        connector_id: &str,
+    ) -> Result<ConnectorDisconnectAnswer, AccountError> {
+        if connector_id.is_empty()
+            || connector_id.len() > 256
+            || connector_id.contains('\0')
+            || connector_id.contains('/')
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "connector_disconnect", "connector_id": connector_id}),
+            false,
+        )
+    }
+
+    /// Delete exactly one custom connector, once.
+    ///
+    /// The name must be one `custom_connectors.list` published
+    /// (`custom.<slug>`). Probes (Dec 2, 2026) showed the route's body is
+    /// the name alone: an unknown field on its own is refused for a
+    /// missing `name`, an extra field beside a name is ignored, and a
+    /// missing or non-`custom.` name is refused before anything changes.
+    /// Whether the row is gone is proven by re-reading the catalog.
+    pub fn custom_connector_delete(
+        &self,
+        name: &str,
+    ) -> Result<CustomConnectorDeleteAnswer, AccountError> {
+        if name.is_empty() || name.len() > 256 || name.contains('\0') {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "custom_connector_delete", "name": name}),
+            false,
+        )
+    }
+
+    /// Read one connector's detail: get + connect info + permissions.
+    pub fn connector_detail(&self, id: &str) -> Result<ConnectorDetail, AccountError> {
+        if id.is_empty()
+            || id.len() > 128
+            || id.contains('\0')
+            || !id.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
+            })
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "connector_detail", "id": id}),
+            false,
+        )
+    }
+}
+
+/// One row of the service's feed search, read-only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedSearchUnit {
+    #[serde(default)]
+    pub unit_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kicker: String,
+    #[serde(default)]
+    pub body_md: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub edition_kind: String,
+    #[serde(default)]
+    pub edition_local_date: String,
+    #[serde(default)]
+    pub seen: bool,
+    #[serde(default)]
+    pub origin: String,
+}
+
+/// The answer to one feed search: the query the service ran and its units.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedSearchAnswer {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub units: Vec<FeedSearchUnit>,
+}
+
+impl AccountClient {
+    /// Search the feed on the service's own index (`feed.search?q=`), read-only.
+    pub fn feed_search(&self, q: &str) -> Result<FeedSearchAnswer, AccountError> {
+        let q = q.trim();
+        if q.is_empty() || q.chars().count() > 200 || q.chars().any(|c| c.is_control()) {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(serde_json::json!({"op": "feed_search", "q": q}), false)
+    }
+}
+
+/// One feed unit's detail, read-only: the projected scalars only, never the
+/// service's widget markup or icon bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedUnitDetail {
+    #[serde(default)]
+    pub unit_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kicker: String,
+    #[serde(default)]
+    pub body_md: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub edition_kind: String,
+    #[serde(default)]
+    pub edition_local_date: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub seen: bool,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub attachment_kind: String,
+    /// The card's picture (`hero_image_url` on a hero_image attachment).
+    #[serde(default)]
+    pub image_url: String,
+    /// The social post's source name and its icon, carried by the same
+    /// attachment: the reference client renders both from the payload.
+    #[serde(default)]
+    pub social_source_name: String,
+    #[serde(default)]
+    pub social_source_icon_url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedUnitAnswer {
+    pub unit: FeedUnitDetail,
+}
+
+impl AccountClient {
+    /// Read one feed unit (`feed.unit` with its `unit_id` path param).
+    pub fn feed_unit(&self, unit_id: &str) -> Result<FeedUnitAnswer, AccountError> {
+        if unit_id.is_empty()
+            || unit_id.len() > 128
+            || !unit_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "feed_unit", "unit_id": unit_id}),
+            false,
+        )
     }
 }

@@ -156,6 +156,7 @@ fn feed_payload(held: &HeldFeed) -> serde_json::Value {
     serde_json::json!({
         "cards": held.cards,
         "prompt": held.prompt,
+        "prompt_id": held.prompt_id,
         "status": held.status,
         "total": held.total,
         "loaded": held.loaded,
@@ -249,6 +250,255 @@ fn search_document(held: &HeldSearch) -> String {
 
 fn search_reply(held: &HeldSearch) -> serde_json::Value {
     let mut reply = search_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+/// The Memory page as both the boot payload and a reply carry it. `sentence` is
+/// the native page's own, so the two windows word the same read the same way.
+fn memory_payload(held: &crate::pages::HeldMemory) -> serde_json::Value {
+    serde_json::json!({
+        "query": held.query,
+        "rows": held.rows,
+        "recognized": held.recognized,
+        "skipped": held.skipped,
+        "loaded": held.loaded,
+        "searching": held.searching,
+        "error": held.error,
+        "entry": held.entry,
+        "sentence": crate::pages::memory_sentence(held),
+    })
+}
+
+/// One feed unit, shaped for the page; a refusal is the channel's error.
+fn feed_unit_reply(held: &crate::pages::HeldFeedUnitDetail) -> serde_json::Value {
+    match (&held.unit, &held.note) {
+        (Some(unit), _) => serde_json::json!({"ok": true, "unit": unit}),
+        (None, Some(note)) => serde_json::json!({"ok": false, "error": note}),
+        (None, None) => serde_json::json!({"ok": false, "error": "that unit could not be read"}),
+    }
+}
+
+/// One feed search, shaped for the page.
+fn feed_search_reply(held: &crate::pages::HeldFeedSearch) -> serde_json::Value {
+    match &held.note {
+        Some(note) if held.units.is_empty() => serde_json::json!({
+            "ok": false,
+            "error": note,
+        }),
+        _ => serde_json::json!({
+            "ok": true,
+            "query": held.query,
+            "units": held.units,
+        }),
+    }
+}
+
+/// The Connectors page, shaped once for the boot payload and a reply.
+fn connectors_payload(held: &crate::pages::HeldConnectors) -> serde_json::Value {
+    serde_json::json!({
+        "loaded": held.loaded,
+        "connectors": held.connectors,
+        "custom": held.custom,
+        "note": if held.loaded {
+            None
+        } else {
+            Some(crate::pages::connectors_sentence(held))
+        },
+        "sentence": crate::pages::connectors_sentence(held),
+    })
+}
+
+fn connectors_reply(held: &crate::pages::HeldConnectors) -> serde_json::Value {
+    let mut reply = connectors_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+/// One connector's detail reply; a refusal is the channel's own error.
+fn connector_detail_reply(held: &crate::pages::HeldConnectorDetail) -> serde_json::Value {
+    match &held.connector {
+        Some(connector) => serde_json::json!({
+            "ok": true,
+            "connector": connector,
+            "action": held.action,
+            "sections": held.sections,
+        }),
+        None => serde_json::json!({
+            "ok": false,
+            "error": held
+                .note
+                .clone()
+                .unwrap_or_else(|| "that connector could not be read".to_owned()),
+        }),
+    }
+}
+
+/// The Activity page, shaped once for the boot payload and a reply.
+fn activity_payload(held: &crate::pages::HeldActivity) -> serde_json::Value {
+    serde_json::json!({
+        "loaded": held.loaded,
+        "days": held.days,
+        "note": if held.loaded {
+            None
+        } else {
+            Some(crate::pages::activity_sentence(held))
+        },
+        "sentence": crate::pages::activity_sentence(held),
+    })
+}
+
+fn activity_reply(held: &crate::pages::HeldActivity) -> serde_json::Value {
+    let mut reply = activity_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+fn memory_document(held: &crate::pages::HeldMemory) -> String {
+    let mut boot = memory_payload(held);
+    boot["page"] = serde_json::json!("memory");
+    document(&boot)
+}
+
+fn memory_reply(held: &crate::pages::HeldMemory) -> serde_json::Value {
+    let mut reply = memory_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+/// The Calendar page as both the boot payload and a reply carry it. `sentence`
+/// is the native page's own, so the two windows word one read the same way, and
+/// no field here can carry the session's password.
+fn calendar_payload(held: &crate::connectors::HeldCalendar) -> serde_json::Value {
+    serde_json::json!({
+        "host": held.host,
+        "port": held.port,
+        "username": held.username,
+        "path": held.path,
+        "linked": held.linked,
+        "rows": held.rows,
+        "calendars": held.calendars,
+        "unread": held.unread,
+        "loaded": held.loaded,
+        "busy": held.busy,
+        "error": held.error,
+        "choices": held.choices,
+        "selected": held.selected,
+        "staged": held.staged,
+        "added": held.added,
+        "stageError": held.stage_error,
+        "addError": held.add_error,
+        "sentence": crate::connectors::calendar_sentence(held),
+    })
+}
+
+fn calendar_document(held: &crate::connectors::HeldCalendar) -> String {
+    let mut boot = calendar_payload(held);
+    boot["page"] = serde_json::json!("calendar");
+    document(&boot)
+}
+
+fn calendar_reply(held: &crate::connectors::HeldCalendar) -> serde_json::Value {
+    let mut reply = calendar_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+/// The Mail page, carried the same way.
+fn mail_payload(held: &crate::connectors::HeldMail) -> serde_json::Value {
+    serde_json::json!({
+        "host": held.host,
+        "port": held.port,
+        "username": held.username,
+        "linked": held.linked,
+        "rows": held.rows,
+        "inbox": held.inbox,
+        "loaded": held.loaded,
+        "busy": held.busy,
+        "error": held.error,
+        "body": held.body,
+        "opening": held.opening,
+        "openError": held.open_error,
+        "bodySentence": crate::connectors::mail_body_sentence(held),
+        "staged": held.staged,
+        "sent": held.sent,
+        "stageError": held.stage_error,
+        "sendError": held.send_error,
+        "sentence": crate::connectors::mail_sentence(held),
+    })
+}
+
+fn contacts_payload(held: &crate::connectors::HeldContacts) -> serde_json::Value {
+    serde_json::json!({
+        "host": held.host,
+        "port": held.port,
+        "username": held.username,
+        "path": held.path,
+        "linked": held.linked,
+        "books": held.books,
+        "rows": held.rows,
+        "unread": held.unread,
+        "loaded": held.loaded,
+        "busy": held.busy,
+        "error": held.error,
+        "detail": held.detail,
+        "opening": held.opening,
+        "openError": held.open_error,
+        "selected": held.selected,
+        "staged": held.staged,
+        "added": held.added,
+        "stageError": held.stage_error,
+        "addError": held.add_error,
+        "sentence": crate::connectors::contacts_sentence(held),
+        "detailSentence": crate::connectors::contact_detail_sentence(held),
+    })
+}
+fn contacts_document(held: &crate::connectors::HeldContacts) -> String {
+    let mut boot = contacts_payload(held);
+    boot["page"] = serde_json::json!("contacts");
+    document(&boot)
+}
+fn contacts_reply(held: &crate::connectors::HeldContacts) -> serde_json::Value {
+    let mut reply = contacts_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+
+/// The Notes page: the app's own file, so the payload carries no host, no
+/// user and no credential — only the rows, the selected note and the two
+/// sentences the pages share.
+fn notes_payload(held: &crate::connectors::HeldNotes) -> serde_json::Value {
+    serde_json::json!({
+        "rows": held.rows,
+        "loaded": held.loaded,
+        "busy": held.busy,
+        "error": held.error,
+        "selected": held.selected,
+        "opening": held.opening,
+        "openError": held.open_error,
+        "armedDelete": held.armed_delete,
+        "sentence": crate::connectors::notes_sentence(held),
+        "detailSentence": crate::connectors::note_detail_sentence(held),
+    })
+}
+fn notes_document(held: &crate::connectors::HeldNotes) -> String {
+    let mut boot = notes_payload(held);
+    boot["page"] = serde_json::json!("notes");
+    document(&boot)
+}
+fn notes_reply(held: &crate::connectors::HeldNotes) -> serde_json::Value {
+    let mut reply = notes_payload(held);
+    reply["ok"] = serde_json::json!(true);
+    reply
+}
+fn mail_document(held: &crate::connectors::HeldMail) -> String {
+    let mut boot = mail_payload(held);
+    boot["page"] = serde_json::json!("mail");
+    document(&boot)
+}
+
+fn mail_reply(held: &crate::connectors::HeldMail) -> serde_json::Value {
+    let mut reply = mail_payload(held);
     reply["ok"] = serde_json::json!(true);
     reply
 }
@@ -422,9 +672,39 @@ pub(crate) enum Fetched {
     Rows(Vec<ArtifactSummary>, u64),
     Goals(HeldGoals),
     Tasks(HeldTasks),
+    /// The read-only voice inventory, as the Settings page holds it.
+    Voices(crate::pages::HeldVoices),
+    /// The account's payment-method inventory, as the billing read names it.
+    Billing(Vec<muse_account::PaymentMethod>),
+    /// One space's share answer: the service's own words, including the
+    /// disclosure it wants accepted before anything is published.
+    SpaceShare(muse_account::SpaceShareAnswer),
+    /// The read-only activity log, as the Activity page holds it.
+    Activity(crate::pages::HeldActivity),
+    /// The read-only connector catalog, as the Connectors page holds it.
+    Connectors(crate::pages::HeldConnectors),
+    /// One connector's detail (action + permissions).
+    ConnectorDetail(crate::pages::HeldConnectorDetail),
+    /// One feed search, as the Feed page holds it.
+    FeedSearch(crate::pages::HeldFeedSearch),
+    /// One feed unit's detail, as the Feed page holds it.
+    FeedUnit(crate::pages::HeldFeedUnitDetail),
     /// One schedule's delete answer, and the Tasks rows read again after it:
     /// acceptance is the service's word, the rows are the proof.
     TaskDelete {
+        job: String,
+        accepted: bool,
+        error: Option<String>,
+        held: Option<HeldTasks>,
+        reread_error: Option<String>,
+    },
+    /// One memory search or one opened passage, as the page holds it: the rows
+    /// and the entry travel together, so a reply cannot paint one without the
+    /// other.
+    Memory(crate::pages::HeldMemory),
+    /// One schedule's run answer, and the Tasks rows read again after it:
+    /// acceptance is the service's word, the runs are the proof.
+    TaskRun {
         job: String,
         accepted: bool,
         error: Option<String>,
@@ -478,6 +758,13 @@ pub(crate) enum Fetched {
         reread_error: Option<String>,
     },
     Search(HeldSearch),
+    /// One connector read or approved write: the page's state after it.
+    Calendar(crate::connectors::HeldCalendar),
+    Mail(crate::connectors::HeldMail),
+    Contacts(crate::connectors::HeldContacts),
+    /// The notes page's state after a read or a write: the rows, the selected
+    /// note and its own failure, never a synthesized empty notebook.
+    Notes(crate::connectors::HeldNotes),
     Failed(String),
 }
 
@@ -524,6 +811,152 @@ fn fresh_tasks(client: Option<AccountClient>) -> Receiver<Fetched> {
     receiver
 }
 
+/// Share one space on a worker thread, with the confirmation the page's
+/// Publish press carries (None for the first press). Nothing here re-reads the
+/// listing: a share changes no row the Library paints, and the answer's own
+/// url is the proof it published.
+/// Read one feed unit on a worker thread: one GET, nothing written.
+fn fresh_feed_unit(client: Option<AccountClient>, unit_id: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.feed_unit(&unit_id) {
+                Ok(answer) => Fetched::FeedUnit(crate::pages::held_feed_unit_from(&answer)),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Search the feed on a worker thread: one GET, nothing written.
+fn fresh_feed_search(client: Option<AccountClient>, query: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.feed_search(&query) {
+                Ok(found) => Fetched::FeedSearch(crate::pages::held_feed_search_from(&found)),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the connector catalog on a worker thread: `connectors.list` plus the
+/// custom list. Nothing is written and no connector is linked.
+fn fresh_connectors(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.connectors() {
+                Ok(snapshot) => Fetched::Connectors(crate::pages::held_connectors_from(&snapshot)),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read one connector's detail on a worker thread: three GETs, no writes.
+fn fresh_connector_detail(client: Option<AccountClient>, id: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.connector_detail(&id) {
+                Ok(detail) => {
+                    Fetched::ConnectorDetail(crate::pages::held_connector_detail_from(&detail))
+                }
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the activity log on a worker thread. One GET (`activity.list`);
+/// nothing is written and no event is subscribed.
+fn fresh_activity(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.activity_log() {
+                Ok(snapshot) => Fetched::Activity(crate::pages::held_activity_from(&snapshot)),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+fn fresh_space_share(
+    client: Option<AccountClient>,
+    slug: String,
+    share_type: String,
+    confirmation: Option<serde_json::Value>,
+) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Some(client) = client else {
+            let _ = sender.send(Fetched::Failed("no account link in this app".into()));
+            return;
+        };
+        let fetched = match client.space_share(&slug, &share_type, confirmation) {
+            Ok(answer) => Fetched::SpaceShare(answer),
+            Err(error) => Fetched::Failed(error.to_string()),
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the voice inventory on a worker thread. Two GETs behind it
+/// (`voice.available_voices`, `voice.active_voice`); the bridge projects
+/// only id/name/description/gender/accent/tone, so no raw node payload
+/// reaches the window. Nothing is written: no select, no pipeline, no call.
+fn fresh_voices(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.voices() {
+                Ok(snapshot) => Fetched::Voices(crate::pages::held_voices_from(&snapshot)),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the account's payment-method inventory on a worker thread: one GET,
+/// nothing written. Changing a plan or a card is the unrecorded `wallet.set`,
+/// which no press here reaches.
+fn fresh_billing(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.billing() {
+                Ok(answer) => Fetched::Billing(answer.payment_methods),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
 /// Delete one schedule on a worker thread, then read the Tasks listing again:
 /// the delete's acceptance and the rows as they now are travel together, so a
 /// reply can say the change is not proven rather than painting a stale row.
@@ -549,6 +982,219 @@ fn fresh_task_delete(client: Option<AccountClient>, job: String) -> Receiver<Fet
             held,
             reread_error,
         });
+    });
+    receiver
+}
+
+/// Run one schedule on a worker thread, then read the Tasks listing again: the
+/// acceptance and the runs as they now are travel together, so a reply can say
+/// the run is not proven rather than painting a stale history.
+fn fresh_task_run(client: Option<AccountClient>, job: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Some(client) = client else {
+            let _ = sender.send(Fetched::Failed("no account link in this app".into()));
+            return;
+        };
+        let (accepted, error) = match client.tasks_run(&job) {
+            Ok(answer) => (answer.accepted, None),
+            Err(failure) => (false, Some(failure.to_string())),
+        };
+        let (held, reread_error) = match client.tasks() {
+            Ok(snapshot) => (Some(crate::pages::held_tasks_from(&snapshot)), None),
+            Err(failure) => (None, Some(failure.to_string())),
+        };
+        let _ = sender.send(Fetched::TaskRun {
+            job,
+            accepted,
+            error,
+            held,
+            reread_error,
+        });
+    });
+    receiver
+}
+
+/// Run one memory search on a worker thread: a read, and nothing else -- the
+/// recorded routes hold no memory edit or delete, so this path cannot change
+/// what the agent remembers.
+fn fresh_memory_search(client: Option<AccountClient>, query: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Some(client) = client else {
+            let _ = sender.send(Fetched::Failed("no account link in this app".into()));
+            return;
+        };
+        let mut held = crate::pages::memory_snapshot();
+        held.query = query.clone();
+        held.searching = false;
+        held.loaded = true;
+        held.entry = None;
+        match client.memory_search(&query) {
+            Ok(found) => {
+                held.rows = crate::pages::memory_rows_from(&found);
+                held.recognized = found.recognized;
+                held.skipped = found.skipped;
+                held.error = None;
+            }
+            Err(failure) => {
+                held.rows.clear();
+                held.error = Some(failure.to_string());
+            }
+        }
+        let _ = sender.send(Fetched::Memory(held));
+    });
+    receiver
+}
+
+/// Resolve one hit's passage on a worker thread, addressed by the `memory_uri`
+/// the hit published. A `found: false` answer is the service's statement about
+/// an address it no longer holds, so it is painted rather than reported as a
+/// failure.
+fn fresh_memory_entry(client: Option<AccountClient>, memory_uri: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Some(client) = client else {
+            let _ = sender.send(Fetched::Failed("no account link in this app".into()));
+            return;
+        };
+        let mut held = crate::pages::memory_snapshot();
+        match client.memory_get(&memory_uri) {
+            Ok(entry) => {
+                held.entry = Some(crate::pages::memory_entry_view(&entry));
+                held.error = None;
+            }
+            Err(failure) => held.error = Some(failure.to_string()),
+        }
+        let _ = sender.send(Fetched::Memory(held));
+    });
+    receiver
+}
+
+/// Read the calendar agenda on a worker thread. No account link is involved:
+/// the credentials are the reader's own and live in this process.
+fn fresh_calendar_read() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Calendar(crate::connectors::read_calendar_agenda()));
+    });
+    receiver
+}
+
+/// Approve the staged event on a worker thread: one `PUT`, then the agenda read
+/// again, because the receipt is not the event being listed.
+fn fresh_calendar_add() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Calendar(crate::connectors::add_calendar_event()));
+    });
+    receiver
+}
+
+/// Read the inbox on a worker thread, from the credentials this process holds.
+fn fresh_mail_read() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Mail(crate::connectors::read_mail_inbox()));
+    });
+    receiver
+}
+
+/// Read the address books and their contacts on a worker thread, from the
+/// credentials this process holds.
+fn fresh_contacts_read() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Contacts(crate::connectors::read_contacts()));
+    });
+    receiver
+}
+
+/// Approve the staged card on a worker thread: the PUT is network work.
+fn fresh_contact_add() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Contacts(crate::connectors::add_contact()));
+    });
+    receiver
+}
+
+/// Fetch one card on a worker thread. The href was checked before this ran.
+fn fresh_contact_open(href: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Contacts(crate::connectors::open_contact(&href)));
+    });
+    receiver
+}
+
+/// Read the notes file on a worker thread: opening, parsing and listing are
+/// disk work, and a page must not wait on the filesystem.
+fn fresh_notes_read() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Notes(crate::connectors::read_notes()));
+    });
+    receiver
+}
+
+/// Read one note on a worker thread. The id was checked before this ran.
+fn fresh_note_open(id: u64) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Notes(crate::connectors::open_note(id)));
+    });
+    receiver
+}
+
+/// Write a new note on a worker thread. The fields were validated against the
+/// crate's own rules before this ran, so the worker only persists.
+fn fresh_note_create(title: String, body: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Notes(crate::connectors::create_note(
+            &title, &body,
+        )));
+    });
+    receiver
+}
+
+/// Replace a note on a worker thread, the same way.
+fn fresh_note_edit(id: u64, title: String, body: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Notes(crate::connectors::edit_note(
+            id, &title, &body,
+        )));
+    });
+    receiver
+}
+
+/// Delete the armed note on a worker thread.
+fn fresh_note_delete(id: u64) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Notes(crate::connectors::delete_note(id)));
+    });
+    receiver
+}
+
+/// Fetch one message's body on a worker thread, from the credentials this
+/// process holds. The body is the crate's own plain text, never synthesized.
+fn fresh_mail_body(uid: u32) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Mail(crate::connectors::open_mail_message(uid)));
+    });
+    receiver
+}
+
+/// Approve the staged message on a worker thread: one SMTP send of the exact
+/// bytes previewed, then the inbox read again.
+fn fresh_mail_send() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Mail(crate::connectors::send_mail()));
     });
     receiver
 }
@@ -893,6 +1539,7 @@ pub(crate) fn should_log_command(
         || command.ends_with(".grant")
         || command.ends_with(".start")
         || command.ends_with(".open")
+        || command.ends_with(".read")
         || command.ends_with(".new");
     wire || named.insert(command.to_owned())
 }
@@ -1310,6 +1957,45 @@ pub(crate) fn handle_command_with(
                 Answer::Later(fresh_unshare(client, slug.to_owned()))
             }
         }
+        // Sharing a space: the one write the Library row did not have in the
+        // shell. The native row already sends it; this route gives the web
+        // page the same verb. A reply that needs disclosure answers with the
+        // service's summary, its flag names and the opaque confirmation, and
+        // the page's Publish press sends that confirmation back here. Nothing
+        // is published by the first answer in that case.
+        "library.share" => {
+            let slug = request
+                .get("slug")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let share_type = request
+                .get("share_type")
+                .and_then(|value| value.as_str())
+                .unwrap_or("cloudflare");
+            let confirmation = request.get("confirmation").cloned();
+            let held = crate::pages::library_snapshot().0;
+            let known = held.iter().any(|row| {
+                row.target_kind.as_deref() == Some("space") && row.slug.as_deref() == Some(slug)
+            });
+            if !known {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that space is not in the held Library listing",
+                }))
+            } else if share_type.is_empty() || share_type.len() > 64 {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that share type is not one the service names",
+                }))
+            } else {
+                Answer::Later(fresh_space_share(
+                    client,
+                    slug.to_owned(),
+                    share_type.to_owned(),
+                    confirmation,
+                ))
+            }
+        }
         // Deleting a space is its own route with its own arm, so neither
         // confirm can spend the other. It is not named `library.delete`:
         // that name still means deleting an artifact, which stays unbuilt
@@ -1413,6 +2099,105 @@ pub(crate) fn handle_command_with(
                 Answer::Now(reply)
             } else {
                 Answer::Later(fresh_task_delete(client, job.to_owned()))
+            }
+        }
+        // Running one schedule now, addressed by the held row's own job id. A
+        // run is not destructive, so one press sends the one `tasks_run`; the
+        // acceptance is not the run, the listing read back is what proves it.
+        "tasks.run" => {
+            let job = request
+                .get("job")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let held = crate::pages::tasks_snapshot();
+            let known = held.schedules.iter().any(|row| row.id == job);
+            if !known {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that schedule is not in the held Tasks listing",
+                }))
+            } else {
+                Answer::Later(fresh_task_run(client, job.to_owned()))
+            }
+        }
+        // Memory is a read from end to end: the service's own `memory.search`
+        // for the reader's words, and `memory.get` for the address one hit
+        // published. A query the service would refuse is refused here first, so
+        // nothing goes on the wire for words that cannot be a query.
+        "connectors.snapshot" => {
+            let held = crate::pages::connectors_snapshot();
+            if held.loaded || client.is_none() {
+                Answer::Now(connectors_reply(&held))
+            } else {
+                Answer::Later(fresh_connectors(client))
+            }
+        }
+        "connectors.refresh" => Answer::Later(fresh_connectors(client)),
+        // A row press names a connector the held catalog carries: an id the
+        // listing does not name is refused before any worker starts. The page
+        // sends the id as `connector`, because `id` is the channel's ticket.
+        "connector.detail" => {
+            let connector = request
+                .get("connector")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let known = crate::pages::connectors_snapshot()
+                .connectors
+                .iter()
+                .any(|row| row.id == connector);
+            if !known {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that connector is not in the held catalog",
+                }))
+            } else {
+                Answer::Later(fresh_connector_detail(client, connector.to_owned()))
+            }
+        }
+        "activity.snapshot" => match client {
+            // A press (and a first mount) reads the service; without a link
+            // the held log answers, which says it is unread.
+            Some(_) => Answer::Later(fresh_activity(client)),
+            None => Answer::Now(activity_reply(&crate::pages::activity_snapshot())),
+        },
+        "memory.snapshot" => Answer::Now(memory_reply(&crate::pages::memory_snapshot())),
+        "memory.search" => {
+            let query = request
+                .get("query")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "type words to search for first",
+                }))
+            } else if trimmed.chars().count() > 512 || trimmed.contains('\0') {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that query is longer than the 512 characters a search takes",
+                }))
+            } else {
+                Answer::Later(fresh_memory_search(client, trimmed.to_owned()))
+            }
+        }
+        "memory.open" => {
+            let memory_uri = request
+                .get("memory_uri")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let held = crate::pages::memory_snapshot();
+            let known = held
+                .rows
+                .iter()
+                .any(|row| !row.memory_uri.is_empty() && row.memory_uri == memory_uri);
+            if !memory_uri.starts_with("memory://") || !known {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that memory is not in the held results",
+                }))
+            } else {
+                Answer::Later(fresh_memory_entry(client, memory_uri.to_owned()))
             }
         }
         // Upcoming, from the state the panel holds: the next run the last
@@ -1531,10 +2316,52 @@ pub(crate) fn handle_command_with(
         }
         "feed.snapshot" => Answer::Now(feed_reply(&crate::pages::feed_snapshot())),
         "feed.refresh" => Answer::Later(fresh_feed(client)),
+        // The service's own feed index, one GET with a `q` query. The page
+        // sends the words as `query`; an empty query never reaches a worker.
+        // One unit's detail, named by the `unit_id` the row carries.
+        "feed.unit" => {
+            let unit_id = request
+                .get("unit_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if unit_id.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that feed row has no unit id",
+                }))
+            } else {
+                Answer::Later(fresh_feed_unit(client, unit_id.to_owned()))
+            }
+        }
+        "feed.search" => {
+            let query = request
+                .get("query")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if query.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "type a word to search the feed",
+                }))
+            } else {
+                let query = query.to_owned();
+                Answer::Later(fresh_feed_search(client, query))
+            }
+        }
         // Settings answers from held state only: the native page owns the
         // presses that write, and the policy is whatever the chat panel last
         // read rather than a second trip here.
         "settings.snapshot" => Answer::Now(settings_reply(&crate::pages::settings_snapshot())),
+        // The voice picker's own read: two GETs on a worker thread. The
+        // answer is the whole Settings reply, the same shape the boot read
+        // has, so a page that presses Refresh re-paints its voice section;
+        // nothing here writes the account's active voice.
+        "settings.voices" => Answer::Later(fresh_voices(client)),
+        // The wallet's own read: one GET on a worker thread, and the reply
+        // carries the rows beside the sentence both windows print.
+        "settings.billing" => Answer::Later(fresh_billing(client)),
         // The app's one sign-out press, whichever surface makes it.
         "settings.sign_out" => route_answer(routes.map(|routes| (routes.sign_out)())),
         // The host polls its own controller every 250 ms and the native paint
@@ -1909,6 +2736,319 @@ pub(crate) fn handle_command_with(
                 Answer::Later(fresh_search(client, query))
             }
         }
+        // The connector pages keep their own sheet, in this process only. The
+        // password arrives in the request and is never answered back, logged,
+        // or written anywhere: the held page carries the host and user name.
+        "calendar.snapshot" => Answer::Now(calendar_reply(&crate::connectors::calendar_snapshot())),
+        "calendar.connect" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            match crate::connectors::link_calendar(
+                text("host"),
+                text("port"),
+                text("username"),
+                text("path"),
+                text("password"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(_) => Answer::Later(fresh_calendar_read()),
+            }
+        }
+        // The page's own re-read. The link lives in this process, so a refresh
+        // costs no sheet and no password: Connect's password box is cleared the
+        // moment the link exists.
+        "calendar.read" => {
+            if !crate::connectors::calendar_linked() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "link a calendar first: this page keeps no credentials of its own",
+                }))
+            } else {
+                Answer::Later(fresh_calendar_read())
+            }
+        }
+        "calendar.forget" => Answer::Now(calendar_reply(&crate::connectors::forget_calendar())),
+        "calendar.stage" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            // The picker's path travels with the draft: the approving PUT
+            // targets exactly the calendar the page names.
+            match crate::connectors::stage_calendar_event(
+                text("title"),
+                text("start"),
+                text("end"),
+                text("description"),
+                text("calendar"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(held) => Answer::Now(calendar_reply(&held)),
+            }
+        }
+        "calendar.add" => {
+            let held = crate::connectors::calendar_snapshot();
+            if held.staged.is_none() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "nothing is staged: stage an event first",
+                }))
+            } else {
+                Answer::Later(fresh_calendar_add())
+            }
+        }
+        "mail.snapshot" => Answer::Now(mail_reply(&crate::connectors::mail_snapshot())),
+        "mail.connect" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            match crate::connectors::link_mail(
+                text("host"),
+                text("port"),
+                text("username"),
+                text("password"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(_) => Answer::Later(fresh_mail_read()),
+            }
+        }
+        // The inbox re-read. `mail.read` is one message's body, so the
+        // listing's own refresh keeps its own op rather than overloading it.
+        "mail.refresh" => {
+            if !crate::connectors::mail_linked() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "link a mailbox first: this page keeps no credentials of its own",
+                }))
+            } else {
+                Answer::Later(fresh_mail_read())
+            }
+        }
+        "mail.forget" => Answer::Now(mail_reply(&crate::connectors::forget_mail())),
+        "mail.stage" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            match crate::connectors::stage_mail(text("to"), text("subject"), text("body")) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(held) => Answer::Now(mail_reply(&held)),
+            }
+        }
+        // Open one message's body. The read itself is a worker job like the
+        // inbox read; the id the page sends is checked before one is spawned.
+        "mail.read" => match request.get("uid").and_then(|value| value.as_u64()) {
+            None => Answer::Now(serde_json::json!({
+                "ok": false,
+                "error": "the message id is a number",
+            })),
+            Some(uid) if uid == 0 || uid > u32::MAX as u64 => Answer::Now(serde_json::json!({
+                "ok": false,
+                "error": "that message id is out of range",
+            })),
+            Some(_) if !crate::connectors::mail_linked() => Answer::Now(serde_json::json!({
+                "ok": false,
+                "error": "link a mailbox first: this page keeps no credentials of its own",
+            })),
+            Some(uid) => Answer::Later(fresh_mail_body(uid as u32)),
+        },
+        "mail.send" => {
+            let held = crate::connectors::mail_snapshot();
+            if held.staged.is_none() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "nothing is staged: stage a message first",
+                }))
+            } else {
+                Answer::Later(fresh_mail_send())
+            }
+        }
+        // Contacts: the same sheet-in-memory discipline as calendar and mail.
+        // Reads go to a worker; every unusable input is refused before one is
+        // spawned, and no path here writes to the server.
+        "contacts.snapshot" => Answer::Now(contacts_reply(&crate::connectors::contacts_snapshot())),
+        "contacts.connect" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            match crate::connectors::link_contacts(
+                text("host"),
+                text("port"),
+                text("username"),
+                text("path"),
+                text("password"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(_) => Answer::Later(fresh_contacts_read()),
+            }
+        }
+        "contacts.read" => {
+            if !crate::connectors::contacts_linked() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "link an address book first: this page keeps no credentials of its own",
+                }))
+            } else {
+                Answer::Later(fresh_contacts_read())
+            }
+        }
+        "contacts.forget" => Answer::Now(contacts_reply(&crate::connectors::forget_contacts())),
+        "contacts.stage" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            // The picker's path travels with the draft: the approving PUT
+            // targets exactly the book the page names.
+            match crate::connectors::stage_contact(
+                text("given"),
+                text("family"),
+                text("email"),
+                text("phone"),
+                text("book"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(held) => Answer::Now(contacts_reply(&held)),
+            }
+        }
+        "contacts.add" => {
+            let held = crate::connectors::contacts_snapshot();
+            if held.staged.is_none() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "nothing is staged: stage a contact first",
+                }))
+            } else {
+                Answer::Later(fresh_contact_add())
+            }
+        }
+        "contacts.open" => {
+            let href = request
+                .get("href")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if href.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "name the contact address to open",
+                }))
+            } else if !href.starts_with('/') || href.contains("..") || href.len() > 1024 {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the contact address is an absolute path inside an address book",
+                }))
+            } else if !crate::connectors::contacts_linked() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "link an address book first: this page keeps no credentials of its own",
+                }))
+            } else {
+                Answer::Later(fresh_contact_open(href))
+            }
+        }
+        // Notes: the app's own file, so there is no link to check and no
+        // credential to hold. The reads and writes still leave the main loop;
+        // every unusable field is refused before a worker exists, against the
+        // same validator the store itself runs.
+        "notes.snapshot" => Answer::Now(notes_reply(&crate::connectors::notes_snapshot())),
+        // Starting a new note drops the selection in the app's own state. A
+        // page that cleared only its form would send the next save to the
+        // note it still had selected.
+        "notes.new" => Answer::Now(notes_reply(&crate::connectors::clear_note_selection())),
+        "notes.read" => Answer::Later(fresh_notes_read()),
+        "notes.open" => {
+            let id = request
+                .get("note")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            if id == 0 {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the note id is a positive number"
+                }))
+            } else {
+                Answer::Later(fresh_note_open(id))
+            }
+        }
+        "notes.create" => {
+            let title = request
+                .get("title")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let body = request
+                .get("body")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            match muse_notes::validate_note_fields(title, body) {
+                Err(error) => {
+                    Answer::Now(serde_json::json!({"ok": false, "error": error.to_string()}))
+                }
+                Ok(()) => Answer::Later(fresh_note_create(title.to_owned(), body.to_owned())),
+            }
+        }
+        "notes.edit" => {
+            let id = request
+                .get("note")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let title = request
+                .get("title")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let body = request
+                .get("body")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if id == 0 {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the note id is a positive number"
+                }))
+            } else {
+                match muse_notes::validate_note_fields(title, body) {
+                    Err(error) => {
+                        Answer::Now(serde_json::json!({"ok": false, "error": error.to_string()}))
+                    }
+                    Ok(()) => Answer::Later(fresh_note_edit(id, title.to_owned(), body.to_owned())),
+                }
+            }
+        }
+        // Deleting a note takes two presses: the first answers at once and
+        // arms the row, the second (the same id) goes to a worker.
+        "notes.delete" => {
+            let id = request
+                .get("note")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            if id == 0 {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the note id is a positive number"
+                }))
+            } else if crate::connectors::notes_snapshot().armed_delete != Some(id) {
+                Answer::Now(notes_reply(&crate::connectors::arm_note_delete(id)))
+            } else {
+                Answer::Later(fresh_note_delete(id))
+            }
+        }
         "feed.hero" => {
             let url = request
                 .get("url")
@@ -2060,6 +3200,93 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
             );
             reply
         }
+        Fetched::TaskRun {
+            job,
+            accepted,
+            error,
+            held,
+            reread_error,
+        } => {
+            let mut reply = match held {
+                Some(held) => {
+                    // The re-read is the listing the page holds from now on.
+                    crate::pages::tasks_cache(held.clone());
+                    let mut reply = tasks_reply(&held);
+                    reply["loaded"] = serde_json::json!(true);
+                    reply
+                }
+                None => {
+                    let mut reply = tasks_reply(&crate::pages::tasks_snapshot());
+                    reply["loaded"] = serde_json::json!(false);
+                    reply
+                }
+            };
+            reply["accepted"] = serde_json::json!(accepted);
+            reply["job"] = serde_json::json!(job);
+            if let Some(error) = error {
+                reply["error"] = serde_json::json!(error);
+            }
+            if let Some(reread_error) = reread_error {
+                reply["reread_error"] = serde_json::json!(reread_error);
+            }
+            eprintln!(
+                "muse webui: {command} run accepted={accepted} job={job} after {}ms",
+                started.elapsed().as_millis()
+            );
+            reply
+        }
+        Fetched::Memory(held) => {
+            // The read's answer is the page's state from now on: the cache is
+            // what the native page, the web view and the boot payload read.
+            crate::pages::memory_cache(held.clone());
+            eprintln!(
+                "muse webui: {command} answered {} memory row(s) after {}ms",
+                held.rows.len(),
+                started.elapsed().as_millis()
+            );
+            memory_reply(&held)
+        }
+        Fetched::Calendar(held) => {
+            // The read's answer is the page's state from now on. The log line
+            // names the counts only: a password never travels in this reply.
+            crate::connectors::calendar_cache(held.clone());
+            eprintln!(
+                "muse webui: {command} answered {} event(s) after {}ms",
+                held.rows.len(),
+                started.elapsed().as_millis()
+            );
+            calendar_reply(&held)
+        }
+        Fetched::Mail(held) => {
+            crate::connectors::mail_cache(held.clone());
+            eprintln!(
+                "muse webui: {command} answered {} message(s) after {}ms",
+                held.rows.len(),
+                started.elapsed().as_millis()
+            );
+            mail_reply(&held)
+        }
+        Fetched::Contacts(held) => {
+            // Counts only: no card and no credential travels in this log line.
+            crate::connectors::contacts_cache(held.clone());
+            eprintln!(
+                "muse webui: {command} answered {} contact(s) after {}ms",
+                held.rows.len(),
+                started.elapsed().as_millis()
+            );
+            contacts_reply(&held)
+        }
+        Fetched::Notes(held) => {
+            // Titles and counts only: a note's body is the reader's own text
+            // and does not belong in a log line.
+            crate::connectors::notes_cache(held.clone());
+            eprintln!(
+                "muse webui: {command} answered {} note(s) after {}ms",
+                held.rows.len(),
+                started.elapsed().as_millis()
+            );
+            notes_reply(&held)
+        }
         Fetched::SpaceExport { name, exported } => match exported {
             Ok(exported) => {
                 // The preview is the app's own window, drawn on the same main
@@ -2143,6 +3370,95 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 started.elapsed().as_millis()
             );
             tasks_reply(&held)
+        }
+        Fetched::FeedUnit(held) => {
+            crate::pages::feed_unit_cache(held);
+            crate::pages::repaint_feed_unit();
+            crate::webui::feed_unit_changed();
+            feed_unit_reply(&crate::pages::feed_unit_snapshot())
+        }
+        Fetched::FeedSearch(held) => {
+            crate::pages::feed_search_cache(held);
+            crate::pages::repaint_feed_search();
+            crate::webui::feed_search_changed();
+            feed_search_reply(&crate::pages::feed_search_snapshot())
+        }
+        Fetched::Connectors(held) => {
+            crate::pages::connectors_cache(held);
+            crate::pages::connector_detail_forget();
+            crate::pages::repaint_connectors();
+            crate::webui::connectors_changed();
+            let held = crate::pages::connectors_snapshot();
+            eprintln!(
+                "muse webui: {command} read the connectors: connectors={} custom={} ms={}",
+                held.connectors.len(),
+                held.custom.len(),
+                started.elapsed().as_millis()
+            );
+            connectors_reply(&held)
+        }
+        Fetched::ConnectorDetail(held) => {
+            crate::pages::connector_detail_cache(held);
+            crate::pages::repaint_connectors();
+            crate::webui::connector_detail_changed();
+            connector_detail_reply(&crate::pages::connector_detail_snapshot())
+        }
+        Fetched::Activity(held) => {
+            crate::pages::activity_cache(held);
+            crate::pages::repaint_activity();
+            crate::webui::activity_changed();
+            let held = crate::pages::activity_snapshot();
+            eprintln!(
+                "muse webui: {command} read the activity log: days={} ms={}",
+                held.days.len(),
+                started.elapsed().as_millis()
+            );
+            activity_reply(&held)
+        }
+        Fetched::SpaceShare(answer) => {
+            eprintln!(
+                "muse webui: {command} shared slug={} accepted={} needs_disclosure={} ms={}",
+                answer.slug,
+                answer.accepted,
+                answer.needs_disclosure,
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "slug": answer.slug,
+                "accepted": answer.accepted,
+                "url": answer.url,
+                "share_type": answer.share_type,
+                "needs_disclosure": answer.needs_disclosure,
+                "disclosure_summary": answer.disclosure_summary,
+                // The page names only the flags the app itself names.
+                "disclosure_flags": answer.flag_names(),
+                "disclosure_confirmation": answer.disclosure_confirmation,
+            })
+        }
+        Fetched::Billing(methods) => {
+            eprintln!(
+                "muse webui: {command} read the wallet: payment_methods={} ms={}",
+                methods.len(),
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "payment_methods": methods,
+                "sentence": crate::pages::billing_sentence(&methods),
+            })
+        }
+        Fetched::Voices(held) => {
+            crate::pages::voices_cache(held);
+            crate::pages::repaint_settings_voices();
+            crate::webui::settings_voices_changed();
+            eprintln!(
+                "muse webui: {command} read the voice inventory: voices={} suggested={} ms={}",
+                crate::pages::voices_snapshot().voices.len(),
+                crate::pages::voices_snapshot().suggested.len(),
+                started.elapsed().as_millis()
+            );
+            settings_reply(&crate::pages::settings_snapshot())
         }
         Fetched::Threads(held) => {
             crate::pages::threads_cache(held.clone());
@@ -2349,6 +3665,43 @@ pub(crate) fn settings_policy_changed() {
     nudge_page("settings", "musePolicyReady");
     // Same reason as the updater's nudge: the shell's Settings page is the
     // window's document, not a page window the app can evaluate into.
+    crate::web_shell::page_changed("settings");
+}
+
+/// The voice inventory landed, so the Settings page's voice section can paint
+/// what it holds. The shell gets the same nudge through its pipe.
+/// The activity log landed, so the shell's Activity page can paint it.
+/// A feed unit's detail landed.
+pub(crate) fn feed_unit_changed() {
+    nudge_page("feed", "museFeedUnitReady");
+    crate::web_shell::page_changed("feed");
+}
+
+/// A feed search landed.
+pub(crate) fn feed_search_changed() {
+    nudge_page("feed", "museFeedSearchReady");
+    crate::web_shell::page_changed("feed");
+}
+
+/// The connector catalog landed, so the shell's Connectors page can paint it.
+pub(crate) fn connectors_changed() {
+    nudge_page("connectors", "museConnectorsReady");
+    crate::web_shell::page_changed("connectors");
+}
+
+/// One connector's detail landed.
+pub(crate) fn connector_detail_changed() {
+    nudge_page("connectors", "museConnectorDetailReady");
+    crate::web_shell::page_changed("connectors");
+}
+
+pub(crate) fn activity_changed() {
+    nudge_page("activity", "museActivityReady");
+    crate::web_shell::page_changed("activity");
+}
+
+pub(crate) fn settings_voices_changed() {
+    nudge_page("settings", "museVoicesReady");
     crate::web_shell::page_changed("settings");
 }
 
@@ -2702,6 +4055,93 @@ pub(crate) fn open_chat_window(
     )
 }
 
+/// The probe a memory window reports: how many hits rendered, so a launch can
+/// say whether the page painted anything at all.
+const MEMORY_PROBE: &str =
+    "JSON.stringify({rows: document.querySelectorAll('.memory-row').length})";
+
+/// Open the Memory page in its own window, on the query, hits and passage the
+/// native side last read.
+pub(crate) fn open_memory_window(
+    held: crate::pages::HeldMemory,
+    client: Option<AccountClient>,
+) -> bool {
+    open_window(
+        None,
+        "Memory \u{00b7} web view",
+        memory_document(&held),
+        client,
+        MEMORY_PROBE,
+    )
+}
+
+/// What a calendar window reports: the rows it painted and the sentence, so a
+/// launch can say whether the page rendered at all.
+const CALENDAR_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.calendar-row').length, \
+     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
+
+/// The mail window's probe, the same shape.
+const MAIL_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.mail-row').length, \
+     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
+
+/// Open the Calendar page in its own window, on the sheet, agenda and staged
+/// draft the native side last held. No account client: the connector's own
+/// credentials are what the page's presses use.
+pub(crate) fn open_calendar_window(held: crate::connectors::HeldCalendar) -> bool {
+    open_window(
+        None,
+        "Calendar · web view",
+        calendar_document(&held),
+        None,
+        CALENDAR_PROBE,
+    )
+}
+
+/// What a contacts window reports: the rows it painted and the sentence.
+const CONTACTS_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.contact-row').length, \
+     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
+
+/// Open the Contacts page in its own window, on the sheet, books and rows the
+/// native side last held. No account client: the connector's own credentials
+/// are what the page's presses use.
+pub(crate) fn open_contacts_window(held: crate::connectors::HeldContacts) -> bool {
+    open_window(
+        None,
+        "Contacts · web view",
+        contacts_document(&held),
+        None,
+        CONTACTS_PROBE,
+    )
+}
+
+/// What a notes window reports: the rows it painted and the sentence.
+const NOTES_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.note-row').length, \
+     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
+
+/// Open the Notes page in its own window, on the rows and note the native
+/// side last held. Notes are a local file, so the window reads and writes the
+/// same store the native page does, with no credential at all.
+pub(crate) fn open_notes_window(held: crate::connectors::HeldNotes) -> bool {
+    open_window(
+        None,
+        "Notes · web view",
+        notes_document(&held),
+        None,
+        NOTES_PROBE,
+    )
+}
+
+/// Open the Mail page in its own window, the same way.
+pub(crate) fn open_mail_window(held: crate::connectors::HeldMail) -> bool {
+    open_window(
+        None,
+        "Mail · web view",
+        mail_document(&held),
+        None,
+        MAIL_PROBE,
+    )
+}
+
 /// Open the Search page in its own window, on the query and rows the native
 /// search last painted.
 pub(crate) fn open_search_window(held: HeldSearch, client: Option<AccountClient>) -> bool {
@@ -2875,6 +4315,7 @@ mod tests {
             path: None,
             target_kind: Some("file".into()),
             slug: None,
+            saved_space: false,
             updated_at_ms: Some(1_700_000_000_000),
             pinned,
             can_open: true,
@@ -3066,6 +4507,17 @@ mod tests {
             Fetched::Failed(error) => panic!("the host answered: {error}"),
             Fetched::Goals(..) => panic!("a library read must not answer with goals"),
             Fetched::Tasks(..) => panic!("a library read must not answer with tasks"),
+            Fetched::Voices(..) => panic!("a library read must not answer with voices"),
+            Fetched::SpaceShare(..) => panic!("a library read must not answer with a share"),
+            Fetched::Activity(..) => panic!("a library read must not answer with activity"),
+            Fetched::Connectors(..) => panic!("a library read must not answer with connectors"),
+            Fetched::ConnectorDetail(..) => {
+                panic!("a library read must not answer with a connector")
+            }
+            Fetched::FeedSearch(..) => panic!("a library read must not answer with a search"),
+            Fetched::FeedUnit(..) => panic!("a library read must not answer with a unit"),
+            Fetched::TaskRun { .. } => panic!("a library read must not answer with a task run"),
+            Fetched::Memory(..) => panic!("a library read must not answer with memory"),
             Fetched::Ideas(..) => panic!("a library read must not answer with ideas"),
             Fetched::Threads(..) => panic!("a library read must not answer with threads"),
             Fetched::ThreadOp { .. } => panic!("a library read must not answer with a thread op"),
@@ -3076,9 +4528,530 @@ mod tests {
             Fetched::SpaceDelete { .. } => panic!("a library read must not answer with a delete"),
             Fetched::SpaceExport { .. } => panic!("a library read must not answer with an export"),
             Fetched::TaskDelete { .. } => panic!("a library read must not answer with a delete"),
+            Fetched::Calendar(..) => panic!("a library read must not answer with a calendar"),
+            Fetched::Mail(..) => panic!("a library read must not answer with mail"),
+            Fetched::Contacts(..) => panic!("a library read must not answer with contacts"),
+            Fetched::Notes(..) => panic!("a library read must not answer with notes"),
+            Fetched::Billing(..) => panic!("a library read must not answer with billing"),
         }
         let request = server.join().expect("server");
         assert!(request.contains(r#""op":"artifacts""#), "{request}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The connector pages answer their snapshot, refuse a sheet, a draft or an
+    /// empty approval before anything leaves the process, and never answer a
+    /// password back. The network halves are the connector crates' own tests:
+    /// these are the command layer's rules.
+    #[test]
+    fn the_contacts_commands_reach_the_connector_and_refuse_bad_input_before_a_worker() {
+        let _guard = crate::connectors::test_guard();
+        crate::connectors::forget_contacts();
+
+        // The snapshot answers at once, unlinked, in the page's own words.
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":80,"cmd":"contacts.snapshot"}"#, None, None);
+        assert_eq!(command, "contacts.snapshot");
+        let Answer::Now(reply) = answer else {
+            panic!("a snapshot answers at once");
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["linked"], false);
+        assert!(
+            reply["sentence"]
+                .as_str()
+                .is_some_and(|line| line.contains("No address book linked yet"))
+        );
+
+        // An unusable sheet is refused before a worker exists, and no reply
+        // can carry the password.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":81,"cmd":"contacts.connect","host":"","port":"443","username":"reader","path":"/dav/","password":"s3cret-pass"}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refused link answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Type the contacts server's host first"))
+        );
+        assert!(!reply.to_string().contains("s3cret-pass"));
+
+        // A read with no link, an open with no address, and a hostile address
+        // all answer at once rather than reaching the crate.
+        let (_, answer, _) = handle_command_with(r#"{"id":82,"cmd":"contacts.read"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an unlinked read answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("link an address book first"))
+        );
+        let (_, answer, _) = handle_command_with(r#"{"id":83,"cmd":"contacts.open"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an empty contact address answers at once");
+        };
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("name the contact address to open"))
+        );
+        for (id, href) in [
+            (84, "https://elsewhere.test/x.vcf"),
+            (85, "/dav/addressbooks/user/../../x.vcf"),
+        ] {
+            let body = format!(r#"{{"id":{id},"cmd":"contacts.open","href":"{href}"}}"#);
+            let (_, answer, _) = handle_command_with(&body, None, None);
+            let Answer::Now(reply) = answer else {
+                panic!("a hostile contact address answers at once");
+            };
+            assert_eq!(reply["ok"], false);
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("absolute path inside an address book"))
+            );
+        }
+
+        // A complete sheet is not answered here: the bridge defers to the
+        // worker that calls muse-contacts, which is what an unimplemented op
+        // or a cached stub could not do. Port 1 on loopback refuses at once,
+        // so the worker cannot linger.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":87,"cmd":"contacts.connect","host":"127.0.0.1","port":"1","username":"reader","path":"/dav/","password":"s3cret-pass"}"#,
+            None,
+            None,
+        );
+        assert!(
+            matches!(answer, Answer::Later(_)),
+            "a complete contacts sheet must be read on a worker"
+        );
+
+        // With a session held, opening a card is deferred the same way. No
+        // address book was discovered, so the connector refuses it in its own
+        // words without any network call.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":88,"cmd":"contacts.open","href":"/dav/addressbooks/user/friends/ada.vcf"}"#,
+            None,
+            None,
+        );
+        assert!(
+            matches!(answer, Answer::Later(_)),
+            "a linked open must be fetched on a worker"
+        );
+
+        // A staging press with no link is refused at once, in the page's own
+        // words, and never as a failed read.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":89,"cmd":"contacts.stage","given":" ","family":"","email":"","phone":"","book":""}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refused stage answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Type the contact's name first"))
+        );
+
+        // An approval with nothing staged is refused here too: no worker, and
+        // the refusal is the press's own, not a read's.
+        let (_, answer, _) = handle_command_with(r#"{"id":90,"cmd":"contacts.add"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an empty approval answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("nothing is staged"))
+        );
+
+        // Forgetting answers with the cleared page.
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":86,"cmd":"contacts.forget"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a forget answers at once");
+        };
+        assert_eq!(reply["linked"], false);
+        assert_eq!(reply["rows"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn the_connector_pages_refuse_before_the_wire_and_never_answer_a_password() {
+        let _guard = crate::connectors::test_guard();
+        crate::connectors::forget_calendar();
+        crate::connectors::forget_mail();
+
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":70,"cmd":"calendar.snapshot"}"#, None, None);
+        assert_eq!(command, "calendar.snapshot");
+        let Answer::Now(reply) = answer else {
+            panic!("a snapshot answers at once");
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["linked"], false);
+        assert!(
+            reply["sentence"]
+                .as_str()
+                .is_some_and(|line| line.contains("No calendar linked yet"))
+        );
+
+        // Staging with no link is refused in words, before anything is staged.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":71,"cmd":"calendar.stage","title":"Standup","start":"2026-12-01T09:00","end":"2026-12-01T09:30","description":""}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refusal answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Link a calendar first"))
+        );
+
+        // Approving nothing never leaves the loop.
+        let (_, answer, _) = handle_command_with(r#"{"id":72,"cmd":"calendar.add"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an empty approval answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("nothing is staged"))
+        );
+
+        // A refused sheet answers in the page's own words, and the reply cannot
+        // carry the password because no reply field holds one.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":73,"cmd":"mail.connect","host":"","port":"993","username":"reader","password":"s3cret-pass"}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refused link answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Type the mail server's host first"))
+        );
+        let text = reply.to_string();
+        assert!(
+            !text.contains("s3cret-pass"),
+            "no reply carries the password: {text}"
+        );
+
+        // The mail snapshot and both mail refusals, the same rules.
+        let (_, answer, _) = handle_command_with(r#"{"id":74,"cmd":"mail.snapshot"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a snapshot answers at once");
+        };
+        assert_eq!(reply["linked"], false);
+        assert!(
+            reply["sentence"]
+                .as_str()
+                .is_some_and(|line| line.contains("No mailbox linked yet"))
+        );
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":75,"cmd":"mail.stage","to":"ada@example.test","subject":"Hi","body":"Body"}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refusal answers at once");
+        };
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Link a mailbox first"))
+        );
+        let (_, answer, _) = handle_command_with(r#"{"id":76,"cmd":"mail.send"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an empty approval answers at once");
+        };
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("nothing is staged"))
+        );
+
+        // Opening a message is a network read, so an id that is not a number,
+        // or an open with no link, is refused before any worker exists.
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":78,"cmd":"mail.read","uid":"soon"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a bad message id answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("the message id is a number"))
+        );
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":79,"cmd":"mail.read","uid":41}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an unlinked open answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("link a mailbox first"))
+        );
+        // A refusal carries no body and no password.
+        assert!(reply.get("body").is_none());
+        assert!(!reply.to_string().contains("s3cret-pass"));
+
+        // The linked-only re-reads: with no link each answers at once in the
+        // page's own words, and no worker is spawned.
+        for (id, cmd, words) in [
+            (66, "calendar.read", "link a calendar first"),
+            (67, "mail.refresh", "link a mailbox first"),
+        ] {
+            let body = format!(r#"{{"id":{id},"cmd":"{cmd}"}}"#);
+            let (_, answer, _) = handle_command_with(&body, None, None);
+            let Answer::Now(reply) = answer else {
+                panic!("{cmd} answers at once without a link");
+            };
+            assert_eq!(reply["ok"], false);
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains(words)),
+                "{cmd} says why: {reply}"
+            );
+        }
+
+        // Forgetting answers with the cleared page, and clears the session.
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":77,"cmd":"calendar.forget"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a forget answers at once");
+        };
+        assert_eq!(reply["linked"], false);
+        assert_eq!(reply["rows"].as_array().map(Vec::len), Some(0));
+        crate::connectors::forget_mail();
+    }
+
+    /// Notes: every op the pages call is dispatched into `muse-notes`, complete
+    /// requests land as `Fetched::Notes` from a worker, unusable fields are
+    /// refused at once (before a worker), and a scratch store proves the reply
+    /// carries the file's own rows. Local only: no network is involved.
+    #[test]
+    fn the_notes_commands_reach_the_store_and_refuse_bad_input_before_a_worker() {
+        let _guard = crate::connectors::test_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "muse-webui-notes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp");
+        let store_dir = dir.join("store");
+        crate::connectors::use_temp_notes_dir_for_test(&store_dir);
+
+        // An empty store answers an empty listing, not a failure.
+        let (_, answer, _) = handle_command_with(r#"{"id":90,"cmd":"notes.read"}"#, None, None);
+        let Answer::Later(receiver) = answer else {
+            panic!("a notes read must leave the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("a notes read must answer with notes");
+        };
+        assert!(held.loaded, "the read reports it ran");
+        assert!(held.rows.is_empty());
+        assert!(held.error.is_none(), "an empty store is not a failure");
+
+        // A complete create is worker work and reaches the store's file.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":91,"cmd":"notes.create","title":"Groceries","body":"Milk\nEggs"}"#,
+            None,
+            None,
+        );
+        let Answer::Later(receiver) = answer else {
+            panic!("a complete create must leave the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("a notes create must answer with notes");
+        };
+        assert_eq!(held.rows.len(), 1);
+        assert_eq!(held.rows[0].title, "Groceries");
+        assert_eq!(
+            held.selected.as_ref().map(|note| note.body.as_str()),
+            Some("Milk\nEggs")
+        );
+        let id = held.rows[0].id;
+        assert!(
+            store_dir.join(muse_notes::STORE_FILE_NAME).exists(),
+            "the create was persisted, not held in memory"
+        );
+
+        // The snapshot is a cache read of the same state.
+        let (_, answer, _) = handle_command_with(r#"{"id":92,"cmd":"notes.snapshot"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("a snapshot answers at once");
+        };
+        assert_eq!(reply["rows"].as_array().map(Vec::len), Some(1));
+
+        // Opening one note is a worker read of the note's own fields.
+        let open = format!(r#"{{"id":93,"cmd":"notes.open","note":{id}}}"#);
+        let (_, answer, _) = handle_command_with(&open, None, None);
+        let Answer::Later(receiver) = answer else {
+            panic!("opening a note must leave the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("a notes open must answer with notes");
+        };
+        assert_eq!(
+            held.selected.as_ref().map(|note| note.title.as_str()),
+            Some("Groceries")
+        );
+
+        // An edit is worker work too, and the reply carries the new body.
+        let edit = format!(
+            r#"{{"id":94,"cmd":"notes.edit","note":{id},"title":"Groceries","body":"Milk, eggs, bread"}}"#
+        );
+        let (_, answer, _) = handle_command_with(&edit, None, None);
+        let Answer::Later(receiver) = answer else {
+            panic!("an edit must leave the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("a notes edit must answer with notes");
+        };
+        assert_eq!(
+            held.selected.as_ref().map(|note| note.body.as_str()),
+            Some("Milk, eggs, bread")
+        );
+
+        // Starting a new note clears the selection in the app's state, so a
+        // save after it creates instead of replacing the old note.
+        let (_, answer, _) = handle_command_with(r#"{"id":95,"cmd":"notes.new"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("starting a new note answers at once");
+        };
+        assert_eq!(reply["selected"], serde_json::Value::Null);
+        assert_eq!(reply["armedDelete"], serde_json::Value::Null);
+        assert_eq!(
+            reply["rows"].as_array().map(Vec::len),
+            Some(1),
+            "the listing survives a new note"
+        );
+
+        // Unusable fields and ids are refused at once: no worker, ok:false.
+        for (body, expected) in [
+            (
+                r#"{"id":95,"cmd":"notes.create","title":"   ","body":"x"}"#,
+                "Type the note's title first.",
+            ),
+            (
+                r#"{"id":96,"cmd":"notes.create","title":"nul\u0000title","body":"x"}"#,
+                "NUL byte",
+            ),
+            (r#"{"id":97,"cmd":"notes.open"}"#, "positive number"),
+            (
+                r#"{"id":98,"cmd":"notes.open","note":"soon"}"#,
+                "positive number",
+            ),
+            (
+                r#"{"id":99,"cmd":"notes.edit","note":1,"title":"","body":"x"}"#,
+                "Type the note's title first.",
+            ),
+            (
+                r#"{"id":100,"cmd":"notes.delete","note":0}"#,
+                "positive number",
+            ),
+        ] {
+            let (_, answer, _) = handle_command_with(body, None, None);
+            let Answer::Now(reply) = answer else {
+                panic!("bad input must be refused without a worker: {body}");
+            };
+            assert_eq!(reply["ok"], false, "{body}");
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains(expected)),
+                "{body}: {reply}"
+            );
+        }
+
+        // Deleting takes two presses: the first arms at once, the second goes
+        // to a worker and removes the note.
+        let arm = format!(r#"{{"id":101,"cmd":"notes.delete","note":{id}}}"#);
+        let (_, answer, _) = handle_command_with(&arm, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("the arming press answers at once");
+        };
+        assert_eq!(reply["armedDelete"], serde_json::json!(id));
+        let (_, answer, _) = handle_command_with(&arm, None, None);
+        let Answer::Later(receiver) = answer else {
+            panic!("the deleting press must leave the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("a notes delete must answer with notes");
+        };
+        assert!(held.rows.is_empty());
+        assert!(held.selected.is_none());
+
+        // A store that cannot be understood is a failure, never an empty page.
+        std::fs::write(
+            store_dir.join(muse_notes::STORE_FILE_NAME),
+            b"this is not json",
+        )
+        .expect("junk");
+        let (_, answer, _) = handle_command_with(r#"{"id":102,"cmd":"notes.read"}"#, None, None);
+        let Answer::Later(receiver) = answer else {
+            panic!("the read leaves the main loop");
+        };
+        let Fetched::Notes(held) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+        else {
+            panic!("the read answers with notes");
+        };
+        assert!(
+            held.error
+                .as_deref()
+                .is_some_and(|error| error.contains("corrupt")),
+            "{held:?}"
+        );
+        assert!(held.rows.is_empty());
+        let sentence = crate::connectors::notes_sentence(&held);
+        assert!(sentence.contains("could not read"), "{sentence}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3192,6 +5165,15 @@ mod tests {
             Fetched::Rows(..) => panic!("no client, no rows"),
             Fetched::Goals(..) => panic!("no client, no goals"),
             Fetched::Tasks(..) => panic!("no client, no tasks"),
+            Fetched::Voices(..) => panic!("no client, no voices"),
+            Fetched::SpaceShare(..) => panic!("no client, no share"),
+            Fetched::Activity(..) => panic!("no client, no activity"),
+            Fetched::Connectors(..) => panic!("no client, no connectors"),
+            Fetched::ConnectorDetail(..) => panic!("no client, no connector detail"),
+            Fetched::FeedSearch(..) => panic!("no client, no feed search"),
+            Fetched::FeedUnit(..) => panic!("no client, no feed unit"),
+            Fetched::TaskRun { .. } => panic!("no client, no run"),
+            Fetched::Memory(..) => panic!("no client, no memory"),
             Fetched::Ideas(..) => panic!("no client, no ideas"),
             Fetched::Threads(..) => panic!("no client, no threads"),
             Fetched::ThreadOp { .. } => panic!("no client, no thread change"),
@@ -3202,6 +5184,58 @@ mod tests {
             Fetched::SpaceDelete { .. } => panic!("no client, no delete"),
             Fetched::SpaceExport { .. } => panic!("no client, no export"),
             Fetched::TaskDelete { .. } => panic!("no client, no schedule delete"),
+            Fetched::Calendar(..) => panic!("no client, no calendar"),
+            Fetched::Mail(..) => panic!("no client, no mail"),
+            Fetched::Contacts(..) => panic!("no client, no contacts"),
+            Fetched::Notes(..) => panic!("no client, no notes"),
+            Fetched::Billing(..) => panic!("no client, no billing"),
+        }
+    }
+
+    /// The wallet is a wire read of its own: the page asks, the app goes to
+    /// the service on a worker thread, and a window with no link says so
+    /// rather than answering an empty wallet.
+    #[test]
+    fn billing_is_a_wire_read_and_reports_a_missing_link() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":12,"cmd":"settings.billing"}"#, None, None);
+        assert_eq!(id, serde_json::json!(12));
+        assert_eq!(command, "settings.billing");
+        let Answer::Later(receiver) = answer else {
+            panic!("a wallet read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            Fetched::Billing(..) => panic!("no client, no wallet"),
+            Fetched::Voices(..) => panic!("a wallet read must not answer with voices"),
+            Fetched::Rows(..) => panic!("a wallet read must not answer with rows"),
+            Fetched::Goals(..) => panic!("a wallet read must not answer with goals"),
+            Fetched::Tasks(..) => panic!("a wallet read must not answer with tasks"),
+            Fetched::SpaceShare(..) => panic!("a wallet read must not answer with a share"),
+            Fetched::Activity(..) => panic!("a wallet read must not answer with activity"),
+            Fetched::Connectors(..) => panic!("a wallet read must not answer with connectors"),
+            Fetched::ConnectorDetail(..) => panic!("a wallet read must not answer with a detail"),
+            Fetched::FeedSearch(..) => panic!("a wallet read must not answer with a search"),
+            Fetched::FeedUnit(..) => panic!("a wallet read must not answer with a unit"),
+            Fetched::TaskRun { .. } => panic!("a wallet read must not answer with a run"),
+            Fetched::TaskDelete { .. } => panic!("a wallet read must not answer with a delete"),
+            Fetched::Feed(..) => panic!("a wallet read must not answer with a feed"),
+            Fetched::Hero(..) => panic!("a wallet read must not answer with a hero"),
+            Fetched::Search(..) => panic!("a wallet read must not answer with a search"),
+            Fetched::Ideas(..) => panic!("a wallet read must not answer with ideas"),
+            Fetched::Memory(..) => panic!("a wallet read must not answer with memory"),
+            Fetched::Threads(..) => panic!("a wallet read must not answer with threads"),
+            Fetched::ThreadOp { .. } => panic!("a wallet read must not answer with a thread op"),
+            Fetched::Unshare { .. } => panic!("a wallet read must not answer with an unshare"),
+            Fetched::SpaceDelete { .. } => panic!("a wallet read must not answer with a delete"),
+            Fetched::SpaceExport { .. } => panic!("a wallet read must not answer with an export"),
+            Fetched::Calendar(..) => panic!("a wallet read must not answer with a calendar"),
+            Fetched::Mail(..) => panic!("a wallet read must not answer with mail"),
+            Fetched::Contacts(..) => panic!("a wallet read must not answer with contacts"),
+            Fetched::Notes(..) => panic!("a wallet read must not answer with notes"),
         }
     }
 
@@ -3281,6 +5315,501 @@ mod tests {
             Answer::Later(_) => panic!("the arming press writes nothing, so it cannot read"),
         }
         crate::pages::task_delete_forget();
+    }
+
+    /// Running a schedule is one press, and it is addressed by the held row's
+    /// own job id: a job the listing does not name is refused at once, and a
+    /// named one leaves the main loop so the run cannot block the window.
+    #[test]
+    fn tasks_run_refuses_a_job_the_listing_does_not_name_and_leaves_loop_for_one_it_does() {
+        crate::pages::tasks_cache(crate::pages::HeldTasks {
+            schedules: vec![crate::pages::TaskRow {
+                id: "job-1".into(),
+                label: "Nightly build (on)".into(),
+            }],
+            runs: Vec::new(),
+            local: Vec::new(),
+            next_run: None,
+            loaded: true,
+            error: None,
+        });
+        let (_, unknown, command) =
+            handle_command_with(r#"{"id":72,"cmd":"tasks.run","job":"job-9"}"#, None, None);
+        assert_eq!(command, "tasks.run");
+        match unknown {
+            Answer::Now(value) => {
+                assert_eq!(value["ok"], serde_json::json!(false));
+                assert_eq!(
+                    value["error"],
+                    serde_json::json!("that schedule is not in the held Tasks listing")
+                );
+            }
+            Answer::Later(_) => panic!("an unknown row must not start a run"),
+        }
+        let (_, known, _) =
+            handle_command_with(r#"{"id":73,"cmd":"tasks.run","job":"job-1"}"#, None, None);
+        let Answer::Later(receiver) = known else {
+            panic!("a named schedule's run must leave the main loop");
+        };
+        // No link in this test, so the worker reports that rather than writing.
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no run"),
+        }
+    }
+
+    /// Memory refuses input it cannot send before anything goes on the wire,
+    /// and an address the held rows never published is never read.
+    #[test]
+    fn memory_refuses_blank_words_and_an_address_the_rows_do_not_name() {
+        crate::pages::memory_cache(crate::pages::HeldMemory::default());
+        let (_, blank, command) = handle_command_with(
+            r#"{"id":80,"cmd":"memory.search","query":"   "}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "memory.search");
+        match blank {
+            Answer::Now(value) => {
+                assert_eq!(value["ok"], serde_json::json!(false));
+                assert_eq!(
+                    value["error"],
+                    serde_json::json!("type words to search for first")
+                );
+            }
+            Answer::Later(_) => panic!("blank words cannot start a read"),
+        }
+        let long = serde_json::json!({
+            "id": 81,
+            "cmd": "memory.search",
+            "query": "x".repeat(513),
+        })
+        .to_string();
+        let (_, too_long, _) = handle_command_with(&long, None, None);
+        match too_long {
+            Answer::Now(value) => {
+                assert_eq!(value["ok"], serde_json::json!(false));
+                assert_eq!(
+                    value["error"],
+                    serde_json::json!(
+                        "that query is longer than the 512 characters a search takes"
+                    )
+                );
+            }
+            Answer::Later(_) => panic!("a query over the cap cannot start a read"),
+        }
+        let (_, unknown, _) = handle_command_with(
+            r#"{"id":82,"cmd":"memory.open","memory_uri":"memory://notes/never"}"#,
+            None,
+            None,
+        );
+        match unknown {
+            Answer::Now(value) => {
+                assert_eq!(value["ok"], serde_json::json!(false));
+                assert_eq!(
+                    value["error"],
+                    serde_json::json!("that memory is not in the held results")
+                );
+            }
+            Answer::Later(_) => panic!("an address the rows do not name cannot be read"),
+        }
+    }
+
+    /// A query the service would take leaves the main loop, and without a link
+    /// the worker says so rather than writing anything.
+    #[test]
+    fn memory_search_without_a_client_reports_the_missing_link() {
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":83,"cmd":"memory.search","query":"parking"}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "memory.search");
+        let Answer::Later(receiver) = answer else {
+            panic!("a memory search must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no hits"),
+        }
+    }
+
+    /// One address the held rows did publish does leave the loop for its
+    /// passage read.
+    #[test]
+    fn memory_open_leaves_the_loop_for_an_address_the_rows_published() {
+        crate::pages::memory_cache(crate::pages::HeldMemory {
+            rows: vec![crate::pages::MemoryRow {
+                memory_uri: "memory://notes/parking".to_owned(),
+                text: "Parking is behind the gate.".to_owned(),
+                source: "remembered".to_owned(),
+            }],
+            loaded: true,
+            ..crate::pages::HeldMemory::default()
+        });
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":84,"cmd":"memory.open","memory_uri":"memory://notes/parking"}"#,
+            None,
+            None,
+        );
+        let Answer::Later(receiver) = answer else {
+            panic!("a named address must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no passage"),
+        }
+        crate::pages::memory_cache(crate::pages::HeldMemory::default());
+    }
+
+    /// A unit press without an id is refused before any worker starts.
+    #[test]
+    fn a_feed_unit_without_an_id_is_refused_before_a_worker() {
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":103,"cmd":"feed.unit","unit_id":"  "}"#, None, None);
+        assert_eq!(command, "feed.unit");
+        let Answer::Now(reply) = answer else {
+            panic!("an empty unit id must answer at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap_or("").contains("no unit id"));
+    }
+
+    /// A unit read leaves the main loop and reports the missing link.
+    #[test]
+    fn feed_unit_is_a_wire_read_and_reports_a_missing_link() {
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":104,"cmd":"feed.unit","unit_id":"d232bf3f-82aa-40e1-92d5-541005e75e56"}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "feed.unit");
+        let Answer::Later(receiver) = answer else {
+            panic!("a unit read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no unit"),
+        }
+    }
+
+    /// The answered unit paints only the projected scalars, never markup.
+    #[test]
+    fn a_feed_unit_answers_the_projected_detail_and_keeps_markup_out() {
+        let fetched = Fetched::FeedUnit(crate::pages::HeldFeedUnitDetail {
+            unit: Some(muse_account::FeedUnitDetail {
+                unit_id: "unit-1".into(),
+                title: "A read unit".into(),
+                body_md: "Plain body".into(),
+                category: "Linux".into(),
+                why: "you follow Linux".into(),
+                attachment_kind: "widget".into(),
+                seen: false,
+                ..Default::default()
+            }),
+            note: None,
+        });
+        let reply = reply_for(fetched, "feed.unit", Instant::now());
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["unit"]["unit_id"], "unit-1");
+        assert_eq!(reply["unit"]["body_md"], "Plain body");
+        assert_eq!(reply["unit"]["attachment_kind"], "widget");
+        let text = crate::pages::feed_unit_text(&crate::pages::feed_unit_snapshot());
+        assert!(text.contains("A read unit"), "{text}");
+        assert!(text.contains("Graphic: widget"), "{text}");
+        assert!(!text.contains("<div"), "markup never reaches the page");
+    }
+
+    /// An empty search is refused in words before any worker starts.
+    #[test]
+    fn a_feed_search_without_words_is_refused_before_a_worker() {
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":101,"cmd":"feed.search","query":"   "}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "feed.search");
+        let Answer::Now(reply) = answer else {
+            panic!("an empty query must answer at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("type a word")
+        );
+    }
+
+    /// A search leaves the main loop for the service's own index.
+    #[test]
+    fn feed_search_is_a_wire_read_and_reports_a_missing_link() {
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":102,"cmd":"feed.search","query":"ai"}"#, None, None);
+        assert_eq!(command, "feed.search");
+        let Answer::Later(receiver) = answer else {
+            panic!("a search must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no search"),
+        }
+    }
+
+    /// The answered search paints its units under the query it ran.
+    #[test]
+    fn a_feed_search_answers_its_units_and_count() {
+        let fetched = Fetched::FeedSearch(crate::pages::HeldFeedSearch {
+            query: "ai".into(),
+            units: vec![crate::pages::FeedSearchUnitView {
+                unit_id: "unit-1".into(),
+                title: "A searched unit".into(),
+                category: "Linux".into(),
+                ..Default::default()
+            }],
+            requested: true,
+            ..Default::default()
+        });
+        let reply = reply_for(fetched, "feed.search", Instant::now());
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["query"], "ai");
+        assert_eq!(reply["units"][0]["unit_id"], "unit-1");
+        assert_eq!(reply["units"][0]["title"], "A searched unit");
+        assert!(
+            crate::pages::feed_search_sentence(&crate::pages::feed_search_snapshot())
+                .contains("1 unit(s) matching")
+        );
+    }
+
+    /// Without a link the connector catalog answers the held state, which is
+    /// the unread sentence rather than an invented empty catalog.
+    #[test]
+    fn a_connectors_read_without_a_link_says_the_catalog_is_unread() {
+        crate::pages::connectors_cache(crate::pages::HeldConnectors::default());
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":97,"cmd":"connectors.snapshot"}"#, None, None);
+        assert_eq!(command, "connectors.snapshot");
+        let Answer::Now(reply) = answer else {
+            panic!("without a link the held catalog answers at once");
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["loaded"], false);
+        assert!(
+            reply["note"]
+                .as_str()
+                .unwrap_or("")
+                .contains("has not read the connectors yet")
+        );
+    }
+
+    /// A connector the held catalog does not name is refused before a worker.
+    #[test]
+    fn a_connector_detail_for_an_unlisted_id_is_refused() {
+        crate::pages::connectors_cache(crate::pages::HeldConnectors::default());
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":98,"cmd":"connector.detail","connector":"not-listed"}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "connector.detail");
+        let Answer::Now(reply) = answer else {
+            panic!("an unlisted connector must answer without a worker");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not in the held catalog")
+        );
+    }
+
+    fn held_connector(id: &str, state: &str) -> crate::pages::ConnectorRowView {
+        crate::pages::ConnectorRowView {
+            id: id.to_owned(),
+            name: format!("{id} name"),
+            description: format!("{id} description"),
+            management_kind: "auth".into(),
+            state: state.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Refresh is the wire: with no link it leaves the main loop and reports
+    /// the missing link rather than repainting the held rows as fresh.
+    #[test]
+    fn connector_refresh_is_a_wire_read_and_reports_a_missing_link() {
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":99,"cmd":"connectors.refresh"}"#, None, None);
+        assert_eq!(command, "connectors.refresh");
+        let Answer::Later(receiver) = answer else {
+            panic!("refresh must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no connectors"),
+        }
+    }
+
+    /// A refused refresh keeps the catalog the native page still shows.
+    #[test]
+    fn a_failed_connector_refresh_keeps_the_held_catalog() {
+        crate::pages::connectors_cache(crate::pages::HeldConnectors {
+            loaded: true,
+            connectors: vec![held_connector("kept", "connected")],
+            ..Default::default()
+        });
+        let reply = reply_for(
+            Fetched::Failed("connectors read timed out".into()),
+            "connectors.refresh",
+            Instant::now(),
+        );
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "connectors read timed out");
+        let held = crate::pages::connectors_snapshot();
+        assert_eq!(held.connectors.len(), 1, "the held catalog stays");
+        assert_eq!(held.connectors[0].id, "kept");
+        assert!(
+            crate::pages::connectors_sentence(&held).starts_with("1 connector(s) read"),
+            "the page still counts what it holds"
+        );
+    }
+
+    /// A fresh catalog replaces the cache and forgets the detail that belonged
+    /// to the old listing, so the repaint cannot show a stale connector.
+    #[test]
+    fn a_connector_refresh_repaints_from_the_fresh_catalog_and_drops_the_detail() {
+        crate::pages::connectors_cache(crate::pages::HeldConnectors {
+            loaded: true,
+            connectors: vec![held_connector("stale", "disconnected")],
+            ..Default::default()
+        });
+        crate::pages::connector_detail_cache(crate::pages::HeldConnectorDetail {
+            connector: Some(held_connector("stale", "disconnected")),
+            ..Default::default()
+        });
+        let fetched = Fetched::Connectors(crate::pages::HeldConnectors {
+            loaded: true,
+            connectors: vec![
+                held_connector("one", "connected"),
+                held_connector("two", "disconnected"),
+            ],
+            custom: vec![crate::pages::CustomConnectorView {
+                name: "local".into(),
+                hosts: vec!["localhost".into()],
+                mode: "allow".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let reply = reply_for(fetched, "connectors.refresh", Instant::now());
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["connectors"][0]["id"], "one");
+        assert_eq!(reply["connectors"][1]["id"], "two");
+        assert_eq!(reply["custom"][0]["name"], "local");
+        let held = crate::pages::connectors_snapshot();
+        assert_eq!(held.connectors.len(), 2);
+        assert!(
+            crate::pages::connectors_sentence(&held)
+                .starts_with("2 connector(s) read, 1 connected, 1 custom"),
+            "{}",
+            crate::pages::connectors_sentence(&held)
+        );
+        assert!(
+            crate::pages::connector_detail_snapshot()
+                .connector
+                .is_none(),
+            "the stale detail is forgotten"
+        );
+    }
+
+    /// A row press sends its id as `connector` (`id` is the channel's
+    /// ticket), and a held connector is read on a worker.
+    #[test]
+    fn a_connector_detail_names_the_held_row_by_the_connector_field() {
+        crate::pages::connectors_cache(crate::pages::HeldConnectors {
+            loaded: true,
+            connectors: vec![held_connector("known", "connected")],
+            ..Default::default()
+        });
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":100,"cmd":"connector.detail","connector":"known"}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "connector.detail");
+        let Answer::Later(receiver) = answer else {
+            panic!("a held connector is read on a worker");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no detail"),
+        }
+    }
+
+    /// The Activity page's read without a link answers the held log, which is
+    /// the unread sentence rather than an invented empty log.
+    #[test]
+    fn an_activity_read_without_a_link_says_the_log_is_unread() {
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":96,"cmd":"activity.snapshot"}"#, None, None);
+        assert_eq!(command, "activity.snapshot");
+        let Answer::Now(reply) = answer else {
+            panic!("without a link the held log answers at once");
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["loaded"], false);
+        assert!(
+            reply["note"]
+                .as_str()
+                .unwrap_or("")
+                .contains("has not read the activity log yet")
+        );
+    }
+
+    /// Sharing is addressed by the held listing's own handle: a slug the
+    /// listing does not carry is refused at once, and no share write starts.
+    #[test]
+    fn a_share_press_refuses_a_handle_the_listing_does_not_carry() {
+        crate::pages::library_cache(Vec::new(), 0);
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":95,"cmd":"library.share","slug":"not-held","share_type":"cloudflare"}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "library.share");
+        let Answer::Now(reply) = answer else {
+            panic!("a share for an unheld space must answer without a worker");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not in the held Library listing")
+        );
     }
 
     /// Opening a space is addressed by the held listing's own handle: a slug
@@ -5344,6 +7873,7 @@ mod tests {
             feed_prompt: Some(FeedPrompt {
                 text: Some("Verdant architecture".into()),
                 enabled: true,
+                prompt_id: "prompt-1".into(),
             }),
             feed_status: Some(FeedStatus {
                 refresh_in_progress: true,

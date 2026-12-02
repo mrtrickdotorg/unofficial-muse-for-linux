@@ -15,7 +15,7 @@ use super::local_host::Phase;
 use super::widget::describe;
 use adw::prelude::*;
 
-use super::app::{Chat, dispatch};
+use super::app::{Chat, SendStart, dispatch};
 use super::session::Op;
 use muse_account::{ArtifactSummary, ListingItem, Schedule, ServiceListing, TaskRun};
 
@@ -47,6 +47,13 @@ pub fn rail_glyph(page: &str) -> Option<&'static str> {
         "ideas" => Some("ideas"),
         "goals" => Some("tasks"),
         "library" => Some("shapes"),
+        "memory" => Some("library"),
+        "activity" => Some("monitor"),
+        "connectors" => Some("shapes"),
+        "calendar" => Some("tasks"),
+        "mail" => Some("library"),
+        "contacts" => Some("library"),
+        "notes" => Some("library"),
         _ => None,
     }
 }
@@ -60,6 +67,13 @@ pub const PAGES: &[&str] = &[
     "library",
     "feed",
     "search",
+    "memory",
+    "activity",
+    "connectors",
+    "calendar",
+    "mail",
+    "contacts",
+    "notes",
     "ideas",
     "goals",
     "settings",
@@ -77,6 +91,13 @@ pub fn title(name: &str) -> &str {
         "feed" => "Feed",
         "localhost" => "Local host",
         "search" => "Search",
+        "memory" => "Memory",
+        "activity" => "Activity",
+        "connectors" => "Connectors",
+        "calendar" => "Calendar",
+        "mail" => "Mail",
+        "contacts" => "Contacts",
+        "notes" => "Notes",
         "ideas" => "Ideas",
         "goals" => "Goals",
         "settings" => "Settings",
@@ -352,9 +373,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 });
             }
             inner.append(&head_row);
-            // Said once, above the rows, so a reader learns why before
-            // pressing anything: there is nothing to dispatch to.
-            let run_note = gtk4::Label::new(Some(RUN_NOW_REASON));
+            // Said once, above the rows: the press starts the service's own
+            // work, and the history shows what came of it.
+            let run_note = gtk4::Label::new(Some(RUN_NOW_HINT));
             run_note.set_halign(gtk4::Align::Start);
             run_note.set_wrap(true);
             run_note.add_css_class("dim-label");
@@ -436,7 +457,104 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                     }
                 });
             }
+            // Regenerate asks the service for a fresh edition. The first
+            // press only arms it; the second sends exactly one request.
+            let regenerate = gtk4::Button::with_label("Regenerate");
+            regenerate.set_widget_name("feed-regenerate");
+            regenerate.set_valign(gtk4::Align::Center);
+            regenerate.set_tooltip_text(Some("Generate a fresh edition (two presses)"));
+            {
+                let chat = ctx.chat.clone();
+                let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+                let button = regenerate.clone();
+                regenerate.connect_clicked(move |_| {
+                    if !armed.replace(true) {
+                        button.set_label("Press again to regenerate");
+                        return;
+                    }
+                    armed.set(false);
+                    button.set_label("Regenerate");
+                    if let Some(chat) = chat.upgrade() {
+                        send_feed_write(&chat, FeedWrite::Regenerate);
+                    }
+                });
+            }
+            head_row.append(&regenerate);
             inner.append(&head_row);
+            // The service's own index: one entry, one read, no writes. The
+            // results sit above the held cards so a search never hides them.
+            let search_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let search = gtk4::SearchEntry::new();
+            search.set_widget_name("feed-search");
+            search.set_placeholder_text(Some("Search the feed"));
+            search.set_hexpand(true);
+            {
+                let chat = ctx.chat.clone();
+                search.connect_activate(move |entry| {
+                    let query = entry.text().trim().to_owned();
+                    if let Some(chat) = chat.upgrade() {
+                        chat.search_feed(query);
+                    }
+                });
+            }
+            search_row.append(&search);
+            inner.append(&search_row);
+            let search_status = gtk4::Label::new(None);
+            search_status.set_widget_name("feed-search-status");
+            search_status.set_xalign(0.0);
+            search_status.set_wrap(true);
+            search_status.add_css_class("dim-label");
+            search_status.set_visible(false);
+            inner.append(&search_status);
+            let search_list = gtk4::ListBox::new();
+            search_list.set_widget_name("feed-search-results");
+            search_list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&search_list);
+            let unit_head = gtk4::Label::new(Some("UNIT DETAIL"));
+            unit_head.set_widget_name("feed-unit-heading");
+            unit_head.add_css_class("muse-section");
+            unit_head.set_halign(gtk4::Align::Start);
+            unit_head.set_visible(false);
+            inner.append(&unit_head);
+            let unit_detail = gtk4::Label::new(None);
+            unit_detail.set_widget_name("feed-unit-detail");
+            unit_detail.set_xalign(0.0);
+            unit_detail.set_wrap(true);
+            unit_detail.set_selectable(true);
+            unit_detail.set_visible(false);
+            inner.append(&unit_detail);
+            // A hero_image unit's picture is a tap target: one press sends
+            // the service's tap_image for the unit being read.
+            let unit_image = gtk4::Button::with_label("Open image");
+            unit_image.set_widget_name("feed-unit-image");
+            unit_image.set_has_frame(false);
+            unit_image.set_halign(gtk4::Align::Start);
+            unit_image.set_visible(false);
+            unit_image.set_tooltip_text(Some("Open this unit's image (records a tap)"));
+            {
+                let chat = ctx.chat.clone();
+                unit_image.connect_clicked(move |_| {
+                    let Some(unit) = feed_unit_snapshot().unit else {
+                        return;
+                    };
+                    if unit.unit_id.is_empty() {
+                        return;
+                    }
+                    if let Some(chat) = chat.upgrade() {
+                        send_feed_write(
+                            &chat,
+                            FeedWrite::Tap {
+                                unit_id: unit.unit_id,
+                                kind: "tap_image".to_owned(),
+                            },
+                        );
+                    }
+                });
+            }
+            inner.append(&unit_image);
+            FEED_SEARCH_PAGE.with(|slot| *slot.borrow_mut() = Some(inner.downgrade()));
+            FEED_SEARCH_CHAT.with(|slot| *slot.borrow_mut() = Some(ctx.chat.clone()));
+            repaint_feed_search();
             let prompt_head = gtk4::Label::new(Some("YOUR FEED PROMPT"));
             prompt_head.add_css_class("muse-section");
             prompt_head.set_halign(gtk4::Align::Start);
@@ -454,6 +572,35 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             edit.set_valign(gtk4::Align::Start);
             edit.set_tooltip_text(Some("Edit the feed prompt"));
             prompt_row.append(&edit);
+            // Deleting the prompt is one path-only DELETE. The first press
+            // only arms it; the second sends exactly one request for the
+            // prompt read's own id.
+            let delete_prompt = gtk4::Button::with_label("Delete prompt");
+            delete_prompt.set_widget_name("feed-prompt-delete");
+            delete_prompt.add_css_class("flat");
+            delete_prompt.set_valign(gtk4::Align::Start);
+            delete_prompt.set_tooltip_text(Some("Delete this feed prompt (two presses)"));
+            {
+                let chat = ctx.chat.clone();
+                let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+                let button = delete_prompt.clone();
+                delete_prompt.connect_clicked(move |_| {
+                    if !armed.replace(true) {
+                        button.set_label("Press again to delete");
+                        return;
+                    }
+                    armed.set(false);
+                    button.set_label("Delete prompt");
+                    let prompt_id = FEED_PROMPT_ID.with(|slot| slot.borrow().clone());
+                    if prompt_id.is_empty() {
+                        return;
+                    }
+                    if let Some(chat) = chat.upgrade() {
+                        send_feed_write(&chat, FeedWrite::DeletePrompt { prompt_id });
+                    }
+                });
+            }
+            prompt_row.append(&delete_prompt);
             inner.append(&prompt_row);
             // Editing dispatches the live-probed prompt replacement,
             // then re-reads the feed so the card proves the new words.
@@ -480,6 +627,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 let entry = gtk4::Entry::new();
                 entry.set_text(&prompt_text.text());
                 entry.set_hexpand(true);
+                // The dialog's title is the only words above this field, so
+                // the field carries them as its own name.
+                crate::widget::describe(&entry, "Feed prompt");
                 body.append(&entry);
                 let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                 let cancel = gtk4::Button::with_label("Cancel");
@@ -603,6 +753,9 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             entry.set_widget_name("search-query");
             entry.set_hexpand(true);
             entry.set_placeholder_text(Some("Search every conversation"));
+            // No caption label sits above the query, so the placeholder is
+            // the words the page shows: the name says the same.
+            crate::widget::describe(&entry, "Search every conversation");
             query.append(&entry);
             let go = gtk4::Button::with_label("Search");
             query.append(&go);
@@ -620,6 +773,641 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 let Some(chat) = weak.upgrade() else { return };
                 do_search(&ctx_search, &chat, &inner);
             });
+        }
+        "memory" => {
+            // The memory page is a query like Search and a read like it: the
+            // service's own `memory.search`, then `memory.get` for the address
+            // one hit published. Nothing here writes, because the recorded
+            // routes hold no memory edit or delete.
+            let head_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let heading = gtk4::Label::new(Some("Memory"));
+            heading.add_css_class("muse-page-title");
+            heading.set_halign(gtk4::Align::Start);
+            heading.set_hexpand(true);
+            head_row.append(&heading);
+            let web_view = gtk4::Button::with_label("Web view");
+            web_view.set_widget_name("memory-web");
+            web_view.set_valign(gtk4::Align::Center);
+            web_view.set_sensitive(crate::webui::available());
+            web_view.set_tooltip_text(Some(
+                "Open Memory in the web UI slice of the port (read-only)",
+            ));
+            if !crate::webui::available() {
+                web_view.set_tooltip_text(Some("WebKit helpers are unavailable in this build"));
+            }
+            head_row.append(&web_view);
+            {
+                let chat = ctx.chat.clone();
+                web_view.connect_clicked(move |_| {
+                    let held = memory_snapshot();
+                    let client = chat.upgrade().and_then(|chat| chat.client_handle());
+                    if !crate::webui::open_memory_window(held, client) {
+                        eprintln!("muse: web view unavailable in this build");
+                    }
+                });
+            }
+            inner.append(&head_row);
+            let query = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let entry = gtk4::Entry::new();
+            entry.set_widget_name("memory-query");
+            entry.set_hexpand(true);
+            entry.set_placeholder_text(Some("Search what the agent remembers"));
+            crate::widget::describe(&entry, "Search what the agent remembers");
+            query.append(&entry);
+            let go = gtk4::Button::with_label("Search memory");
+            query.append(&go);
+            inner.append(&query);
+            let status = gtk4::Label::new(Some(&memory_sentence(&memory_snapshot())));
+            status.set_widget_name("memory-status");
+            status.set_halign(gtk4::Align::Start);
+            status.set_wrap(true);
+            status.add_css_class("dim-label");
+            inner.append(&status);
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("memory-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            // The opened passage's own body: read-only text, never an editor.
+            let opened = gtk4::Label::new(None);
+            opened.set_widget_name("memory-entry");
+            opened.set_halign(gtk4::Align::Start);
+            opened.set_wrap(true);
+            opened.set_selectable(true);
+            opened.set_visible(false);
+            opened.add_css_class("dim-label");
+            inner.append(&opened);
+            let ctx_memory = ctx.clone();
+            let page_weak = inner.downgrade();
+            go.connect_clicked(move |_| {
+                let Some(inner) = page_weak.upgrade() else {
+                    return;
+                };
+                do_memory_search(&ctx_memory, &inner);
+            });
+        }
+        "activity" => {
+            // Muse 14.1's Activity log (`activity.log`) on the live
+            // `activity.list` route: the service's own days, each with its
+            // count, and one row per event. Read-only: the pinned route table
+            // has no activity write.
+            let head_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let heading = gtk4::Label::new(Some("Activity"));
+            heading.add_css_class("muse-page-title");
+            heading.set_halign(gtk4::Align::Start);
+            heading.set_hexpand(true);
+            head_row.append(&heading);
+            inner.append(&head_row);
+            let status = gtk4::Label::new(Some(&activity_sentence(&activity_snapshot())));
+            status.set_widget_name("activity-status");
+            status.set_halign(gtk4::Align::Start);
+            status.set_wrap(true);
+            status.add_css_class("dim-label");
+            inner.append(&status);
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("activity-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            ACTIVITY_PAGE.with(|slot| *slot.borrow_mut() = Some(inner.downgrade()));
+        }
+        "connectors" => {
+            // Muse 14.1's Settings → Connectors surface, on the live reads
+            // (`connectors.list`, `custom_connectors.list`, `connectors.get`,
+            // `connectors.connect_info`, `connectors.permissions`) plus
+            // `connectors.disconnect`, whose contract was probed (path id,
+            // JSON body carrying only the optional `session_id`).
+            let head_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let heading = gtk4::Label::new(Some("Connectors"));
+            heading.add_css_class("muse-page-title");
+            heading.set_halign(gtk4::Align::Start);
+            heading.set_hexpand(true);
+            head_row.append(&heading);
+            inner.append(&head_row);
+            let status = gtk4::Label::new(Some(&connectors_sentence(&connectors_snapshot())));
+            status.set_widget_name("connectors-status");
+            status.set_xalign(0.0);
+            status.set_wrap(true);
+            status.add_css_class("dim-label");
+            inner.append(&status);
+            // The channel inventory is its own read: one press, one
+            // `GET /channels/status`, and the rows stay out of the payload.
+            let channels_read = gtk4::Button::with_label("Channel status");
+            channels_read.set_widget_name("connectors-channels-read");
+            channels_read.set_halign(gtk4::Align::Start);
+            channels_read.set_tooltip_text(Some("Read the channel inventory once"));
+            inner.append(&channels_read);
+            let channels = gtk4::Label::new(Some("Channels not read yet."));
+            channels.set_widget_name("connectors-channels");
+            channels.set_xalign(0.0);
+            channels.set_wrap(true);
+            channels.add_css_class("dim-label");
+            inner.append(&channels);
+            connect_channels_read(&channels_read, ctx, &channels);
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("connectors-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            let detail = gtk4::Label::new(None);
+            detail.set_widget_name("connectors-detail");
+            detail.set_xalign(0.0);
+            detail.set_wrap(true);
+            detail.set_selectable(true);
+            detail.set_visible(false);
+            inner.append(&detail);
+            CONNECTOR_PAGE.with(|slot| *slot.borrow_mut() = Some(inner.downgrade()));
+        }
+        "calendar" => {
+            // The connector pages keep their own sheet rather than the
+            // account's: the crates take a password per call and store none,
+            // so the reader types it here and it lives in this process only.
+            inner.append(&connector_head("Calendar", "calendar-web", "calendar"));
+            let sheet = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            sheet.append(&connector_field(
+                "calendar-host",
+                "CalDAV server",
+                "dav.example.com",
+            ));
+            sheet.append(&connector_field("calendar-port", "Port", "443"));
+            sheet.append(&connector_field(
+                "calendar-user",
+                "User name",
+                "you@example.com",
+            ));
+            sheet.append(&connector_field(
+                "calendar-path",
+                "Calendar path",
+                "/remote.php/dav/",
+            ));
+            sheet.append(&connector_password(
+                "calendar-password",
+                "Password (kept in memory only)",
+            ));
+            let presses = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let connect = gtk4::Button::with_label("Connect");
+            connect.set_widget_name("calendar-connect");
+            let read = gtk4::Button::with_label("Read again");
+            read.set_widget_name("calendar-read");
+            read.set_tooltip_text(Some("Read the next seven days from this session's link"));
+            let forget = gtk4::Button::with_label("Forget");
+            forget.set_widget_name("calendar-forget");
+            forget.set_tooltip_text(Some("Clear the calendar credentials from this process"));
+            presses.append(&connect);
+            presses.append(&read);
+            presses.append(&forget);
+            sheet.append(&presses);
+            inner.append(&sheet);
+            inner.append(&connector_status("calendar-status"));
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("calendar-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            // The picker: the calendars discovery named, one of which is the
+            // staged draft's destination. It is insensitive until a read has
+            // named them, rather than offering a target nobody read.
+            let picker = gtk4::DropDown::from_strings(&["No calendars read yet"]);
+            picker.set_widget_name("calendar-choice");
+            picker.set_sensitive(false);
+            picker.set_tooltip_text(Some(
+                "The calendar a staged event is created in; Connect reads the list",
+            ));
+            inner.append(&picker);
+            inner.append(&connector_compose(
+                &[
+                    ("calendar-title", "Event title", "Standup"),
+                    ("calendar-start", "Starts (UTC)", "2026-12-01T09:00"),
+                    ("calendar-end", "Ends (UTC)", "2026-12-01T09:30"),
+                    ("calendar-desc", "Description", "optional"),
+                ],
+                "calendar-stage",
+                "Stage event",
+                "calendar-staged",
+                "calendar-add",
+                "Add to calendar",
+            ));
+            {
+                let ctx_calendar = ctx.clone();
+                let page_weak = inner.downgrade();
+                connect.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_calendar_connect(&ctx_calendar, &inner);
+                });
+            }
+            {
+                let ctx_calendar = ctx.clone();
+                let page_weak = inner.downgrade();
+                forget.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    crate::connectors::forget_calendar();
+                    clear_connector_secret(&inner, "calendar-password");
+                    fill_calendar(&ctx_calendar, &inner);
+                });
+            }
+            {
+                let ctx_calendar = ctx.clone();
+                let page_weak = inner.downgrade();
+                read.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_calendar_read(&ctx_calendar, &inner);
+                });
+            }
+            {
+                let ctx_calendar = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(stage) = find_widget(inner.upcast_ref(), "calendar-stage")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    stage.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_calendar_stage(&ctx_calendar, &inner);
+                    });
+                }
+            }
+            {
+                let ctx_calendar = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(add) = find_widget(inner.upcast_ref(), "calendar-add")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    add.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_calendar_add(&ctx_calendar, &inner);
+                    });
+                }
+            }
+        }
+        "mail" => {
+            inner.append(&connector_head("Mail", "mail-web", "mail"));
+            let sheet = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            sheet.append(&connector_field(
+                "mail-host",
+                "IMAP server",
+                "imap.example.com",
+            ));
+            sheet.append(&connector_field("mail-port", "Port", "993"));
+            sheet.append(&connector_field(
+                "mail-user",
+                "User name",
+                "you@example.com",
+            ));
+            sheet.append(&connector_password(
+                "mail-password",
+                "Password (kept in memory only)",
+            ));
+            let presses = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let connect = gtk4::Button::with_label("Connect");
+            connect.set_widget_name("mail-connect");
+            let read = gtk4::Button::with_label("Read again");
+            read.set_widget_name("mail-read");
+            read.set_tooltip_text(Some("Read the newest messages from this session's link"));
+            let forget = gtk4::Button::with_label("Forget");
+            forget.set_widget_name("mail-forget");
+            forget.set_tooltip_text(Some("Clear the mailbox credentials from this process"));
+            presses.append(&connect);
+            presses.append(&read);
+            presses.append(&forget);
+            sheet.append(&presses);
+            inner.append(&sheet);
+            inner.append(&connector_status("mail-status"));
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("mail-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            // The opened message: its own sentence, then the crate's plain
+            // text. A failed or empty body is never painted as an empty inbox.
+            let body_head = gtk4::Label::new(None);
+            body_head.set_widget_name("mail-body-head");
+            body_head.set_halign(gtk4::Align::Start);
+            body_head.set_wrap(true);
+            body_head.add_css_class("dim-label");
+            inner.append(&body_head);
+            let body_text = gtk4::Label::new(None);
+            body_text.set_widget_name("mail-body-text");
+            body_text.set_halign(gtk4::Align::Start);
+            body_text.set_wrap(true);
+            body_text.set_selectable(true);
+            body_text.set_visible(false);
+            inner.append(&body_text);
+            inner.append(&connector_compose(
+                &[
+                    ("mail-to", "To", "name@example.com"),
+                    ("mail-subject", "Subject", "Hello"),
+                    ("mail-body", "Message", "plain text only"),
+                ],
+                "mail-stage",
+                "Stage message",
+                "mail-staged",
+                "mail-send",
+                "Send message",
+            ));
+            {
+                let ctx_mail = ctx.clone();
+                let page_weak = inner.downgrade();
+                connect.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_mail_connect(&ctx_mail, &inner);
+                });
+            }
+            {
+                let ctx_mail = ctx.clone();
+                let page_weak = inner.downgrade();
+                forget.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    crate::connectors::forget_mail();
+                    clear_connector_secret(&inner, "mail-password");
+                    fill_mail(&ctx_mail, &inner);
+                });
+            }
+            {
+                let ctx_mail = ctx.clone();
+                let page_weak = inner.downgrade();
+                read.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_mail_read(&ctx_mail, &inner);
+                });
+            }
+            {
+                let ctx_mail = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(stage) = find_widget(inner.upcast_ref(), "mail-stage")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    stage.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_mail_stage(&ctx_mail, &inner);
+                    });
+                }
+            }
+            {
+                let ctx_mail = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(send) = find_widget(inner.upcast_ref(), "mail-send")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    send.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_mail_send(&ctx_mail, &inner);
+                    });
+                }
+            }
+        }
+        "contacts" => {
+            // Read-only CardDAV, with the same session-only sheet as Calendar
+            // and Mail: the crates take a password per call and store none.
+            inner.append(&connector_head("Contacts", "contacts-web", "contacts"));
+            let sheet = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            sheet.append(&connector_field(
+                "contacts-host",
+                "CardDAV server",
+                "dav.example.com",
+            ));
+            sheet.append(&connector_field("contacts-port", "Port", "443"));
+            sheet.append(&connector_field(
+                "contacts-user",
+                "User name",
+                "you@example.com",
+            ));
+            sheet.append(&connector_field(
+                "contacts-path",
+                "Base path",
+                "/remote.php/dav/",
+            ));
+            sheet.append(&connector_password(
+                "contacts-password",
+                "Password (kept in memory only)",
+            ));
+            let presses = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let connect = gtk4::Button::with_label("Connect");
+            connect.set_widget_name("contacts-connect");
+            let read = gtk4::Button::with_label("Read again");
+            read.set_widget_name("contacts-read");
+            read.set_tooltip_text(Some(
+                "Read the address books again with the session's own sheet",
+            ));
+            let forget = gtk4::Button::with_label("Forget");
+            forget.set_widget_name("contacts-forget");
+            forget.set_tooltip_text(Some("Clear the contacts credentials from this process"));
+            presses.append(&connect);
+            presses.append(&read);
+            presses.append(&forget);
+            sheet.append(&presses);
+            inner.append(&sheet);
+            inner.append(&connector_status("contacts-status"));
+            // The book a staged card is created in: only the books a read
+            // named, so the approving PUT cannot land in one nobody read.
+            let picker = gtk4::DropDown::from_strings(&["No address books read yet"]);
+            picker.set_widget_name("contacts-book");
+            picker.set_sensitive(false);
+            picker.set_tooltip_text(Some(
+                "The address book a staged contact is created in; Connect reads the list",
+            ));
+            inner.append(&picker);
+            inner.append(&connector_compose(
+                &[
+                    ("contacts-given", "Given name", "Ada"),
+                    ("contacts-family", "Family name", "Lovelace"),
+                    ("contacts-email", "Email", "ada@example.com"),
+                    ("contacts-phone", "Phone", "+44 20 7946 0000"),
+                ],
+                "contacts-stage",
+                "Stage contact",
+                "contacts-staged",
+                "contacts-add",
+                "Add contact",
+            ));
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("contacts-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            // The opened card: its own sentence, then the fields the vCard
+            // actually carried.
+            let card_head = gtk4::Label::new(None);
+            card_head.set_widget_name("contacts-card-head");
+            card_head.set_halign(gtk4::Align::Start);
+            card_head.set_wrap(true);
+            card_head.add_css_class("dim-label");
+            inner.append(&card_head);
+            let card_text = gtk4::Label::new(None);
+            card_text.set_widget_name("contacts-card-text");
+            card_text.set_halign(gtk4::Align::Start);
+            card_text.set_wrap(true);
+            card_text.set_selectable(true);
+            card_text.set_visible(false);
+            inner.append(&card_text);
+            {
+                let ctx_contacts = ctx.clone();
+                let page_weak = inner.downgrade();
+                connect.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_contacts_connect(&ctx_contacts, &inner);
+                });
+            }
+            {
+                let ctx_contacts = ctx.clone();
+                let page_weak = inner.downgrade();
+                read.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_contacts_read(&ctx_contacts, &inner);
+                });
+            }
+            {
+                let ctx_contacts = ctx.clone();
+                let page_weak = inner.downgrade();
+                forget.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    crate::connectors::forget_contacts();
+                    clear_connector_secret(&inner, "contacts-password");
+                    fill_contacts(&ctx_contacts, &inner);
+                });
+            }
+            {
+                let ctx_contacts = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(stage) = find_widget(inner.upcast_ref(), "contacts-stage")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    stage.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_contacts_stage(&ctx_contacts, &inner);
+                    });
+                }
+            }
+            {
+                let ctx_contacts = ctx.clone();
+                let page_weak = inner.downgrade();
+                if let Some(add) = find_widget(inner.upcast_ref(), "contacts-add")
+                    .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                {
+                    add.connect_clicked(move |_| {
+                        let Some(inner) = page_weak.upgrade() else {
+                            return;
+                        };
+                        do_contacts_add(&ctx_contacts, &inner);
+                    });
+                }
+            }
+        }
+        "notes" => {
+            // The app's own notebook: a local file under the app's data
+            // directory, no server and no credential. The editor writes the
+            // selected note, or a new one when nothing is selected.
+            inner.append(&connector_head("Notes", "notes-web", "notes"));
+            let editor = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            editor.append(&connector_field(
+                "notes-title",
+                "Title",
+                "What is this note about?",
+            ));
+            let body_label = gtk4::Label::new(Some("Body"));
+            body_label.set_halign(gtk4::Align::Start);
+            body_label.add_css_class("dim-label");
+            editor.append(&body_label);
+            let body_scroll = gtk4::ScrolledWindow::new();
+            body_scroll.set_min_content_height(140);
+            body_scroll.set_has_frame(true);
+            let body_view = gtk4::TextView::new();
+            body_view.set_widget_name("notes-body-view");
+            body_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            // The body's caption is a label above the frame, so the text view
+            // names itself the same way the sheet's entries do.
+            crate::widget::describe(&body_view, "Body");
+            body_scroll.set_child(Some(&body_view));
+            editor.append(&body_scroll);
+            let presses = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let new_note = gtk4::Button::with_label("New note");
+            new_note.set_widget_name("notes-new");
+            new_note.set_tooltip_text(Some("Clear the editor and start a new note"));
+            let save = gtk4::Button::with_label("Save note");
+            save.set_widget_name("notes-save");
+            save.set_tooltip_text(Some("Write the editor's title and body"));
+            let delete = gtk4::Button::with_label("Delete");
+            delete.set_widget_name("notes-delete");
+            delete.set_tooltip_text(Some("Two presses: the first arms, the second deletes"));
+            presses.append(&new_note);
+            presses.append(&save);
+            presses.append(&delete);
+            editor.append(&presses);
+            inner.append(&editor);
+            inner.append(&connector_status("notes-status"));
+            let list = gtk4::ListBox::new();
+            list.set_widget_name("notes-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            inner.append(&list);
+            let detail_head = gtk4::Label::new(None);
+            detail_head.set_widget_name("notes-detail-head");
+            detail_head.set_halign(gtk4::Align::Start);
+            detail_head.set_wrap(true);
+            detail_head.add_css_class("dim-label");
+            inner.append(&detail_head);
+            let note_title = gtk4::Label::new(None);
+            note_title.set_widget_name("notes-note-title");
+            note_title.set_halign(gtk4::Align::Start);
+            note_title.set_wrap(true);
+            note_title.set_visible(false);
+            inner.append(&note_title);
+            let note_body = gtk4::Label::new(None);
+            note_body.set_widget_name("notes-note-body");
+            note_body.set_halign(gtk4::Align::Start);
+            note_body.set_wrap(true);
+            note_body.set_selectable(true);
+            note_body.set_visible(false);
+            inner.append(&note_body);
+            {
+                let ctx_notes = ctx.clone();
+                let page_weak = inner.downgrade();
+                new_note.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_notes_new(&ctx_notes, &inner);
+                });
+            }
+            {
+                let ctx_notes = ctx.clone();
+                let page_weak = inner.downgrade();
+                save.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_notes_save(&ctx_notes, &inner);
+                });
+            }
+            {
+                let ctx_notes = ctx.clone();
+                let page_weak = inner.downgrade();
+                delete.connect_clicked(move |_| {
+                    let Some(inner) = page_weak.upgrade() else {
+                        return;
+                    };
+                    do_notes_delete(&ctx_notes, &inner);
+                });
+            }
         }
         "upcoming" => {
             // P5's Upcoming surface, beside the web page of the same name:
@@ -826,6 +1614,7 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             search.set_widget_name("library-search");
             search.set_placeholder_text(Some("Quick Open"));
             search.set_hexpand(true);
+            crate::widget::describe(&search, "Quick Open");
             inner.append(&search);
             let tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             tabs.set_widget_name("library-tabs");
@@ -924,6 +1713,367 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 };
                 let _ = do_update_action(&ctx_action, Some(&inner));
             });
+            // The voice picker, read-only: the inventory the last read held
+            // and the voices the service suggests. Nothing here selects a
+            // voice -- there is no press that writes the account's choice.
+            let voices_title = gtk4::Label::new(Some("Voice"));
+            voices_title.set_widget_name("settings-voices-title");
+            voices_title.set_xalign(0.0);
+            inner.append(&voices_title);
+            let voices_status = gtk4::Label::new(None);
+            voices_status.set_widget_name("settings-voices-status");
+            voices_status.set_wrap(true);
+            voices_status.set_xalign(0.0);
+            inner.append(&voices_status);
+            let voices_rows = gtk4::Label::new(None);
+            voices_rows.set_widget_name("settings-voices-rows");
+            voices_rows.set_wrap(true);
+            voices_rows.set_xalign(0.0);
+            inner.append(&voices_rows);
+            // The page's controls are grouped by what a press does: reads
+            // under Account reads, reversible writes under Maintenance, and
+            // the two armed wipes under Destructive actions. Each section
+            // is its own box so the groups stay together as the page grows.
+            let reads_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            reads_section.set_widget_name("settings-reads");
+            let reads_title = gtk4::Label::new(Some("Account reads"));
+            reads_title.set_xalign(0.0);
+            reads_title.add_css_class("heading");
+            reads_section.append(&reads_title);
+            inner.append(&reads_section);
+            let maintenance_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            maintenance_section.set_widget_name("settings-maintenance");
+            let maintenance_title = gtk4::Label::new(Some("Maintenance"));
+            maintenance_title.set_xalign(0.0);
+            maintenance_title.add_css_class("heading");
+            maintenance_section.append(&maintenance_title);
+            inner.append(&maintenance_section);
+            let destructive_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            destructive_section.set_widget_name("settings-destructive");
+            let destructive_title = gtk4::Label::new(Some("Destructive actions"));
+            destructive_title.set_xalign(0.0);
+            destructive_title.add_css_class("heading");
+            destructive_section.append(&destructive_title);
+            inner.append(&destructive_section);
+            // Two account signals, read one press at a time: the invite
+            // badge counters and the training preference.
+            let signals = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let invite_read = gtk4::Button::with_label("Invite badge");
+            invite_read.set_widget_name("settings-invite-read");
+            invite_read.set_tooltip_text(Some("Read the invite badge counters once"));
+            let training_read = gtk4::Button::with_label("Training preference");
+            training_read.set_widget_name("settings-training-read");
+            training_read.set_tooltip_text(Some("Read the product-improvement preference once"));
+            signals.append(&invite_read);
+            signals.append(&training_read);
+            reads_section.append(&signals);
+            let invite_label = gtk4::Label::new(Some("Invite badge not read yet."));
+            invite_label.set_widget_name("settings-invite");
+            invite_label.set_xalign(0.0);
+            invite_label.set_wrap(true);
+            invite_label.add_css_class("dim-label");
+            reads_section.append(&invite_label);
+            let training_label = gtk4::Label::new(Some("Training preference not read yet."));
+            training_label.set_widget_name("settings-training");
+            training_label.set_xalign(0.0);
+            training_label.set_wrap(true);
+            training_label.add_css_class("dim-label");
+            reads_section.append(&training_label);
+            connect_invite_read(&invite_read, ctx, &invite_label);
+            connect_training_read(&training_read, ctx, &training_label);
+            // The three authorized writes: one explicit argument, one press.
+            let badge_entry = gtk4::Entry::new();
+            badge_entry.set_widget_name("settings-badge-version");
+            badge_entry.set_placeholder_text(Some("badge version"));
+            badge_entry.set_text("0");
+            maintenance_section.append(&badge_entry);
+            let badge_seen = gtk4::Button::with_label("Mark badge seen");
+            badge_seen.set_widget_name("settings-badge-seen");
+            badge_seen.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&badge_seen);
+            connect_badge_seen(&badge_seen, ctx, &badge_entry, &invite_label);
+            let training_switch = gtk4::Switch::new();
+            training_switch.set_widget_name("settings-training-switch");
+            training_switch.set_active(false);
+            training_switch.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&training_switch);
+            let training_save = gtk4::Button::with_label("Save training");
+            training_save.set_widget_name("settings-training-save");
+            training_save.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&training_save);
+            connect_training_save(&training_save, ctx, &training_switch, &training_label);
+            // Desktop/agent-VM reads that answer this account, one picker and
+            // one press each. The port has no page of its own for them.
+            let system_picker = gtk4::DropDown::from_strings(&SYSTEM_READ_ROUTES);
+            system_picker.set_widget_name("settings-system-picker");
+            system_picker.set_halign(gtk4::Align::Start);
+            reads_section.append(&system_picker);
+            let system_read = gtk4::Button::with_label("Read selected route");
+            system_read.set_widget_name("settings-system-read");
+            system_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&system_read);
+            let system_label = gtk4::Label::new(Some("No system route read yet."));
+            system_label.set_widget_name("settings-system-label");
+            system_label.set_xalign(0.0);
+            system_label.set_wrap(true);
+            system_label.add_css_class("dim-label");
+            reads_section.append(&system_label);
+            connect_system_read(&system_read, ctx, &system_picker, &system_label);
+            // The account's own wallet: the macOS client shows the plan and
+            // its cards in Settings, and `wallet.get` answers to this account.
+            // One press, one read, painted in place; nothing here changes a
+            // plan, because `wallet.set` has no recorded body.
+            let billing_read = gtk4::Button::with_label("Plan and billing");
+            billing_read.set_widget_name("settings-billing-read");
+            billing_read.set_halign(gtk4::Align::Start);
+            billing_read.set_tooltip_text(Some("Read the account's payment methods once"));
+            reads_section.append(&billing_read);
+            let billing_label = gtk4::Label::new(Some("Billing not read yet."));
+            billing_label.set_widget_name("settings-billing");
+            billing_label.set_xalign(0.0);
+            billing_label.set_wrap(true);
+            billing_label.add_css_class("dim-label");
+            reads_section.append(&billing_label);
+            connect_billing_read(&billing_read, ctx, &billing_label);
+            // The four authorized maintenance writes: two armed destructive
+            // controls, two delegated maintenance requests.
+            let ideas_reset = gtk4::Button::with_label("Reset ideas");
+            ideas_reset.set_widget_name("settings-ideas-reset");
+            ideas_reset.set_halign(gtk4::Align::Start);
+            destructive_section.append(&ideas_reset);
+            let ideas_label = gtk4::Label::new(None);
+            ideas_label.set_widget_name("settings-ideas-reset-label");
+            ideas_label.set_xalign(0.0);
+            ideas_label.set_wrap(true);
+            ideas_label.add_css_class("dim-label");
+            destructive_section.append(&ideas_label);
+            connect_ideas_reset(&ideas_reset, ctx, &ideas_label);
+            let onboarding_reset = gtk4::Button::with_label("Restart onboarding");
+            onboarding_reset.set_widget_name("settings-onboarding-reset");
+            onboarding_reset.set_halign(gtk4::Align::Start);
+            destructive_section.append(&onboarding_reset);
+            let onboarding_reset_label = gtk4::Label::new(None);
+            onboarding_reset_label.set_widget_name("settings-onboarding-reset-label");
+            onboarding_reset_label.set_xalign(0.0);
+            onboarding_reset_label.set_wrap(true);
+            onboarding_reset_label.add_css_class("dim-label");
+            destructive_section.append(&onboarding_reset_label);
+            connect_onboarding_reset(&onboarding_reset, ctx, &onboarding_reset_label);
+            let onboarding_complete = gtk4::Button::with_label("Finish onboarding");
+            onboarding_complete.set_widget_name("settings-onboarding-complete");
+            onboarding_complete.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&onboarding_complete);
+            let onboarding_complete_label = gtk4::Label::new(None);
+            onboarding_complete_label.set_widget_name("settings-onboarding-complete-label");
+            onboarding_complete_label.set_xalign(0.0);
+            onboarding_complete_label.set_wrap(true);
+            onboarding_complete_label.add_css_class("dim-label");
+            maintenance_section.append(&onboarding_complete_label);
+            connect_onboarding_complete(&onboarding_complete, ctx, &onboarding_complete_label);
+            let memory_consolidate = gtk4::Button::with_label("Consolidate memory");
+            memory_consolidate.set_widget_name("settings-memory-consolidate");
+            memory_consolidate.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&memory_consolidate);
+            let memory_reindex = gtk4::Button::with_label("Reindex memory");
+            memory_reindex.set_widget_name("settings-memory-reindex");
+            memory_reindex.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&memory_reindex);
+            let memory_label = gtk4::Label::new(None);
+            memory_label.set_widget_name("settings-memory-label");
+            memory_label.set_xalign(0.0);
+            memory_label.set_wrap(true);
+            memory_label.add_css_class("dim-label");
+            maintenance_section.append(&memory_label);
+            connect_memory_upkeep(&memory_consolidate, ctx, &memory_label, false);
+            connect_memory_upkeep(&memory_reindex, ctx, &memory_label, true);
+            // The onboarding and chat-state reads: this page hosts them
+            // because the port has no onboarding surface and the Chat page
+            // paints no read pane. Each button is one op, one press.
+            let onboarding_title = gtk4::Label::new(Some("Onboarding and chat state"));
+            onboarding_title.set_xalign(0.0);
+            onboarding_title.add_css_class("dim-label");
+            reads_section.append(&onboarding_title);
+            let onboarding_state_read = gtk4::Button::with_label("Onboarding state");
+            onboarding_state_read.set_widget_name("settings-onboarding-state-read");
+            onboarding_state_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&onboarding_state_read);
+            let onboarding_state_label = gtk4::Label::new(Some("Not read yet."));
+            onboarding_state_label.set_widget_name("settings-onboarding-state");
+            onboarding_state_label.set_xalign(0.0);
+            onboarding_state_label.add_css_class("dim-label");
+            reads_section.append(&onboarding_state_label);
+            connect_account_read(
+                &onboarding_state_read,
+                ctx,
+                &onboarding_state_label,
+                SignalRead::OnboardingState,
+                |client| client.onboarding_state(),
+                |state| {
+                    format!(
+                        "Bootstrap mode: {}, questions: {}",
+                        if state.bootstrap_mode { "yes" } else { "no" },
+                        state.question_count
+                    )
+                },
+            );
+            let identity_read = gtk4::Button::with_label("Assistant names");
+            identity_read.set_widget_name("settings-onboarding-identity-read");
+            identity_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&identity_read);
+            let identity_label = gtk4::Label::new(Some("Not read yet."));
+            identity_label.set_widget_name("settings-onboarding-identity");
+            identity_label.set_xalign(0.0);
+            identity_label.set_wrap(true);
+            identity_label.add_css_class("dim-label");
+            reads_section.append(&identity_label);
+            connect_account_read(
+                &identity_read,
+                ctx,
+                &identity_label,
+                SignalRead::OnboardingIdentity,
+                |client| client.onboarding_identity(),
+                |identity| {
+                    format!(
+                        "{} names, e.g. {}",
+                        identity.name_count,
+                        identity
+                            .assistant_names
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("none")
+                    )
+                },
+            );
+            let questions_read = gtk4::Button::with_label("Onboarding questions");
+            questions_read.set_widget_name("settings-onboarding-questions-read");
+            questions_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&questions_read);
+            let questions_label = gtk4::Label::new(Some("Not read yet."));
+            questions_label.set_widget_name("settings-onboarding-questions");
+            questions_label.set_xalign(0.0);
+            questions_label.set_wrap(true);
+            questions_label.add_css_class("dim-label");
+            reads_section.append(&questions_label);
+            connect_account_read(
+                &questions_read,
+                ctx,
+                &questions_label,
+                SignalRead::OnboardingQuestions,
+                |client| client.onboarding_questions(),
+                |questions| {
+                    format!(
+                        "{} questions in bootstrap mode {}",
+                        questions.questions.len(),
+                        if questions.bootstrap_mode {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    )
+                },
+            );
+            let tasks_read = gtk4::Button::with_label("Onboarding tasks");
+            tasks_read.set_widget_name("settings-onboarding-tasks-read");
+            tasks_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&tasks_read);
+            let tasks_label = gtk4::Label::new(Some("Not read yet."));
+            tasks_label.set_widget_name("settings-onboarding-tasks");
+            tasks_label.set_xalign(0.0);
+            tasks_label.set_wrap(true);
+            tasks_label.add_css_class("dim-label");
+            reads_section.append(&tasks_label);
+            connect_account_read(
+                &tasks_read,
+                ctx,
+                &tasks_label,
+                SignalRead::OnboardingTasks,
+                |client| client.onboarding_tasks(),
+                |tasks| {
+                    format!(
+                        "{} suggested tasks, first: {}",
+                        tasks.len(),
+                        tasks.first().map(|task| task.id.as_str()).unwrap_or("none")
+                    )
+                },
+            );
+            let variants_read = gtk4::Button::with_label("Onboarding variants");
+            variants_read.set_widget_name("settings-onboarding-variants-read");
+            variants_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&variants_read);
+            let variants_label = gtk4::Label::new(Some("Not read yet."));
+            variants_label.set_widget_name("settings-onboarding-variants");
+            variants_label.set_xalign(0.0);
+            variants_label.set_wrap(true);
+            variants_label.add_css_class("dim-label");
+            reads_section.append(&variants_label);
+            connect_account_read(
+                &variants_read,
+                ctx,
+                &variants_label,
+                SignalRead::OnboardingVariants,
+                |client| client.onboarding_variants(),
+                |variants| {
+                    format!(
+                        "{} variants, first: {}",
+                        variants.variant_count,
+                        variants
+                            .variants
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("none")
+                    )
+                },
+            );
+            let themes_read = gtk4::Button::with_label("Chat theme");
+            themes_read.set_widget_name("settings-chat-themes-read");
+            themes_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&themes_read);
+            let themes_label = gtk4::Label::new(Some("Not read yet."));
+            themes_label.set_widget_name("settings-chat-themes");
+            themes_label.set_xalign(0.0);
+            themes_label.add_css_class("dim-label");
+            reads_section.append(&themes_label);
+            connect_account_read(
+                &themes_read,
+                ctx,
+                &themes_label,
+                SignalRead::ChatThemes,
+                |client| client.chat_themes(),
+                |themes| {
+                    format!(
+                        "Selected theme {} of {} in the order",
+                        themes.selected_theme_id,
+                        themes.order.len()
+                    )
+                },
+            );
+            let theme_entry = gtk4::Entry::new();
+            theme_entry.set_widget_name("settings-theme-id");
+            theme_entry.set_placeholder_text(Some("theme id"));
+            theme_entry.set_text("default");
+            maintenance_section.append(&theme_entry);
+            let theme_set = gtk4::Button::with_label("Set theme");
+            theme_set.set_widget_name("settings-theme-set");
+            theme_set.set_halign(gtk4::Align::Start);
+            maintenance_section.append(&theme_set);
+            connect_theme_set(&theme_set, ctx, &theme_entry, &themes_label);
+            let unread_read = gtk4::Button::with_label("Unread count");
+            unread_read.set_widget_name("settings-chat-unread-read");
+            unread_read.set_halign(gtk4::Align::Start);
+            reads_section.append(&unread_read);
+            let unread_label = gtk4::Label::new(Some("Not read yet."));
+            unread_label.set_widget_name("settings-chat-unread");
+            unread_label.set_xalign(0.0);
+            unread_label.add_css_class("dim-label");
+            reads_section.append(&unread_label);
+            connect_account_read(
+                &unread_read,
+                ctx,
+                &unread_label,
+                SignalRead::ChatUnread,
+                |client| client.chat_unread(),
+                |unread| format!("{} unread on the newest thread", unread.unread_count),
+            );
             let sign_out = gtk4::Button::with_label("Sign out");
             inner.append(&sign_out);
             let show_signin = ctx.show_signin.clone();
@@ -1038,6 +2188,7 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             search_entry.set_widget_name("localhost-search");
             search_entry.set_hexpand(true);
             search_entry.set_placeholder_text(Some("Part of a filename"));
+            crate::widget::describe(&search_entry, "Part of a filename");
             search_row.append(&search_entry);
             let find = gtk4::Button::with_label("Search");
             find.set_widget_name("localhost-find");
@@ -1064,6 +2215,7 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             content_entry.set_widget_name("localhost-content");
             content_entry.set_hexpand(true);
             content_entry.set_placeholder_text(Some("Text inside a file"));
+            crate::widget::describe(&content_entry, "Text inside a file");
             content_row.append(&content_entry);
             let content_find = gtk4::Button::with_label("Search inside");
             content_find.set_widget_name("localhost-content-find");
@@ -1258,6 +2410,8 @@ pub(crate) fn file_preview_window(
     view.set_cursor_visible(false);
     view.set_monospace(true);
     view.set_wrap_mode(gtk4::WrapMode::WordChar);
+    // Read-only, so no caption introduces it: the name says what it holds.
+    crate::widget::describe(&view, "File contents");
     view.buffer().set_text(&preview.content);
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
@@ -1271,6 +2425,181 @@ pub(crate) fn file_preview_window(
     let window_close = window.clone();
     close.connect_clicked(move |_| window_close.close());
     window.present();
+}
+
+thread_local! {
+    /// The one compact compose window this process owns: a second press
+    /// raises the window that exists instead of stacking another.
+    static QUICK_WINDOW: std::cell::RefCell<Option<gtk4::Window>> =
+        const { std::cell::RefCell::new(None) };
+    /// What Quick Chat has handed to the app's send path, bounded so a long
+    /// session cannot grow it. The widget test reads this to prove one press
+    /// is one message and that a blank press is none.
+    static QUICK_SENDS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record one Quick Chat hand-off to the app's own send path.
+fn record_quick_send(text: &str) {
+    QUICK_SENDS.with(|sends| {
+        let mut sends = sends.borrow_mut();
+        if sends.len() >= 16 {
+            sends.remove(0);
+        }
+        sends.push(text.chars().take(200).collect());
+    });
+}
+
+/// Take every message Quick Chat has sent since the last read. Test-only:
+/// the surface itself never needs the record back.
+#[cfg(test)]
+pub(crate) fn take_quick_sends() -> Vec<String> {
+    QUICK_SENDS.with(|sends| std::mem::take(&mut *sends.borrow_mut()))
+}
+
+/// The compact compose surface: one entry, one Send, the reply as the app
+/// streams it, and a Close that only hides the window.
+///
+/// It sends through the chat panel's own path (`Chat::quick_send`), so the
+/// slot, the bridge stream and the transcript are the ones the chat page
+/// already uses: Quick Chat is a second way in, never a second connection.
+/// Reachable from any page through the drawer's button and the window's
+/// Ctrl+Shift+Space.
+pub(crate) fn show_quick_chat(ctx: &Ctx) {
+    if let Some(window) = QUICK_WINDOW.with(|slot| slot.borrow().clone()) {
+        repaint_quick_chat();
+        if let Some(entry) = find_widget(window.upcast_ref(), "quick-chat-input")
+            .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+        {
+            entry.grab_focus();
+        }
+        window.present();
+        return;
+    }
+    let window = gtk4::Window::new();
+    window.set_title(Some("Quick chat"));
+    window.set_default_size(420, 240);
+    window.set_widget_name("quick-chat");
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
+    body.set_margin_top(14);
+    body.set_margin_bottom(14);
+    let head = gtk4::Label::new(Some("QUICK CHAT"));
+    head.add_css_class("muse-section");
+    head.set_halign(gtk4::Align::Start);
+    body.append(&head);
+    let entry = gtk4::Entry::new();
+    entry.set_widget_name("quick-chat-input");
+    entry.set_placeholder_text(Some("Message Muse"));
+    body.append(&entry);
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let send = gtk4::Button::with_label("Send");
+    send.set_widget_name("quick-chat-send");
+    send.add_css_class("muse-cta");
+    let close = gtk4::Button::with_label("Close");
+    close.set_widget_name("quick-chat-close");
+    close.add_css_class("flat");
+    buttons.append(&send);
+    buttons.append(&close);
+    body.append(&buttons);
+    let reply = gtk4::Label::new(Some("No reply yet."));
+    reply.set_widget_name("quick-chat-reply");
+    reply.set_xalign(0.0);
+    reply.set_wrap(true);
+    reply.set_selectable(true);
+    reply.set_vexpand(true);
+    reply.set_valign(gtk4::Align::Start);
+    body.append(&reply);
+    let note = gtk4::Label::new(None);
+    note.set_widget_name("quick-chat-note");
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.add_css_class("dim-label");
+    body.append(&note);
+    window.set_child(Some(&body));
+    // One press hands the entry's words to the app's send path once. A blank
+    // press and a refusal are answered here, beside the entry, so the surface
+    // is never a silent empty box.
+    {
+        let ctx = ctx.clone();
+        let entry_for_send = entry.clone();
+        let reply_for_send = reply.clone();
+        let note_for_send = note.clone();
+        send.connect_clicked(move |_| {
+            let text = entry_for_send.text().trim().to_owned();
+            if text.is_empty() {
+                note_for_send.set_text("Type a message first.");
+                return;
+            }
+            record_quick_send(&text);
+            let Some(chat) = ctx.chat.upgrade() else {
+                note_for_send.set_text("The chat panel is not available in this window.");
+                return;
+            };
+            match chat.quick_send(&text) {
+                SendStart::Refused(sentence) => {
+                    // Nothing was sent, and the words stay where they were.
+                    note_for_send.set_text(sentence);
+                    entry_for_send.grab_focus();
+                }
+                _ => {
+                    entry_for_send.set_text("");
+                    note_for_send.set_text("");
+                    reply_for_send.set_text("Muse is replying…");
+                }
+            }
+        });
+    }
+    // Enter is a Send press, the same one the chat panel's entry makes.
+    {
+        let send_for_enter = send.clone();
+        entry.connect_activate(move |_| send_for_enter.emit_clicked());
+    }
+    {
+        let window_for_close = window.clone();
+        close.connect_clicked(move |_| window_for_close.set_visible(false));
+    }
+    // The title bar's close hides the surface instead of destroying it: the
+    // next press raises the same window with its held reply.
+    {
+        let window_for_request = window.clone();
+        window.connect_close_request(move |_| {
+            window_for_request.set_visible(false);
+            gtk4::glib::Propagation::Stop
+        });
+    }
+    QUICK_WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
+    repaint_quick_chat();
+    window.present();
+    entry.grab_focus();
+}
+
+/// Paint Quick Chat's one reply line from the held transcript -- the same one
+/// the chat page follows, so the delta that grows a reply there grows this
+/// line here, and the surface never claims a reply the app has not got.
+pub(crate) fn repaint_quick_chat() {
+    let Some(window) = QUICK_WINDOW.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    let Some(reply) = find_widget(window.upcast_ref(), "quick-chat-reply")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    else {
+        return;
+    };
+    let held = chat_snapshot();
+    let newest = held
+        .rows
+        .iter()
+        .rev()
+        .find(|row| row.role == "assistant" && !row.text.trim().is_empty())
+        .map(|row| row.text.trim().to_owned());
+    let text = match newest {
+        Some(text) => text,
+        None if held.sending => "Muse is replying…".to_owned(),
+        None => "No reply yet.".to_owned(),
+    };
+    reply.set_text(&text);
 }
 
 /// Re-poll the host and repaint the page: the pump tick and
@@ -1650,6 +2979,7 @@ fn paint_localhost(ctx: &Ctx, page: &gtk4::Box) {
                 let view = gtk4::TextView::new();
                 view.set_editable(false);
                 view.set_wrap_mode(gtk4::WrapMode::WordChar);
+                crate::widget::describe(&view, "Proposed content");
                 view.buffer()
                     .set_text(&preview_content(&card.request.content));
                 column.append(&view);
@@ -1739,6 +3069,13 @@ fn fill(ctx: &Ctx, name: &str) -> bool {
         "library" => fill_library(ctx, &page),
         "upcoming" => fill_upcoming(&page),
         "search" => fill_search_hint(&page),
+        "memory" => fill_memory(ctx, &page),
+        "activity" => fill_activity(ctx, &page),
+        "connectors" => fill_connectors(ctx, &page),
+        "calendar" => fill_calendar(ctx, &page),
+        "mail" => fill_mail(ctx, &page),
+        "contacts" => fill_contacts(ctx, &page),
+        "notes" => fill_notes(ctx, &page),
         "ideas" => fill_ideas(ctx, &page),
         "goals" => fill_goals(ctx, &page),
         "feed" => fill_feed(ctx, &page),
@@ -2601,15 +3938,16 @@ fn open_goal_detail(ctx: &Ctx, list: &gtk4::ListBox, goal_id: String) {
     );
 }
 
-/// Why a schedule row's "Run now" cannot dispatch. The pinned client's
-/// route table carries `tasks.list`, `tasks.runs`, `tasks.delete` and
-/// `tasks.subscribe`, and no route that starts a run, so the control is
-/// shown disabled with this sentence instead of failing on every press.
-const RUN_NOW_REASON: &str = "No run route: the service runs these schedules itself, so this page reports its runs and cannot start one.";
+/// Said once above the schedule rows, so a reader learns what the press does
+/// before making it: the service starts the schedule, and the history beneath
+/// is what confirms it did.
+const RUN_NOW_HINT: &str =
+    "Run now asks the service to start that schedule once; the history below is what confirms it.";
 
-/// Fill the tasks page: schedules with a disabled Run button each, plus
-/// the run history. The runs are the service's own, announced by the
-/// notifier; nothing here dispatches one.
+/// Fill the tasks page: schedules with a Run now press each, plus the run
+/// history. A press asks the service to start that schedule once; acceptance
+/// is not a run, so the page reads the listing again and the runs it paints
+/// are the proof one started.
 /// Paint Upcoming from the state the panel holds: the next run the last Tasks
 /// read named and the approvals the last approvals read painted. No wire read
 /// of its own, so opening the page cannot queue behind a listing -- and a
@@ -2740,8 +4078,46 @@ fn fill_tasks(ctx: &Ctx, page: &gtk4::Box) -> bool {
                 label.set_lines(2);
                 line.append(&label);
                 let run = gtk4::Button::with_label("Run now");
-                run.set_sensitive(false);
-                crate::widget::describe(&run, RUN_NOW_REASON);
+                {
+                    let weak_chat = Rc::downgrade(&chat_strong);
+                    let job = schedule.id.clone();
+                    let pages_for_run = pages.clone();
+                    let button = run.clone();
+                    let line_for_run = line.clone();
+                    run.connect_clicked(move |_| {
+                        let Some(chat) = weak_chat.upgrade() else {
+                            return;
+                        };
+                        let Some(client) = chat.client_handle() else {
+                            line_for_run.append(&card_note("Link your account first."));
+                            return;
+                        };
+                        let job = job.clone();
+                        let pages_for_done = pages_for_run.clone();
+                        let button_for_done = button.clone();
+                        let line_for_done = line_for_run.clone();
+                        button.set_sensitive(false);
+                        dispatch(
+                            &chat,
+                            move || client.tasks_run(&job),
+                            move |chat, answer| {
+                                button_for_done.set_sensitive(true);
+                                match answer {
+                                    // Acceptance is the service's word, not the
+                                    // run: the page is read again and the runs
+                                    // it paints are the proof one started.
+                                    Ok(ok) if ok.accepted => show(&pages_for_done, "tasks"),
+                                    Ok(_) => line_for_done
+                                        .append(&card_note("The service did not start it.")),
+                                    Err(failure) => {
+                                        line_for_done.append(&card_note(&failure.to_string()))
+                                    }
+                                }
+                                let _ = chat;
+                            },
+                        );
+                    });
+                }
                 line.append(&run);
                 // Deleting a schedule is the app's own two-press rule, the
                 // same one the concrete conversation rows carry: the first
@@ -2956,15 +4332,18 @@ fn show_reminder_dialog(page: &gtk4::Box) {
     body.set_margin_bottom(20);
     let title = gtk4::Entry::new();
     title.set_placeholder_text(Some("Title (1–200 characters)"));
+    crate::widget::describe(&title, "Title");
     body.append(&title);
     let details = gtk4::Entry::new();
     details.set_placeholder_text(Some("Details, optional"));
+    crate::widget::describe(&details, "Details");
     body.append(&details);
     let when_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let when_label = gtk4::Label::new(Some("In minutes:"));
     when_row.append(&when_label);
     let minutes = gtk4::SpinButton::with_range(1.0, 525600.0, 1.0);
     minutes.set_value(60.0);
+    crate::widget::describe(&minutes, "Minutes from now");
     when_row.append(&minutes);
     body.append(&when_row);
     let note = gtk4::Label::new(None);
@@ -3118,6 +4497,11 @@ thread_local! {
     /// confirm the other.
     static SPACE_DELETE_ARMED: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// The *saved* space whose delete press is armed. A saved space
+    /// is a different row class with its own route, so it gets its
+    /// own arm: a press on one class never confirms the other.
+    static SAVED_DELETE_ARMED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
     /// The conversation whose delete press is armed. A conversation goes for
     /// good -- the service keeps no Trash for one -- so it gets its own arm,
     /// spent only by a second press on the same row.
@@ -3215,6 +4599,299 @@ pub(crate) fn space_delete_armed() -> Option<String> {
 /// The listing was painted again: the delete arm does not survive it either.
 pub(crate) fn space_delete_forget() {
     SPACE_DELETE_ARMED.with(|armed| *armed.borrow_mut() = None);
+}
+
+/// What one Remove saved press means: the first press arms that row and
+/// sends nothing, the second on the same row confirms. Same one-press rule
+/// as the other destructive rows, on the saved row's own arm.
+pub(crate) fn saved_delete_press(slug: &str) -> bool {
+    SAVED_DELETE_ARMED.with(|armed| {
+        let mut armed = armed.borrow_mut();
+        if armed.as_deref() == Some(slug) {
+            *armed = None;
+            true
+        } else {
+            *armed = Some(slug.to_owned());
+            false
+        }
+    })
+}
+
+/// The saved row both surfaces paint as armed, if any.
+pub(crate) fn saved_delete_armed() -> Option<String> {
+    SAVED_DELETE_ARMED.with(|armed| armed.borrow().clone())
+}
+
+/// The listing was painted again: the saved-delete arm does not survive it.
+pub(crate) fn saved_delete_forget() {
+    SAVED_DELETE_ARMED.with(|armed| *armed.borrow_mut() = None);
+}
+
+/// One Library write the native page sends: the exact argument the bridge op
+/// takes, recorded so a widget test can assert what a press emitted without
+/// a live account. The same split the Feed controls use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceWrite {
+    Save { slug: String },
+    SavedDelete { slug: String },
+    FixShare { slug: String },
+}
+
+thread_local! {
+    static SPACE_WRITES: std::cell::RefCell<Vec<SpaceWrite>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record one press's request before it is sent; the widget test reads these.
+pub(crate) fn record_space_write(write: SpaceWrite) {
+    SPACE_WRITES.with(|slot| slot.borrow_mut().push(write));
+}
+
+#[cfg(test)]
+pub(crate) fn take_space_writes() -> Vec<SpaceWrite> {
+    SPACE_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+/// One Library read the native page sends. It is not a write, but it is
+/// recorded the same way so a widget test can assert the exact request a
+/// press emitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceRead {
+    ShareStatus { slug: String },
+    ShareReview { slug: String },
+    CvmRender { slug: String },
+}
+
+thread_local! {
+    static SPACE_READS: std::cell::RefCell<Vec<SpaceRead>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn record_space_read(read: SpaceRead) {
+    SPACE_READS.with(|slot| slot.borrow_mut().push(read));
+}
+
+#[cfg(test)]
+pub(crate) fn take_space_reads() -> Vec<SpaceRead> {
+    SPACE_READS.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+/// A share-status answer in one sentence: the address when there is one,
+/// otherwise the service's own state, never a guess.
+pub(crate) fn space_share_status_text(status: &muse_account::SpaceShareStatus) -> String {
+    if let Some(url) = status.url.as_deref() {
+        let mut line = format!("Shared at {url}");
+        if let Some(audience) = status.audience_shortcode.as_deref() {
+            line.push_str(&format!(" \u{00b7} audience {audience}"));
+        }
+        if let Some(source) = status.audience_policy_source.as_deref() {
+            line.push_str(&format!(" \u{00b7} policy {source}"));
+        }
+        line
+    } else if status.serve_published_version {
+        "Published, but the service returned no address.".to_owned()
+    } else {
+        "Not published at a share address.".to_owned()
+    }
+}
+
+/// A content review in one sentence: status, counts and the disclosure
+/// flags that are true. Nothing raw is printed.
+pub(crate) fn space_share_review_text(review: &muse_account::SpaceShareReview) -> String {
+    let mut line = format!(
+        "Review: {} \u{00b7} {} file(s) \u{00b7} {} bytes \u{00b7} {} finding(s)",
+        if review.status.is_empty() {
+            "unknown"
+        } else {
+            review.status.as_str()
+        },
+        review.checked_files,
+        review.scanned_bytes,
+        review.findings_count
+    );
+    let mut flags = Vec::new();
+    if review.contains_personal_information {
+        flags.push("personal information");
+    }
+    if review.contains_chat_history {
+        flags.push("chat history");
+    }
+    if review.contains_user_shared_media {
+        flags.push("shared media");
+    }
+    if review.contains_secrets_or_credentials {
+        flags.push("secrets or credentials");
+    }
+    if flags.is_empty() {
+        line.push_str(" \u{00b7} no disclosure flags");
+    } else {
+        line.push_str(&format!(" \u{00b7} discloses {}", flags.join(", ")));
+    }
+    line
+}
+
+/// Read one space's content review, once. A read: no arm, and the answer's
+/// own counts and flags are what the row shows.
+fn connect_space_share_review(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    button.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_space_read(SpaceRead::ShareReview { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_share_review(&slug),
+            move |_chat, answer| match answer {
+                Ok(review) => {
+                    line_for_done.append(&card_note(&space_share_review_text(&review)));
+                }
+                Err(error) => {
+                    line_for_done.append(&card_note(&format!("Share review failed: {error}")));
+                }
+            },
+        );
+    });
+}
+
+/// Repair one space's published share, once. A repair, not a delete: one
+/// press, one path-only POST, and the listing read again on acceptance.
+fn connect_space_share_fix(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    button.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_space_write(SpaceWrite::FixShare { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let ctx_for_done = ctx.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_share_fix(&slug),
+            move |chat, answer| {
+                let accepted = answer.as_ref().map(|ok| ok.accepted).unwrap_or(false);
+                if accepted {
+                    show(&ctx_for_done, "library");
+                } else {
+                    line_for_done.append(&card_note(
+                        "The service did not repair the share. Nothing changed.",
+                    ));
+                }
+                let _ = chat;
+            },
+        );
+    });
+}
+
+/// Render one space's runtime page into the same preview window the HTML
+/// export and the web page's Open use, read-only.
+fn connect_space_cvm_render(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    let name = artifact.title.clone();
+    button.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_space_read(SpaceRead::CvmRender { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let name_for_done = name.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_cvm_render(&slug),
+            move |_chat, answer| match answer {
+                Ok(rendered) => show_export_dialog(&line_for_done, &name_for_done, &rendered),
+                Err(error) => {
+                    line_for_done.append(&card_note(&format!("Render failed: {error}")));
+                }
+            },
+        );
+    });
+}
+
+/// Read one space's share state, once. A read: no arm, and the answer's own
+/// words are what the row shows.
+fn connect_space_share_status(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    button.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_space_read(SpaceRead::ShareStatus { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_share_status(&slug),
+            move |_chat, answer| match answer {
+                Ok(status) => {
+                    line_for_done.append(&card_note(&space_share_status_text(&status)));
+                }
+                Err(error) => {
+                    line_for_done.append(&card_note(&format!("Share status failed: {error}")));
+                }
+            },
+        );
+    });
 }
 
 /// What one Delete press on a conversation row means: the first press arms
@@ -3769,6 +5446,1763 @@ pub(crate) fn search_cache(held: HeldSearch) {
     SEARCH_STORE.with(|store| *store.borrow_mut() = held);
 }
 
+/// One memory hit as a page paints it: the service's own address (the only
+/// string `memory.get` accepts, kept verbatim rather than rebuilt from the
+/// path), the passage's words, and the source the hit named.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub(crate) struct MemoryRow {
+    pub memory_uri: String,
+    pub text: String,
+    pub source: String,
+}
+
+/// One opened passage. `found: false` is the service's answer about an address
+/// it no longer holds, not a failed read, so the reason is data the page prints
+/// instead of an error it reports.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub(crate) struct MemoryEntryView {
+    pub memory_uri: String,
+    pub found: bool,
+    pub text: String,
+    pub source: String,
+    pub reason: Option<String>,
+}
+
+/// The memory page's own state: the query, the hits the last read returned, and
+/// the one passage that was opened. `skipped` travels with the hits because the
+/// sentence has to say how many returned rows this build could not read.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldMemory {
+    pub query: String,
+    pub rows: Vec<MemoryRow>,
+    pub recognized: u64,
+    pub skipped: u64,
+    pub loaded: bool,
+    pub searching: bool,
+    pub error: Option<String>,
+    pub entry: Option<MemoryEntryView>,
+}
+
+thread_local! {
+    static MEMORY_STORE: std::cell::RefCell<HeldMemory> =
+        std::cell::RefCell::new(HeldMemory::default());
+}
+
+/// The held memory state, for the web UI slice: the query and the opened entry
+/// travel with the rows, so neither page shows rows without the words that
+/// found them.
+pub(crate) fn memory_snapshot() -> HeldMemory {
+    MEMORY_STORE.with(|store| store.borrow().clone())
+}
+
+/// Replace the held memory state with what a read just produced.
+pub(crate) fn memory_cache(held: HeldMemory) {
+    MEMORY_STORE.with(|store| *store.borrow_mut() = held);
+}
+
+/// The source line a hit or an entry names: the path with its line range and
+/// the service's own kind/status words, in that order -- or `remembered` when
+/// the row named nothing, because a page never invents a location.
+fn memory_source(
+    path: Option<&str>,
+    line_start: Option<u64>,
+    line_end: Option<u64>,
+    kind: Option<&str>,
+    status: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(path) = path.map(str::trim).filter(|path| !path.is_empty()) {
+        let lines = match (line_start, line_end) {
+            (Some(start), Some(end)) if end != start => format!(":{start}-{end}"),
+            (Some(start), _) => format!(":{start}"),
+            _ => String::new(),
+        };
+        parts.push(format!("{path}{lines}"));
+    }
+    for word in [kind, status] {
+        if let Some(word) = word.map(str::trim).filter(|word| !word.is_empty()) {
+            parts.push(word.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        "remembered".to_owned()
+    } else {
+        parts.join(" \u{00b7} ")
+    }
+}
+
+/// The rows a memory search paints: the crate's own `MemorySearch` hits, in the
+/// order the service ranked them.
+pub(crate) fn memory_rows_from(found: &muse_account::MemorySearch) -> Vec<MemoryRow> {
+    found
+        .hits
+        .iter()
+        .map(|hit| MemoryRow {
+            memory_uri: hit.memory_uri.clone(),
+            text: hit.text.clone(),
+            source: memory_source(
+                hit.path.as_deref(),
+                hit.line_start,
+                hit.line_end,
+                hit.source_kind.as_deref(),
+                hit.status.as_deref(),
+            ),
+        })
+        .collect()
+}
+
+/// One resolved entry in the page's own words. A refused address keeps the
+/// reason the service gave rather than a sentence invented here.
+pub(crate) fn memory_entry_view(entry: &muse_account::MemoryEntry) -> MemoryEntryView {
+    MemoryEntryView {
+        memory_uri: entry.memory_uri.clone().unwrap_or_default(),
+        found: entry.found,
+        text: entry.text.clone().unwrap_or_default(),
+        source: memory_source(
+            entry.path.as_deref(),
+            entry.line_start,
+            entry.line_end,
+            None,
+            None,
+        ),
+        reason: entry.reason.clone(),
+    }
+}
+
+/// What an opened passage prints: its body, or the service's own reason it no
+/// longer holds that address.
+pub(crate) fn memory_entry_text(entry: &MemoryEntryView) -> String {
+    if entry.found {
+        return entry.text.clone();
+    }
+    match entry.reason.as_deref().map(str::trim) {
+        Some(reason) if !reason.is_empty() => {
+            format!("The service no longer holds that memory: {reason}")
+        }
+        _ => "The service no longer holds that memory.".to_owned(),
+    }
+}
+
+/// What the memory page has to say for itself: the query, how many hits came
+/// back, and any returned row this build could not read. One sentence, so the
+/// native page and the web page cannot report the same read differently.
+pub(crate) fn memory_sentence(held: &HeldMemory) -> String {
+    if held.searching {
+        return "Searching memory\u{2026}".to_owned();
+    }
+    if let Some(error) = &held.error {
+        return format!("The memory search did not finish: {error}");
+    }
+    if !held.loaded {
+        return "No memory search yet. Type words and press Search memory -- reading memory writes nothing."
+            .to_owned();
+    }
+    let mut line = if held.rows.is_empty() {
+        format!("No memories matched \u{201c}{}\u{201d}.", held.query)
+    } else {
+        format!(
+            "{} hit(s) for \u{201c}{}\u{201d}.",
+            held.rows.len(),
+            held.query
+        )
+    };
+    if held.skipped > 0 {
+        line.push_str(&format!(
+            " {} returned row(s) could not be read and are not shown.",
+            held.skipped
+        ));
+    }
+    line
+}
+
+/// The words in the memory page's own query box.
+fn memory_query(page: &gtk4::Box) -> String {
+    find_widget(page.upcast_ref(), "memory-query")
+        .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+        .map(|entry| entry.text().to_string())
+        .unwrap_or_default()
+}
+
+/// Run one memory search from the native page. The words are checked here,
+/// before anything goes on the wire; the answer repaints the page, and the held
+/// state is what the web slice reads.
+fn do_memory_search(ctx: &Ctx, page: &gtk4::Box) {
+    let query = memory_query(page);
+    let trimmed = query.trim();
+    let mut held = memory_snapshot();
+    if trimmed.is_empty() {
+        held.searching = false;
+        held.rows.clear();
+        held.entry = None;
+        held.loaded = true;
+        held.error = Some("Type words to search for first.".to_owned());
+        memory_cache(held);
+        fill_memory(ctx, page);
+        return;
+    }
+    if trimmed.chars().count() > 512 || trimmed.contains('\0') {
+        held.searching = false;
+        held.rows.clear();
+        held.entry = None;
+        held.loaded = true;
+        held.error =
+            Some("That query is longer than the 512 characters a search takes.".to_owned());
+        memory_cache(held);
+        fill_memory(ctx, page);
+        return;
+    }
+    let Some(chat) = ctx.chat.upgrade() else {
+        held.error = Some("Link your account first.".to_owned());
+        held.loaded = true;
+        memory_cache(held);
+        fill_memory(ctx, page);
+        return;
+    };
+    let Some(client) = chat.client_handle() else {
+        held.error = Some("Link your account first.".to_owned());
+        held.loaded = true;
+        memory_cache(held);
+        fill_memory(ctx, page);
+        return;
+    };
+    held.query = trimmed.to_owned();
+    held.rows.clear();
+    held.entry = None;
+    held.searching = true;
+    held.error = None;
+    held.loaded = true;
+    memory_cache(held);
+    fill_memory(ctx, page);
+    let query_for_read = trimmed.to_owned();
+    let ctx_for_done = ctx.clone();
+    let page_for_done = page.downgrade();
+    dispatch(
+        &chat,
+        move || client.memory_search(&query_for_read),
+        move |_chat, answer| {
+            let mut held = memory_snapshot();
+            held.searching = false;
+            match answer {
+                Ok(found) => {
+                    held.rows = memory_rows_from(&found);
+                    held.recognized = found.recognized;
+                    held.skipped = found.skipped;
+                    held.error = None;
+                }
+                Err(failure) => {
+                    held.rows.clear();
+                    held.entry = None;
+                    held.error = Some(failure.to_string());
+                }
+            }
+            memory_cache(held);
+            if let Some(page) = page_for_done.upgrade() {
+                fill_memory(&ctx_for_done, &page);
+            }
+        },
+    );
+}
+
+/// Open one hit's passage. The address comes from the hit's own `memory_uri`,
+/// and only an address the held rows published is read.
+fn open_memory_entry(ctx: &Ctx, page: &gtk4::Box, memory_uri: &str) {
+    let held = memory_snapshot();
+    let known = held.rows.iter().any(|row| row.memory_uri == memory_uri);
+    if !known {
+        let mut refused = held;
+        refused.error = Some("That memory is not in the held results.".to_owned());
+        memory_cache(refused);
+        fill_memory(ctx, page);
+        return;
+    }
+    let Some(chat) = ctx.chat.upgrade() else {
+        return;
+    };
+    let Some(client) = chat.client_handle() else {
+        let mut refused = held;
+        refused.error = Some("Link your account first.".to_owned());
+        memory_cache(refused);
+        fill_memory(ctx, page);
+        return;
+    };
+    let uri_for_read = memory_uri.to_owned();
+    let ctx_for_done = ctx.clone();
+    let page_for_done = page.downgrade();
+    dispatch(
+        &chat,
+        move || client.memory_get(&uri_for_read),
+        move |_chat, answer| {
+            let mut held = memory_snapshot();
+            match answer {
+                Ok(entry) => {
+                    held.entry = Some(memory_entry_view(&entry));
+                    held.error = None;
+                }
+                Err(failure) => held.error = Some(failure.to_string()),
+            }
+            memory_cache(held);
+            if let Some(page) = page_for_done.upgrade() {
+                fill_memory(&ctx_for_done, &page);
+            }
+        },
+    );
+}
+
+/// Paint the memory page from the held state: the one sentence, one pressable
+/// row per hit, and the passage that was opened. No read happens here.
+/// The Connectors page: the service's catalog, read-only. A visit that finds
+/// it unread asks once; a row press asks for that connector's detail.
+/// Repaint every Disconnect button's word from the app's own arm, so two
+/// rows can never claim the confirmation at once.
+fn sync_connector_arms(list: &gtk4::ListBox) {
+    sync_named_arms(
+        list,
+        "disconnect:",
+        connector_disconnect_armed(),
+        connector_disconnect_words,
+    );
+    sync_named_arms(
+        list,
+        "delete-custom:",
+        custom_delete_armed(),
+        custom_delete_words,
+    );
+}
+
+/// Repaint every arm button whose name carries `prefix` from one arm. The
+/// list may wrap each row, so the walk descends rather than assuming depth.
+fn sync_named_arms(
+    list: &gtk4::ListBox,
+    prefix: &str,
+    armed: Option<String>,
+    words: fn(Option<&str>, &str) -> (&'static str, Option<&'static str>),
+) {
+    fn walk(
+        widget: &gtk4::Widget,
+        prefix: &str,
+        armed: Option<&str>,
+        words: fn(Option<&str>, &str) -> (&'static str, Option<&'static str>),
+    ) {
+        let name = widget.widget_name();
+        if let Some(id) = name.as_str().strip_prefix(prefix)
+            && let Some(button) = widget.downcast_ref::<gtk4::Button>()
+        {
+            let (label, tip) = words(armed, id);
+            button.set_label(label);
+            button.set_tooltip_text(tip);
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            walk(&current, prefix, armed, words);
+        }
+    }
+    let mut row = list.first_child();
+    while let Some(widget) = row {
+        row = widget.next_sibling();
+        walk(&widget, prefix, armed.as_deref(), words);
+    }
+}
+
+/// Disconnect one connector, once, behind the armed press every destructive
+/// control here uses. Its own arm; acceptance is followed by a re-read of
+/// the catalog, which is the only proof the connector is gone.
+fn connect_connector_disconnect(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    list: &gtk4::ListBox,
+    line: &gtk4::Box,
+    connector_id: &str,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let list_inner = list.clone();
+    let id = connector_id.to_owned();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        if id.is_empty() {
+            line_inner.append(&card_note("This connector carries no id."));
+            return;
+        }
+        if !connector_disconnect_press(&id) {
+            sync_connector_arms(&list_inner);
+            line_inner.append(&card_note(
+                "Disconnecting the connector ends its accounts. Press Confirm disconnect to send it.",
+            ));
+            return;
+        }
+        sync_connector_arms(&list_inner);
+        record_connector_write(ConnectorWrite::Disconnect {
+            connector_id: id.clone(),
+        });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let id_for_client = id.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.connector_disconnect(&id_for_client),
+            move |chat, answer| {
+                let accepted = answer.as_ref().map(|ok| ok.accepted).unwrap_or(false);
+                if accepted {
+                    chat.refresh_connectors();
+                } else {
+                    line_for_done.append(&card_note(
+                        "The service did not disconnect it. Nothing changed.",
+                    ));
+                }
+            },
+        );
+    });
+}
+
+/// Delete one custom connector, once, behind the armed press; its own arm.
+fn connect_custom_delete(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    list: &gtk4::ListBox,
+    line: &gtk4::Box,
+    name: &str,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let list_inner = list.clone();
+    let name = name.to_owned();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        if name.is_empty() {
+            line_inner.append(&card_note("This custom connector carries no name."));
+            return;
+        }
+        if !custom_delete_press(&name) {
+            sync_connector_arms(&list_inner);
+            line_inner.append(&card_note(
+                "Deleting the custom connector is permanent. Press Confirm delete to send it.",
+            ));
+            return;
+        }
+        sync_connector_arms(&list_inner);
+        record_connector_write(ConnectorWrite::DeleteCustom { name: name.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let name_for_client = name.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.custom_connector_delete(&name_for_client),
+            move |chat, answer| {
+                let accepted = answer.as_ref().map(|ok| ok.accepted).unwrap_or(false);
+                if accepted {
+                    chat.refresh_connectors();
+                } else {
+                    line_for_done.append(&card_note(
+                        "The service did not delete it. Nothing changed.",
+                    ));
+                }
+            },
+        );
+    });
+}
+
+pub(crate) fn fill_connectors(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = connectors_snapshot();
+    if !held.loaded
+        && !held.requested
+        && let Some(chat) = ctx.chat.upgrade()
+    {
+        connectors_requested();
+        chat.refresh_connectors();
+    }
+    if let Some(status) = find_widget(page.upcast_ref(), "connectors-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&connectors_sentence(&held));
+    }
+    if let Some(detail) = find_widget(page.upcast_ref(), "connectors-detail")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let text = connector_detail_text(&connector_detail_snapshot());
+        detail.set_label(&text);
+        detail.set_visible(!text.is_empty());
+    }
+    let Some(list) = named_list(page, "connectors-list") else {
+        return true;
+    };
+    connector_disconnect_forget();
+    custom_delete_forget();
+    clear_list(&list);
+    if !held.loaded {
+        empty_note(&list, &connectors_sentence(&held));
+        return true;
+    }
+    for row in &held.connectors {
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let button = gtk4::Button::with_label(&connector_row_text(row));
+        button.set_has_frame(false);
+        button.set_tooltip_text(Some("Show connect action and permissions (read-only)"));
+        button.set_halign(gtk4::Align::Start);
+        button.set_hexpand(true);
+        let chat = ctx.chat.clone();
+        let id = row.id.clone();
+        button.connect_clicked(move |_| {
+            if let Some(chat) = chat.upgrade() {
+                chat.load_connector_detail(id.clone());
+            }
+        });
+        line.append(&button);
+        let (label, tip) =
+            connector_disconnect_words(connector_disconnect_armed().as_deref(), row.id.as_str());
+        let disconnect = gtk4::Button::with_label(label);
+        disconnect.set_tooltip_text(tip);
+        if !row.id.is_empty() {
+            disconnect.set_widget_name(&format!("disconnect:{}", row.id));
+        }
+        disconnect.add_css_class("flat");
+        disconnect.add_css_class("muse-danger");
+        disconnect.set_valign(gtk4::Align::Start);
+        connect_connector_disconnect(&disconnect, ctx, &list, &line, &row.id);
+        line.append(&disconnect);
+        list.append(&line);
+    }
+    for custom in &held.custom {
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let row = gtk4::Label::new(Some(&format!(
+            "Custom: {} \u{00b7} {} \u{00b7} {} \u{00b7} {}",
+            custom.name,
+            custom.hosts.join(", "),
+            custom.mode,
+            if custom.connected {
+                "connected"
+            } else {
+                "not connected"
+            }
+        )));
+        row.set_xalign(0.0);
+        row.set_wrap(true);
+        row.set_hexpand(true);
+        line.append(&row);
+        let (label, tip) = custom_delete_words(custom_delete_armed().as_deref(), &custom.name);
+        let delete = gtk4::Button::with_label(label);
+        delete.set_tooltip_text(tip);
+        if !custom.name.is_empty() {
+            delete.set_widget_name(&format!("delete-custom:{}", custom.name));
+        }
+        delete.add_css_class("flat");
+        delete.add_css_class("muse-danger");
+        delete.set_valign(gtk4::Align::Start);
+        connect_custom_delete(&delete, ctx, &list, &line, &custom.name);
+        line.append(&delete);
+        list.append(&line);
+    }
+    true
+}
+
+/// The Activity page: one held log, painted day by day. A visit that finds it
+/// unread asks once, and the answer repaints the page in place.
+pub(crate) fn fill_activity(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = activity_snapshot();
+    if !held.loaded
+        && !held.requested
+        && let Some(chat) = ctx.chat.upgrade()
+    {
+        activity_requested();
+        chat.refresh_activity();
+    }
+    if let Some(status) = find_widget(page.upcast_ref(), "activity-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&activity_sentence(&held));
+    }
+    let Some(list) = named_list(page, "activity-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if !held.loaded {
+        empty_note(&list, &activity_sentence(&held));
+        return true;
+    }
+    for day in &held.days {
+        let head = gtk4::Label::new(Some(&format!(
+            "{} \u{00b7} {} event(s)",
+            day.date, day.count
+        )));
+        head.set_xalign(0.0);
+        head.set_wrap(true);
+        head.add_css_class("dim-label");
+        list.append(&head);
+        for entry in &day.activities {
+            let row = gtk4::Label::new(Some(&activity_row_text(entry)));
+            row.set_xalign(0.0);
+            row.set_wrap(true);
+            row.set_selectable(true);
+            list.append(&row);
+        }
+    }
+    true
+}
+
+pub(crate) fn fill_memory(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = memory_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "memory-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&memory_sentence(&held));
+    }
+    if let Some(opened) = find_widget(page.upcast_ref(), "memory-entry")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let text = held
+            .entry
+            .as_ref()
+            .map(memory_entry_text)
+            .unwrap_or_default();
+        opened.set_label(&text);
+        opened.set_visible(!text.is_empty());
+    }
+    let Some(list) = named_list(page, "memory-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if held.searching {
+        empty_note(&list, "Searching memory\u{2026}");
+        return true;
+    }
+    if held.rows.is_empty() {
+        let note = if !held.loaded {
+            "No memory search yet."
+        } else if held.error.is_some() {
+            "Nothing to show: the search did not answer."
+        } else {
+            "No memories matched."
+        };
+        empty_note(&list, note);
+        return true;
+    }
+    for row in &held.rows {
+        let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let text = gtk4::Label::new(Some(&row.text));
+        text.set_halign(gtk4::Align::Start);
+        text.set_wrap(true);
+        text.set_lines(3);
+        text.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        line.append(&text);
+        let source = gtk4::Label::new(Some(&row.source));
+        source.set_halign(gtk4::Align::Start);
+        source.add_css_class("dim-label");
+        line.append(&source);
+        let wrap = gtk4::ListBoxRow::new();
+        if row.memory_uri.is_empty() {
+            // A hit with no address cannot be opened, so it is shown unpressed
+            // rather than guessing a path for it.
+            wrap.set_child(Some(&line));
+            list.append(&wrap);
+            continue;
+        }
+        let button = gtk4::Button::new();
+        button.add_css_class("flat");
+        button.set_halign(gtk4::Align::Fill);
+        button.set_child(Some(&line));
+        let uri = row.memory_uri.clone();
+        let ctx_for_row = ctx.clone();
+        let page_for_row = page.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(page) = page_for_row.upgrade() else {
+                return;
+            };
+            open_memory_entry(&ctx_for_row, &page, &uri);
+        });
+        wrap.set_child(Some(&button));
+        list.append(&wrap);
+    }
+    true
+}
+
+// -- the connector pages: calendar and mail ---------------------------------
+
+/// The heading both connector pages share: the page's name and the shell's own
+/// window for it, so a page that exists here also exists in the web slice.
+fn connector_head(heading: &str, web_name: &'static str, page: &'static str) -> gtk4::Box {
+    let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let title = gtk4::Label::new(Some(heading));
+    title.add_css_class("muse-page-title");
+    title.set_halign(gtk4::Align::Start);
+    title.set_hexpand(true);
+    head.append(&title);
+    let web_view = gtk4::Button::with_label("Web view");
+    web_view.set_widget_name(web_name);
+    web_view.set_valign(gtk4::Align::Center);
+    web_view.set_sensitive(crate::webui::available());
+    web_view.set_tooltip_text(Some(if !crate::webui::available() {
+        "WebKit helpers are unavailable in this build"
+    } else {
+        match page {
+            "calendar" => "Open Calendar in the web UI slice of the port",
+            "contacts" => "Open Contacts in the web UI slice of the port",
+            "notes" => "Open Notes in the web UI slice of the port",
+            _ => "Open Mail in the web UI slice of the port",
+        }
+    }));
+    web_view.connect_clicked(move |_| {
+        let opened = match page {
+            "calendar" => {
+                crate::webui::open_calendar_window(crate::connectors::calendar_snapshot())
+            }
+            "contacts" => {
+                crate::webui::open_contacts_window(crate::connectors::contacts_snapshot())
+            }
+            "notes" => crate::webui::open_notes_window(crate::connectors::notes_snapshot()),
+            _ => crate::webui::open_mail_window(crate::connectors::mail_snapshot()),
+        };
+        if !opened {
+            eprintln!("muse: web view unavailable in this build");
+        }
+    });
+    head.append(&web_view);
+    head
+}
+
+/// One labelled entry of a connector sheet.
+fn connector_field(name: &str, label: &str, placeholder: &str) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let caption = gtk4::Label::new(Some(label));
+    caption.set_halign(gtk4::Align::Start);
+    caption.set_width_chars(26);
+    caption.add_css_class("dim-label");
+    row.append(&caption);
+    let entry = gtk4::Entry::new();
+    entry.set_widget_name(name);
+    entry.set_hexpand(true);
+    entry.set_placeholder_text(Some(placeholder));
+    // The caption is a sibling label and GTK4 hands AT-SPI no LabelledBy
+    // relation, so the entry carries the caption as its own name: an
+    // anonymous "text" node in the tree is a field nobody can navigate to.
+    crate::widget::describe(&entry, label);
+    row.append(&entry);
+    row
+}
+
+/// The password entry: hidden as it is typed, and cleared the moment the link
+/// is taken or forgotten -- the session keeps it, the widget does not.
+fn connector_password(name: &str, label: &str) -> gtk4::Box {
+    let row = connector_field(name, label, "kept in memory for this session");
+    if let Some(entry) =
+        find_widget(row.upcast_ref(), name).and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+    {
+        entry.set_visibility(false);
+        entry.set_input_purpose(gtk4::InputPurpose::Password);
+    }
+    row
+}
+
+fn connector_status(name: &str) -> gtk4::Label {
+    let status = gtk4::Label::new(None);
+    status.set_widget_name(name);
+    status.set_halign(gtk4::Align::Start);
+    status.set_wrap(true);
+    status.add_css_class("dim-label");
+    status
+}
+
+/// The staged-write half of a connector page: the fields a draft needs, one
+/// press that stages it, the exact preview, and the press that approves it.
+fn connector_compose(
+    fields: &[(&str, &str, &str)],
+    stage_name: &str,
+    stage_label: &str,
+    staged_name: &str,
+    approve_name: &str,
+    approve_label: &str,
+) -> gtk4::Box {
+    let compose = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    for (name, label, placeholder) in fields {
+        compose.append(&connector_field(name, label, placeholder));
+    }
+    let presses = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let stage = gtk4::Button::with_label(stage_label);
+    stage.set_widget_name(stage_name);
+    stage.set_tooltip_text(Some("Check the draft locally; nothing is sent yet"));
+    let approve = gtk4::Button::with_label(approve_label);
+    approve.set_widget_name(approve_name);
+    approve.set_visible(false);
+    approve.set_tooltip_text(Some("Send the staged draft exactly as previewed"));
+    presses.append(&stage);
+    presses.append(&approve);
+    compose.append(&presses);
+    let staged = gtk4::Label::new(None);
+    staged.set_widget_name(staged_name);
+    staged.set_halign(gtk4::Align::Start);
+    staged.set_wrap(true);
+    staged.set_visible(false);
+    staged.add_css_class("dim-label");
+    compose.append(&staged);
+    compose
+}
+
+/// The text of one connector entry.
+fn connector_text(page: &gtk4::Box, name: &str) -> String {
+    find_widget(page.upcast_ref(), name)
+        .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+        .map(|entry| entry.text().to_string())
+        .unwrap_or_default()
+}
+
+/// Take the typed password out of its widget once the session holds it.
+fn clear_connector_secret(page: &gtk4::Box, name: &str) {
+    if let Some(entry) = find_widget(page.upcast_ref(), name)
+        .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+    {
+        entry.set_text("");
+    }
+}
+
+/// Run one blocking connector job off the loop when there is a panel to
+/// marshal back through, and in place when there is not (a window with no
+/// sign-in has no panel, and no page to paint).
+fn connector_work<F>(ctx: &Ctx, page: &gtk4::Box, job: F, paint: fn(&Ctx, &gtk4::Box) -> bool)
+where
+    F: FnOnce() + Send + 'static,
+{
+    match ctx.chat.upgrade() {
+        Some(chat) => {
+            let ctx_for_done = ctx.clone();
+            let page_for_done = page.downgrade();
+            let paint: fn(&Ctx, &gtk4::Box) -> bool = paint;
+            super::app::dispatch(
+                &chat,
+                move || {
+                    job();
+                },
+                move |_chat, ()| {
+                    if let Some(page) = page_for_done.upgrade() {
+                        paint(&ctx_for_done, &page);
+                    }
+                },
+            );
+        }
+        None => {
+            job();
+            paint(ctx, page);
+        }
+    }
+}
+
+fn do_calendar_connect(ctx: &Ctx, page: &gtk4::Box) {
+    let linked = crate::connectors::link_calendar(
+        &connector_text(page, "calendar-host"),
+        &connector_text(page, "calendar-port"),
+        &connector_text(page, "calendar-user"),
+        &connector_text(page, "calendar-path"),
+        &connector_text(page, "calendar-password"),
+    );
+    match linked {
+        Err(error) => {
+            let mut held = crate::connectors::calendar_snapshot();
+            held.loaded = true;
+            held.busy = false;
+            held.error = Some(error);
+            crate::connectors::calendar_cache(held);
+            fill_calendar(ctx, page);
+        }
+        Ok(_) => {
+            clear_connector_secret(page, "calendar-password");
+            let mut held = crate::connectors::calendar_snapshot();
+            held.busy = true;
+            crate::connectors::calendar_cache(held);
+            fill_calendar(ctx, page);
+            connector_work(
+                ctx,
+                page,
+                || {
+                    crate::connectors::read_calendar_agenda();
+                },
+                fill_calendar,
+            );
+        }
+    }
+}
+
+/// Read the agenda again from the link this process holds: the press a linked
+/// page needs, because Connect has already spent the sheet's password.
+fn do_calendar_read(ctx: &Ctx, page: &gtk4::Box) {
+    let mut held = crate::connectors::calendar_snapshot();
+    held.busy = true;
+    crate::connectors::calendar_cache(held);
+    fill_calendar(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::read_calendar_agenda();
+        },
+        fill_calendar,
+    );
+}
+
+fn do_calendar_stage(ctx: &Ctx, page: &gtk4::Box) {
+    // The picker's own selection is the target; the path travels into the
+    // draft, so the approving PUT cannot land in another calendar.
+    let choice = find_widget(page.upcast_ref(), "calendar-choice")
+        .and_then(|widget| widget.downcast::<gtk4::DropDown>().ok())
+        .and_then(|picker| {
+            crate::connectors::calendar_snapshot()
+                .choices
+                .get(picker.selected() as usize)
+                .map(|choice| choice.path.clone())
+        })
+        .unwrap_or_default();
+    let staged = crate::connectors::stage_calendar_event(
+        &connector_text(page, "calendar-title"),
+        &connector_text(page, "calendar-start"),
+        &connector_text(page, "calendar-end"),
+        &connector_text(page, "calendar-desc"),
+        &choice,
+    );
+    if let Err(error) = staged {
+        let mut held = crate::connectors::calendar_snapshot();
+        // A refused stage is not a failed read: it keeps its own field, so the
+        // page paints the event's refusal instead of the agenda's.
+        held.stage_error = Some(error);
+        held.add_error = None;
+        crate::connectors::calendar_cache(held);
+    }
+    fill_calendar(ctx, page);
+}
+
+fn do_calendar_add(ctx: &Ctx, page: &gtk4::Box) {
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::add_calendar_event();
+        },
+        fill_calendar,
+    );
+}
+
+fn do_mail_connect(ctx: &Ctx, page: &gtk4::Box) {
+    let linked = crate::connectors::link_mail(
+        &connector_text(page, "mail-host"),
+        &connector_text(page, "mail-port"),
+        &connector_text(page, "mail-user"),
+        &connector_text(page, "mail-password"),
+    );
+    match linked {
+        Err(error) => {
+            let mut held = crate::connectors::mail_snapshot();
+            held.loaded = true;
+            held.busy = false;
+            held.error = Some(error);
+            crate::connectors::mail_cache(held);
+            fill_mail(ctx, page);
+        }
+        Ok(_) => {
+            clear_connector_secret(page, "mail-password");
+            let mut held = crate::connectors::mail_snapshot();
+            held.busy = true;
+            crate::connectors::mail_cache(held);
+            fill_mail(ctx, page);
+            connector_work(
+                ctx,
+                page,
+                || {
+                    crate::connectors::read_mail_inbox();
+                },
+                fill_mail,
+            );
+        }
+    }
+}
+
+/// Read the inbox again from the link this process holds. `Mail`'s own rows are
+/// replaced by what this read answers with; a message that is open stays open.
+fn do_mail_read(ctx: &Ctx, page: &gtk4::Box) {
+    let mut held = crate::connectors::mail_snapshot();
+    held.busy = true;
+    crate::connectors::mail_cache(held);
+    fill_mail(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::read_mail_inbox();
+        },
+        fill_mail,
+    );
+}
+
+fn do_mail_stage(ctx: &Ctx, page: &gtk4::Box) {
+    let staged = crate::connectors::stage_mail(
+        &connector_text(page, "mail-to"),
+        &connector_text(page, "mail-subject"),
+        &connector_text(page, "mail-body"),
+    );
+    if let Err(error) = staged {
+        let mut held = crate::connectors::mail_snapshot();
+        // A refused stage is not a failed read.
+        held.stage_error = Some(error);
+        held.send_error = None;
+        crate::connectors::mail_cache(held);
+    }
+    fill_mail(ctx, page);
+}
+
+/// Open one message's body: a worker read like the inbox read, from the same
+/// process-held credentials. Nothing is written and nothing is sent.
+fn do_mail_open(ctx: &Ctx, page: &gtk4::Box, uid: u32) {
+    let mut held = crate::connectors::mail_snapshot();
+    held.opening = true;
+    held.open_error = None;
+    crate::connectors::mail_cache(held);
+    fill_mail(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        move || {
+            crate::connectors::open_mail_message(uid);
+        },
+        fill_mail,
+    );
+}
+
+fn do_mail_send(ctx: &Ctx, page: &gtk4::Box) {
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::send_mail();
+        },
+        fill_mail,
+    );
+}
+
+/// Paint the calendar page from the held state: the one sentence, the agenda
+/// rows the service answered with, and the staged draft's exact preview.
+fn fill_calendar(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let _ = ctx;
+    let held = crate::connectors::calendar_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "calendar-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&crate::connectors::calendar_sentence(&held));
+    }
+    if let Some(staged) = find_widget(page.upcast_ref(), "calendar-staged")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        match &held.staged {
+            Some(entry) => {
+                staged.set_label(&format!(
+                    "Staged: {} on {} {} ({}). Nothing has been sent yet.",
+                    entry.title, entry.calendar, entry.calendar_path, entry.when
+                ));
+                staged.set_visible(true);
+            }
+            None => staged.set_visible(false),
+        }
+    }
+    if let Some(add) = find_widget(page.upcast_ref(), "calendar-add")
+        .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+    {
+        add.set_visible(held.staged.is_some());
+    }
+    // The picker offers exactly the calendars the last read named, and holds
+    // the path the next draft will target.
+    if let Some(picker) = find_widget(page.upcast_ref(), "calendar-choice")
+        .and_then(|widget| widget.downcast::<gtk4::DropDown>().ok())
+    {
+        if held.choices.is_empty() {
+            picker.set_model(Some(&gtk4::StringList::new(&["No calendars read yet"])));
+            picker.set_sensitive(false);
+        } else {
+            let labels: Vec<String> = held
+                .choices
+                .iter()
+                .map(|choice| format!("{} ({})", choice.name, choice.path))
+                .collect();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            picker.set_model(Some(&gtk4::StringList::new(&refs)));
+            let index = held
+                .choices
+                .iter()
+                .position(|choice| choice.path == held.selected)
+                .unwrap_or(0);
+            picker.set_selected(index as u32);
+            picker.set_sensitive(true);
+        }
+    }
+    let Some(list) = named_list(page, "calendar-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if held.rows.is_empty() {
+        let note = if held.busy {
+            "Reading the agenda…"
+        } else if !held.linked {
+            "No calendar linked yet."
+        } else if held.error.is_some() {
+            "Nothing to show: the calendar read did not answer."
+        } else if !held.loaded {
+            "Press Read again to fetch it."
+        } else {
+            "No events in the next seven days."
+        };
+        empty_note(&list, note);
+        return true;
+    }
+    for row in &held.rows {
+        let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let title = gtk4::Label::new(Some(&row.title));
+        title.set_halign(gtk4::Align::Start);
+        title.set_wrap(true);
+        line.append(&title);
+        let meta = gtk4::Label::new(Some(&format!("{} · {}", row.when, row.calendar)));
+        meta.set_halign(gtk4::Align::Start);
+        meta.add_css_class("dim-label");
+        line.append(&meta);
+        let wrap = gtk4::ListBoxRow::new();
+        wrap.set_child(Some(&line));
+        list.append(&wrap);
+    }
+    true
+}
+
+/// Paint the mail page the same way.
+fn fill_mail(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = crate::connectors::mail_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "mail-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&crate::connectors::mail_sentence(&held));
+    }
+    if let Some(staged) = find_widget(page.upcast_ref(), "mail-staged")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        match &held.staged {
+            Some(draft) => {
+                staged.set_label(&format!(
+                    "Staged ({} bytes): to {} · subject “{}”. Nothing has been sent yet.",
+                    draft.bytes, draft.to, draft.subject
+                ));
+                staged.set_visible(true);
+            }
+            None => staged.set_visible(false),
+        }
+    }
+    if let Some(send) = find_widget(page.upcast_ref(), "mail-send")
+        .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+    {
+        send.set_visible(held.staged.is_some());
+    }
+    // The body pane: its own sentence, and the crate's text when there is one.
+    if let Some(head) = find_widget(page.upcast_ref(), "mail-body-head")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        head.set_label(&crate::connectors::mail_body_sentence(&held));
+    }
+    if let Some(text) = find_widget(page.upcast_ref(), "mail-body-text")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let body = held
+            .body
+            .as_ref()
+            .map(|body| body.text.clone())
+            .unwrap_or_default();
+        text.set_label(&body);
+        text.set_visible(!body.is_empty());
+    }
+    let Some(list) = named_list(page, "mail-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if held.rows.is_empty() {
+        let note = if held.busy {
+            "Reading the mailbox…"
+        } else if !held.linked {
+            "No mailbox linked yet."
+        } else if held.error.is_some() {
+            "Nothing to show: the mail read did not answer."
+        } else if !held.loaded {
+            "Press Connect to read the inbox."
+        } else {
+            "The inbox is empty."
+        };
+        empty_note(&list, note);
+        return true;
+    }
+    for row in &held.rows {
+        let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let subject = gtk4::Label::new(Some(&row.subject));
+        subject.set_halign(gtk4::Align::Start);
+        subject.set_wrap(true);
+        line.append(&subject);
+        let meta = gtk4::Label::new(Some(&format!("{} · {}", row.from, row.date)));
+        meta.set_halign(gtk4::Align::Start);
+        meta.add_css_class("dim-label");
+        line.append(&meta);
+        // A row opens its own message: the body is fetched on the worker, so
+        // the row press itself performs no network work.
+        let button = gtk4::Button::new();
+        button.add_css_class("flat");
+        button.set_halign(gtk4::Align::Fill);
+        button.set_child(Some(&line));
+        let uid = row.uid;
+        let ctx_for_row = ctx.clone();
+        let page_for_row = page.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(page) = page_for_row.upgrade() else {
+                return;
+            };
+            do_mail_open(&ctx_for_row, &page, uid);
+        });
+        let wrap = gtk4::ListBoxRow::new();
+        wrap.set_child(Some(&button));
+        list.append(&wrap);
+    }
+    true
+}
+
+fn do_contacts_connect(ctx: &Ctx, page: &gtk4::Box) {
+    let linked = crate::connectors::link_contacts(
+        &connector_text(page, "contacts-host"),
+        &connector_text(page, "contacts-port"),
+        &connector_text(page, "contacts-user"),
+        &connector_text(page, "contacts-path"),
+        &connector_text(page, "contacts-password"),
+    );
+    match linked {
+        Err(error) => {
+            let mut held = crate::connectors::contacts_snapshot();
+            held.loaded = true;
+            held.busy = false;
+            held.error = Some(error);
+            crate::connectors::contacts_cache(held);
+            fill_contacts(ctx, page);
+        }
+        Ok(_) => {
+            clear_connector_secret(page, "contacts-password");
+            let mut held = crate::connectors::contacts_snapshot();
+            held.busy = true;
+            crate::connectors::contacts_cache(held);
+            fill_contacts(ctx, page);
+            connector_work(
+                ctx,
+                page,
+                || {
+                    crate::connectors::read_contacts();
+                },
+                fill_contacts,
+            );
+        }
+    }
+}
+
+fn do_contacts_read(ctx: &Ctx, page: &gtk4::Box) {
+    if !crate::connectors::contacts_linked() {
+        let mut held = crate::connectors::contacts_snapshot();
+        held.error = Some(
+            "Link an address book first: this page keeps no credentials of its own.".to_owned(),
+        );
+        crate::connectors::contacts_cache(held);
+        fill_contacts(ctx, page);
+        return;
+    }
+    let mut held = crate::connectors::contacts_snapshot();
+    held.busy = true;
+    held.error = None;
+    crate::connectors::contacts_cache(held);
+    fill_contacts(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::read_contacts();
+        },
+        fill_contacts,
+    );
+}
+
+/// Stage the add-contact sheet: the book the picker names travels into the
+/// draft, so the approving PUT cannot land in another address book.
+fn do_contacts_stage(ctx: &Ctx, page: &gtk4::Box) {
+    let choice = find_widget(page.upcast_ref(), "contacts-book")
+        .and_then(|widget| widget.downcast::<gtk4::DropDown>().ok())
+        .and_then(|picker| {
+            crate::connectors::contacts_snapshot()
+                .books
+                .get(picker.selected() as usize)
+                .map(|book| book.path.clone())
+        })
+        .unwrap_or_default();
+    let staged = crate::connectors::stage_contact(
+        &connector_text(page, "contacts-given"),
+        &connector_text(page, "contacts-family"),
+        &connector_text(page, "contacts-email"),
+        &connector_text(page, "contacts-phone"),
+        &choice,
+    );
+    if let Err(error) = staged {
+        let mut held = crate::connectors::contacts_snapshot();
+        // A refused stage is not a failed read: it keeps its own field, so the
+        // page paints the card's refusal rather than the books'.
+        held.stage_error = Some(error);
+        held.add_error = None;
+        crate::connectors::contacts_cache(held);
+    }
+    fill_contacts(ctx, page);
+}
+
+/// Approve the staged card: one PUT of the bytes staged, then the address
+/// books read again, because the receipt is not the card being listed.
+fn do_contacts_add(ctx: &Ctx, page: &gtk4::Box) {
+    connector_work(
+        ctx,
+        page,
+        || {
+            crate::connectors::add_contact();
+        },
+        fill_contacts,
+    );
+}
+
+/// Open one card: a worker read like the listing, from the same process-held
+/// credentials. Nothing is written and nothing is sent.
+fn do_contacts_open(ctx: &Ctx, page: &gtk4::Box, href: String) {
+    let mut held = crate::connectors::contacts_snapshot();
+    held.opening = true;
+    held.open_error = None;
+    crate::connectors::contacts_cache(held);
+    fill_contacts(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        move || {
+            crate::connectors::open_contact(&href);
+        },
+        fill_contacts,
+    );
+}
+
+/// One card's fields as the native page prints them: only what the vCard
+/// carried, in the reader's own order.
+fn contact_card_text(card: &crate::connectors::ContactCard) -> String {
+    let mut lines = vec![card.name.clone()];
+    if !card.organization.is_empty() {
+        lines.push(card.organization.clone());
+    }
+    if !card.title.is_empty() {
+        lines.push(card.title.clone());
+    }
+    for email in &card.emails {
+        lines.push(format!("email: {email}"));
+    }
+    for phone in &card.phones {
+        lines.push(format!("phone: {phone}"));
+    }
+    if !card.note.is_empty() {
+        lines.push(String::new());
+        lines.push(card.note.clone());
+    }
+    lines.join("\n")
+}
+
+/// Paint the contacts page: the one sentence, the rows the address books
+/// answered with, and the opened card's fields.
+fn fill_contacts(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = crate::connectors::contacts_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "contacts-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&crate::connectors::contacts_sentence(&held));
+    }
+    if let Some(staged) = find_widget(page.upcast_ref(), "contacts-staged")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        match &held.staged {
+            Some(entry) => {
+                let mut line = format!(
+                    "Staged: {} in {} ({}). Nothing has been sent yet.",
+                    entry.name, entry.book, entry.book_path
+                );
+                if !entry.email.is_empty() {
+                    line.push_str(&format!(" Email {}. ", entry.email));
+                }
+                if !entry.phone.is_empty() {
+                    line.push_str(&format!(" Phone {}. ", entry.phone));
+                }
+                staged.set_label(line.trim_end());
+                staged.set_visible(true);
+            }
+            None => staged.set_visible(false),
+        }
+    }
+    if let Some(add) = find_widget(page.upcast_ref(), "contacts-add")
+        .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+    {
+        add.set_visible(held.staged.is_some());
+    }
+    // The picker offers exactly the books the last read named, and holds the
+    // path the next draft will target.
+    if let Some(picker) = find_widget(page.upcast_ref(), "contacts-book")
+        .and_then(|widget| widget.downcast::<gtk4::DropDown>().ok())
+    {
+        if held.books.is_empty() {
+            picker.set_model(Some(&gtk4::StringList::new(&["No address books read yet"])));
+            picker.set_sensitive(false);
+        } else {
+            let labels: Vec<String> = held
+                .books
+                .iter()
+                .map(|book| format!("{} ({})", book.name, book.path))
+                .collect();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            picker.set_model(Some(&gtk4::StringList::new(&refs)));
+            let index = held
+                .books
+                .iter()
+                .position(|book| book.path == held.selected)
+                .unwrap_or(0);
+            picker.set_selected(index as u32);
+            picker.set_sensitive(true);
+        }
+    }
+    if let Some(head) = find_widget(page.upcast_ref(), "contacts-card-head")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        head.set_label(&crate::connectors::contact_detail_sentence(&held));
+    }
+    if let Some(text) = find_widget(page.upcast_ref(), "contacts-card-text")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let card = held
+            .detail
+            .as_ref()
+            .map(contact_card_text)
+            .unwrap_or_default();
+        text.set_label(&card);
+        text.set_visible(!card.is_empty());
+    }
+    let Some(list) = named_list(page, "contacts-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if held.rows.is_empty() {
+        let note = if held.busy {
+            "Reading the address books…"
+        } else if !held.linked {
+            "No address book linked yet."
+        } else if held.error.is_some() {
+            "Nothing to show: the contacts read did not answer."
+        } else if !held.loaded {
+            "Press Connect to read the address books."
+        } else if held.books.is_empty() {
+            "The service named no address books on this account."
+        } else {
+            "No contacts in these address books."
+        };
+        empty_note(&list, note);
+        return true;
+    }
+    for row in &held.rows {
+        let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let name = gtk4::Label::new(Some(&row.name));
+        name.set_halign(gtk4::Align::Start);
+        name.set_wrap(true);
+        line.append(&name);
+        let meta = gtk4::Label::new(Some(&if row.organization.is_empty() {
+            row.email.clone()
+        } else {
+            format!("{} · {}", row.organization, row.email)
+        }));
+        meta.set_halign(gtk4::Align::Start);
+        meta.add_css_class("dim-label");
+        line.append(&meta);
+        // A row opens its own card: the fetch runs on the worker, so the row
+        // press itself performs no network work.
+        let button = gtk4::Button::new();
+        button.add_css_class("flat");
+        button.set_halign(gtk4::Align::Fill);
+        button.set_child(Some(&line));
+        let href = row.href.clone();
+        let ctx_for_row = ctx.clone();
+        let page_for_row = page.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(page) = page_for_row.upgrade() else {
+                return;
+            };
+            do_contacts_open(&ctx_for_row, &page, href.clone());
+        });
+        let wrap = gtk4::ListBoxRow::new();
+        wrap.set_child(Some(&button));
+        list.append(&wrap);
+    }
+    true
+}
+
+/// The note id the Notes editor was last filled from. A repaint rewrites the
+/// editor only when the selection changed, so an unrelated paint never
+/// overwrites what the reader is typing.
+static NOTES_EDITOR_ID: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Whether this process has already started the notes page's own first read.
+static NOTES_AUTO_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn notes_editor_id() -> Option<u64> {
+    NOTES_EDITOR_ID.lock().ok().and_then(|id| *id)
+}
+
+fn set_notes_editor_id(id: Option<u64>) {
+    if let Ok(mut slot) = NOTES_EDITOR_ID.lock() {
+        *slot = id;
+    }
+}
+
+/// A multi-line connector field's text.
+fn connector_body_text(page: &gtk4::Box, name: &str) -> String {
+    find_widget(page.upcast_ref(), name)
+        .and_then(|widget| widget.downcast::<gtk4::TextView>().ok())
+        .map(|view| {
+            let buffer = view.buffer();
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn set_connector_body_text(page: &gtk4::Box, name: &str, text: &str) {
+    if let Some(view) = find_widget(page.upcast_ref(), name)
+        .and_then(|widget| widget.downcast::<gtk4::TextView>().ok())
+    {
+        view.buffer().set_text(text);
+    }
+}
+
+/// Start a new note: the editor is cleared and nothing is selected, so the
+/// next save writes a new note instead of replacing one.
+fn do_notes_new(ctx: &Ctx, page: &gtk4::Box) {
+    if let Some(entry) = find_widget(page.upcast_ref(), "notes-title")
+        .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+    {
+        entry.set_text("");
+        entry.grab_focus();
+    }
+    set_connector_body_text(page, "notes-body-view", "");
+    set_notes_editor_id(None);
+    crate::connectors::clear_note_selection();
+    fill_notes(ctx, page);
+}
+
+/// Save the editor: it replaces the selected note, or writes a new one when
+/// nothing is selected. The store's own validator decides what a note is.
+fn do_notes_save(ctx: &Ctx, page: &gtk4::Box) {
+    let title = connector_text(page, "notes-title");
+    let body = connector_body_text(page, "notes-body-view");
+    let selected = crate::connectors::notes_snapshot()
+        .selected
+        .map(|note| note.id);
+    let mut held = crate::connectors::notes_snapshot();
+    held.busy = true;
+    held.error = None;
+    held.open_error = None;
+    crate::connectors::notes_cache(held);
+    fill_notes(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        move || match selected {
+            Some(id) => {
+                crate::connectors::edit_note(id, &title, &body);
+            }
+            None => {
+                crate::connectors::create_note(&title, &body);
+            }
+        },
+        fill_notes,
+    );
+}
+
+/// Delete the selected note, in two presses: the first arms the row and the
+/// second one removes it. The worker never sees an unarmed id.
+fn do_notes_delete(ctx: &Ctx, page: &gtk4::Box) {
+    let held = crate::connectors::notes_snapshot();
+    let Some(id) = held.selected.as_ref().map(|note| note.id) else {
+        let mut held = held;
+        held.open_error = Some("Choose a note first: there is nothing to delete.".to_owned());
+        crate::connectors::notes_cache(held);
+        fill_notes(ctx, page);
+        return;
+    };
+    if held.armed_delete != Some(id) {
+        crate::connectors::arm_note_delete(id);
+        fill_notes(ctx, page);
+        return;
+    }
+    let mut held = crate::connectors::notes_snapshot();
+    held.busy = true;
+    crate::connectors::notes_cache(held);
+    fill_notes(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        move || {
+            crate::connectors::delete_note(id);
+        },
+        fill_notes,
+    );
+}
+
+/// Open one note: a worker read of the same file the page wrote.
+fn do_notes_open(ctx: &Ctx, page: &gtk4::Box, id: u64) {
+    let mut held = crate::connectors::notes_snapshot();
+    held.opening = true;
+    held.open_error = None;
+    held.armed_delete = None;
+    crate::connectors::notes_cache(held);
+    fill_notes(ctx, page);
+    connector_work(
+        ctx,
+        page,
+        move || {
+            crate::connectors::open_note(id);
+        },
+        fill_notes,
+    );
+}
+
+/// Paint the notes page: the one sentence, the rows the store answered with,
+/// the selected note's fields, and the editor kept in step with the selection.
+fn fill_notes(ctx: &Ctx, page: &gtk4::Box) -> bool {
+    let held = crate::connectors::notes_snapshot();
+    // Opening the page in a fresh process has read nothing yet. Start the
+    // store read here, once, so the page shows the notebook rather than an
+    // unread state -- and so a store failure reaches the sentence and the
+    // list instead of waiting for a press the reader may never make.
+    if !held.loaded
+        && !held.busy
+        && held.error.is_none()
+        && !NOTES_AUTO_READ.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        let mut busy = held;
+        busy.busy = true;
+        crate::connectors::notes_cache(busy);
+        connector_work(
+            ctx,
+            page,
+            || {
+                crate::connectors::read_notes();
+            },
+            fill_notes,
+        );
+        return true;
+    }
+    let held = crate::connectors::notes_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "notes-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_label(&crate::connectors::notes_sentence(&held));
+    }
+    if let Some(head) = find_widget(page.upcast_ref(), "notes-detail-head")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        head.set_label(&crate::connectors::note_detail_sentence(&held));
+    }
+    if let Some(title) = find_widget(page.upcast_ref(), "notes-note-title")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let text = held
+            .selected
+            .as_ref()
+            .map(|note| note.title.clone())
+            .unwrap_or_default();
+        title.set_label(&text);
+        title.set_visible(!text.is_empty());
+    }
+    if let Some(body) = find_widget(page.upcast_ref(), "notes-note-body")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let text = held
+            .selected
+            .as_ref()
+            .map(|note| note.body.clone())
+            .unwrap_or_default();
+        body.set_label(&text);
+        body.set_visible(!text.is_empty());
+    }
+    // The editor follows the selection only when it changed; a repaint from an
+    // arm press or a read does not discard the reader's typing.
+    let selected_id = held.selected.as_ref().map(|note| note.id);
+    if notes_editor_id() != selected_id {
+        if let Some(note) = &held.selected {
+            if let Some(entry) = find_widget(page.upcast_ref(), "notes-title")
+                .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+            {
+                entry.set_text(&note.title);
+            }
+            set_connector_body_text(page, "notes-body-view", &note.body);
+        }
+        set_notes_editor_id(selected_id);
+    }
+    let Some(list) = named_list(page, "notes-list") else {
+        return true;
+    };
+    clear_list(&list);
+    if held.rows.is_empty() {
+        let note = if held.busy {
+            "Reading your notes…"
+        } else if held.error.is_some() {
+            "Nothing to show: the notes read did not answer."
+        } else if !held.loaded {
+            "No notes read yet."
+        } else {
+            "No notes yet. Write the first one above."
+        };
+        empty_note(&list, note);
+        return true;
+    }
+    for row in &held.rows {
+        let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let name = gtk4::Label::new(Some(&row.title));
+        name.set_halign(gtk4::Align::Start);
+        name.set_wrap(true);
+        line.append(&name);
+        let preview = if row.preview.is_empty() {
+            format!("{} · empty", row.updated)
+        } else {
+            format!("{} · {}", row.updated, row.preview)
+        };
+        let meta = gtk4::Label::new(Some(&preview));
+        meta.set_halign(gtk4::Align::Start);
+        meta.add_css_class("dim-label");
+        line.append(&meta);
+        // A row opens its own note from the worker, and the open does the
+        // disk read; the press itself does no I/O.
+        let button = gtk4::Button::new();
+        button.add_css_class("flat");
+        button.set_halign(gtk4::Align::Fill);
+        button.set_child(Some(&line));
+        let id = row.id;
+        let ctx_for_row = ctx.clone();
+        let page_for_row = page.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(page) = page_for_row.upgrade() else {
+                return;
+            };
+            do_notes_open(&ctx_for_row, &page, id);
+        });
+        let wrap = gtk4::ListBoxRow::new();
+        wrap.set_child(Some(&button));
+        list.append(&wrap);
+    }
+    true
+}
+
 /// One granted folder on the local host page, worded by the native row's own
 /// helper so the two lists cannot describe a grant differently.
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -4223,6 +7657,9 @@ pub(crate) struct HeldSettings {
     pub link: LinkView,
     pub updates: UpdatesView,
     pub policy: PolicyView,
+    /// The voice picker's held inventory: read-only, so the page names voices
+    /// without ever selecting one.
+    pub voices: HeldVoices,
 }
 
 thread_local! {
@@ -4274,6 +7711,7 @@ pub(crate) fn settings_snapshot() -> HeldSettings {
         link,
         updates,
         policy: SETTINGS_POLICY.with(|store| store.borrow().clone()),
+        voices: voices_snapshot(),
     }
 }
 
@@ -4399,6 +7837,7 @@ pub(crate) struct FeedCard {
 pub(crate) struct HeldFeed {
     pub cards: Vec<FeedCard>,
     pub prompt: String,
+    pub prompt_id: String,
     pub status: String,
     pub total: u64,
     pub loaded: bool,
@@ -4421,6 +7860,7 @@ pub(crate) fn feed_snapshot() -> HeldFeed {
 /// The prompt and the generation line travel with the cards, as they do on
 /// the native page.
 pub(crate) fn feed_cache(held: HeldFeed) {
+    FEED_PROMPT_ID.with(|slot| *slot.borrow_mut() = held.prompt_id.clone());
     FEED_STORE.with(|store| *store.borrow_mut() = held);
 }
 
@@ -4473,6 +7913,11 @@ pub(crate) fn held_feed_from(
             .feed_prompt
             .as_ref()
             .and_then(|prompt| prompt.text.clone())
+            .unwrap_or_default(),
+        prompt_id: listing
+            .feed_prompt
+            .as_ref()
+            .map(|prompt| prompt.prompt_id.clone())
             .unwrap_or_default(),
         status: feed_status_line(listing.feed_status.as_ref()).unwrap_or_default(),
         total: listing.total,
@@ -4619,6 +8064,7 @@ fn paint_library(
     // rows they were looking at.
     unshare_forget();
     space_delete_forget();
+    saved_delete_forget();
     clear_list(list);
     while let Some(child) = tabs.first_child() {
         tabs.remove(&child);
@@ -4716,6 +8162,18 @@ fn delete_words(armed: Option<&str>, slug: &str) -> (&'static str, Option<&'stat
     }
 }
 
+/// The saved row's delete press's word and tooltip, on the same one-row rule.
+fn saved_delete_words(armed: Option<&str>, slug: &str) -> (&'static str, Option<&'static str>) {
+    if armed == Some(slug) {
+        (
+            "Confirm remove",
+            Some("Press again to remove this saved space"),
+        )
+    } else {
+        ("Remove saved", None)
+    }
+}
+
 /// Repaint every named arm button in the listing from the app's own arm. A
 /// press is the only thing that moves an arm without a repaint, so each press
 /// calls this; rows name their buttons `<kind>:<slug>` where they are built.
@@ -4753,6 +8211,12 @@ fn sync_arms(
 pub(crate) fn sync_space_arms(list: &gtk4::ListBox) {
     sync_arms(list, "unshare:", unshare_armed(), unshare_words);
     sync_arms(list, "delete:", space_delete_armed(), delete_words);
+    sync_arms(
+        list,
+        "saved-delete:",
+        saved_delete_armed(),
+        saved_delete_words,
+    );
 }
 
 fn space_row(ctx: &Ctx, artifact: &ArtifactSummary, list: &gtk4::ListBox) -> gtk4::ListBoxRow {
@@ -4829,7 +8293,68 @@ fn space_row(ctx: &Ctx, artifact: &ArtifactSummary, list: &gtk4::ListBox) -> gtk
     delete.add_css_class("muse-danger");
     delete.set_valign(gtk4::Align::Start);
     line.append(&delete);
+    let save = gtk4::Button::with_label("Save");
+    save.add_css_class("flat");
+    save.set_valign(gtk4::Align::Start);
+    if let Some(slug) = &artifact.slug {
+        save.set_widget_name(&format!("save:{slug}"));
+    }
+    line.append(&save);
+    let share_status = gtk4::Button::with_label("Share status");
+    share_status.add_css_class("flat");
+    share_status.set_valign(gtk4::Align::Start);
+    if let Some(slug) = &artifact.slug {
+        share_status.set_widget_name(&format!("share-status:{slug}"));
+    }
+    line.append(&share_status);
+    connect_space_share_status(&share_status, ctx, &line, artifact);
+    let share_review = gtk4::Button::with_label("Share review");
+    share_review.add_css_class("flat");
+    share_review.set_valign(gtk4::Align::Start);
+    if let Some(slug) = &artifact.slug {
+        share_review.set_widget_name(&format!("share-review:{slug}"));
+    }
+    line.append(&share_review);
+    connect_space_share_review(&share_review, ctx, &line, artifact);
+    let cvm_render = gtk4::Button::with_label("Preview runtime");
+    cvm_render.add_css_class("flat");
+    cvm_render.set_valign(gtk4::Align::Start);
+    if let Some(slug) = &artifact.slug {
+        cvm_render.set_widget_name(&format!("cvm-render:{slug}"));
+    }
+    line.append(&cvm_render);
+    connect_space_cvm_render(&cvm_render, ctx, &line, artifact);
+    let fix_share = gtk4::Button::with_label("Fix share");
+    fix_share.add_css_class("flat");
+    fix_share.set_valign(gtk4::Align::Start);
+    if let Some(slug) = &artifact.slug {
+        fix_share.set_widget_name(&format!("fix-share:{slug}"));
+    }
+    line.append(&fix_share);
+    connect_space_share_fix(&fix_share, ctx, &line, artifact);
+    // Removing from saved is the saved-space route, not `spaces.delete`:
+    // only a row the listing marked saved wears it, so the two deletes
+    // can never be aimed at each other's space.
+    let saved_delete: Option<gtk4::Button> = artifact.saved_space.then(|| {
+        let (label, tip) = saved_delete_words(saved_delete_armed().as_deref(), slug_row);
+        let button = gtk4::Button::with_label(label);
+        button.set_tooltip_text(tip);
+        if let Some(slug) = &artifact.slug {
+            button.set_widget_name(&format!("saved-delete:{slug}"));
+        }
+        button.add_css_class("flat");
+        button.add_css_class("muse-danger");
+        button.set_valign(gtk4::Align::Start);
+        button
+    });
+    if let Some(button) = saved_delete.as_ref() {
+        line.append(button);
+    }
     connect_space_delete(&delete, ctx, list, &line, artifact);
+    connect_space_save(&save, ctx, &line, artifact);
+    if let Some(button) = saved_delete.as_ref() {
+        connect_space_saved_delete(button, ctx, list, &line, artifact);
+    }
     row.set_child(Some(&line));
     let slug = artifact.slug.clone();
     let name = artifact.title.clone();
@@ -5018,6 +8543,105 @@ fn connect_space_delete(
                 } else {
                     line_for_done.append(&card_note(
                         "The service did not delete it. Nothing changed.",
+                    ));
+                }
+                let _ = chat;
+            },
+        );
+    });
+}
+
+/// Save one space, once. One press, one path-only POST; the row is saved
+/// or the service's refusal is the answer, and the listing read again
+/// after acceptance is what proves the row appeared.
+fn connect_space_save(
+    save: &gtk4::Button,
+    ctx: &Ctx,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    save.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_space_write(SpaceWrite::Save { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let ctx_for_done = ctx.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_save(&slug),
+            move |chat, answer| {
+                let accepted = answer.as_ref().map(|ok| ok.accepted).unwrap_or(false);
+                if accepted {
+                    show(&ctx_for_done, "library");
+                } else {
+                    line_for_done
+                        .append(&card_note("The service did not save it. Nothing changed."));
+                }
+                let _ = chat;
+            },
+        );
+    });
+}
+
+/// Remove one saved space, once, behind the same armed press the other
+/// destructive rows use. Its own arm, spent only by a second press on the
+/// same saved row.
+fn connect_space_saved_delete(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    list: &gtk4::ListBox,
+    line: &gtk4::Box,
+    artifact: &ArtifactSummary,
+) {
+    let ctx = ctx.clone();
+    let line_inner = line.clone();
+    let slug = artifact.slug.clone();
+    let list_inner = list.clone();
+    button.connect_clicked(move |_| {
+        let Some(slug) = slug.clone() else {
+            line_inner.append(&card_note("This space carries no handle."));
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        if !saved_delete_press(&slug) {
+            sync_space_arms(&list_inner);
+            line_inner.append(&card_note(
+                "Removing the saved space is permanent. Press Confirm remove to send it.",
+            ));
+            return;
+        }
+        sync_space_arms(&list_inner);
+        record_space_write(SpaceWrite::SavedDelete { slug: slug.clone() });
+        let Some(client) = chat.client_handle() else {
+            line_inner.append(&card_note("Link your account first."));
+            return;
+        };
+        let line_for_done = line_inner.clone();
+        let ctx_for_done = ctx.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.space_saved_delete(&slug),
+            move |chat, answer| {
+                let accepted = answer.as_ref().map(|ok| ok.accepted).unwrap_or(false);
+                if accepted {
+                    show(&ctx_for_done, "library");
+                } else {
+                    line_for_done.append(&card_note(
+                        "The service did not remove it. Nothing changed.",
                     ));
                 }
                 let _ = chat;
@@ -5787,6 +9411,7 @@ fn append_thread_row(
             let entry = gtk4::Entry::new();
             entry.set_text(&title);
             entry.set_hexpand(true);
+            crate::widget::describe(&entry, "Thread title");
             body.append(&entry);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let cancel = gtk4::Button::with_label("Cancel");
@@ -6033,6 +9658,15 @@ fn fill_settings(ctx: &Ctx, page: &gtk4::Box) -> bool {
     {
         chat.refresh_policy();
     }
+    // The voice inventory is the app's own read, not the page's: a visit
+    // that finds it unread asks once, and the answer repaints this section.
+    if !voices_snapshot().loaded
+        && !voices_snapshot().requested
+        && let Some(chat) = ctx.chat.upgrade()
+    {
+        voices_requested();
+        chat.refresh_voices();
+    }
     let Some(info) = find_widget(page.upcast_ref(), "settings-info")
         .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
     else {
@@ -6047,6 +9681,7 @@ fn fill_settings(ctx: &Ctx, page: &gtk4::Box) -> bool {
         None => info.set_text("No saved link."),
     }
     paint_updates(ctx, Some(page));
+    paint_settings_voices(page);
     // Check on visit when due: the feed read is cheap and the result
     // waits on the settings page instead of interrupting anything.
     if super::update::running_as_appimage()
@@ -6057,6 +9692,36 @@ fn fill_settings(ctx: &Ctx, page: &gtk4::Box) -> bool {
         let _ = do_check(ctx, Some(page));
     }
     true
+}
+
+/// Paint the Settings page's voice section from the held inventory. A picker
+/// names voices; it never selects one, so there is no press here.
+fn paint_settings_voices(page: &gtk4::Box) {
+    SETTINGS_VOICE_PAGE.with(|slot| *slot.borrow_mut() = Some(page.downgrade()));
+    let held = voices_snapshot();
+    let sentence = voices_sentence(&held);
+    if let Some(status) = find_widget(page.upcast_ref(), "settings-voices-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        status.set_text(&sentence);
+    }
+    if let Some(rows) = find_widget(page.upcast_ref(), "settings-voices-rows")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        // The whole inventory stays in the web view; this page names the
+        // current voice and the five the service suggests.
+        let mut lines = Vec::new();
+        if let Some(current) = &held.current {
+            lines.push(format!(
+                "{}: {} ({}, {})",
+                current.voice_name, current.sample_line, current.voice_id, current.source
+            ));
+        }
+        for voice in &held.suggested {
+            lines.push(format!("Suggested: {} ({})", voice.name, voice.id));
+        }
+        rows.set_text(&lines.join("\n"));
+    }
 }
 
 /// The updates section as the Settings page reads it, projected from the same
@@ -7047,6 +10712,13 @@ fn paint_feed_now(
         holder.set_text(text);
         holder.set_visible(!text.is_empty());
     }
+    FEED_PROMPT_ID.with(|slot| {
+        *slot.borrow_mut() = listing
+            .feed_prompt
+            .as_ref()
+            .map(|prompt| prompt.prompt_id.clone())
+            .unwrap_or_default();
+    });
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|span| span.as_secs() as i64)
@@ -7085,7 +10757,7 @@ fn paint_feed_now(
         if graphics && frame {
             live += 1;
         }
-        list.append(&feed_card(
+        let card = feed_card(
             ctx,
             generation,
             index,
@@ -7093,7 +10765,56 @@ fn paint_feed_now(
             now,
             hero.as_deref(),
             graphics && frame && live <= 2,
-        ));
+        );
+        // The same read the search results offer: a held card names its
+        // unit, so the detail is one press away and never needs a search.
+        if let Some(unit_id) = item.id.clone() {
+            let holder = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            holder.append(&card);
+            let read = gtk4::Button::with_label("Read this unit");
+            read.set_has_frame(false);
+            read.set_halign(gtk4::Align::Start);
+            read.set_tooltip_text(Some("Read this unit's detail (read-only)"));
+            let chat = ctx.chat.clone();
+            let read_id = unit_id.clone();
+            read.connect_clicked(move |_| {
+                if let Some(chat) = chat.upgrade() {
+                    // Opening a unit records its seen marker, then reads it.
+                    send_feed_write(
+                        &chat,
+                        FeedWrite::Seen {
+                            unit_id: read_id.clone(),
+                        },
+                    );
+                    chat.load_feed_unit(read_id.clone());
+                }
+            });
+            holder.append(&read);
+            if index > 0 {
+                let up = gtk4::Button::with_label("Move up");
+                up.set_widget_name("feed-move-up");
+                up.set_has_frame(false);
+                up.set_halign(gtk4::Align::Start);
+                up.set_tooltip_text(Some("Move this unit up one place"));
+                let chat = ctx.chat.clone();
+                let unit_id = unit_id.clone();
+                up.connect_clicked(move |_| {
+                    if let Some(chat) = chat.upgrade() {
+                        send_feed_write(
+                            &chat,
+                            FeedWrite::Reorder {
+                                unit_id: unit_id.clone(),
+                                position: index as i64 - 1,
+                            },
+                        );
+                    }
+                });
+                holder.append(&up);
+            }
+            list.append(&holder);
+        } else {
+            list.append(&card);
+        }
     }
     if listing.items.is_empty() {
         let label = gtk4::Label::new(Some("The feed is empty."));
@@ -7345,18 +11066,22 @@ fn open_goal_create_dialog(ctx: &Ctx, anchor: &gtk4::Box, parent: Option<(String
     let name = gtk4::Entry::new();
     name.set_placeholder_text(Some("Goal title"));
     name.set_hexpand(true);
+    crate::widget::describe(&name, "Goal title");
     body.append(&name);
     let summary = gtk4::Entry::new();
     summary.set_placeholder_text(Some("One-line summary"));
     summary.set_hexpand(true);
+    crate::widget::describe(&summary, "One-line summary");
     body.append(&summary);
     let description = gtk4::Entry::new();
     description.set_placeholder_text(Some("What done looks like"));
     description.set_hexpand(true);
+    crate::widget::describe(&description, "What done looks like");
     body.append(&description);
     let emoji = gtk4::Entry::new();
     emoji.set_text("🎯");
     emoji.set_hexpand(true);
+    crate::widget::describe(&emoji, "Emoji");
     body.append(&emoji);
     let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let cancel = gtk4::Button::with_label("Cancel");
@@ -7566,6 +11291,7 @@ fn goal_row(ctx: &Ctx, item: &ListingItem, index: usize) -> gtk4::ListBoxRow {
             let entry = gtk4::Entry::new();
             entry.set_text(&title);
             entry.set_hexpand(true);
+            crate::widget::describe(&entry, "Goal title");
             body.append(&entry);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let cancel = gtk4::Button::with_label("Cancel");
@@ -7700,18 +11426,22 @@ fn goal_row(ctx: &Ctx, item: &ListingItem, index: usize) -> gtk4::ListBoxRow {
             let name = gtk4::Entry::new();
             name.set_placeholder_text(Some("Subgoal title"));
             name.set_hexpand(true);
+            crate::widget::describe(&name, "Subgoal title");
             body.append(&name);
             let summary = gtk4::Entry::new();
             summary.set_placeholder_text(Some("One-line summary"));
             summary.set_hexpand(true);
+            crate::widget::describe(&summary, "One-line summary");
             body.append(&summary);
             let description = gtk4::Entry::new();
             description.set_placeholder_text(Some("What done looks like"));
             description.set_hexpand(true);
+            crate::widget::describe(&description, "What done looks like");
             body.append(&description);
             let emoji = gtk4::Entry::new();
             emoji.set_text("🎯");
             emoji.set_hexpand(true);
+            crate::widget::describe(&emoji, "Emoji");
             body.append(&emoji);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let cancel = gtk4::Button::with_label("Cancel");
@@ -8533,6 +12263,1594 @@ fn go_chat(ctx: &Ctx) {
 pub(crate) mod tests {
     use super::*;
 
+    /// The Feed page's unit-detail path, driven through the real widget tree:
+    /// the heading and label stay hidden until a unit is read, a held card's
+    /// "Read this unit" button and a search-result row both start that read,
+    /// a refusal shows both, and a card with no unit id gets no button.
+    ///
+    /// GTK needs a display. The workspace forbids mutating this process's
+    /// environment, so when no display is reachable the check re-runs itself
+    /// in a child process whose DISPLAY points at the first X (or Wayland)
+    /// socket this machine owns; the child runs the assertions. If no display
+    /// can be brought up the check fails with every attempt named.
+    #[test]
+    fn native_feed_unit_detail_is_hidden_until_a_read_and_reachable_from_cards() {
+        const CHILD: &str = "MUSE_FEED_DETAIL_CHECK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            gtk4::init().expect("the child was given a display");
+            feed_unit_detail_widget_assertions();
+            return;
+        }
+        if gtk4::init().is_ok() {
+            feed_unit_detail_widget_assertions();
+            return;
+        }
+        let mut tried: Vec<String> = vec!["the ambient environment".to_owned()];
+        let mut opened = false;
+        for display in 0..10 {
+            if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
+                continue;
+            }
+            match feed_unit_check_child(|command| {
+                command
+                    .env("DISPLAY", format!(":{display}"))
+                    .env("GDK_BACKEND", "x11")
+            }) {
+                Ok(true) => {
+                    opened = true;
+                    break;
+                }
+                Ok(false) => tried.push(format!("X display :{display} (the child check failed)")),
+                Err(error) => tried.push(format!("X display :{display} ({error})")),
+            }
+        }
+        if !opened && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            for display in 0..4 {
+                let name = format!("wayland-{display}");
+                if !std::path::Path::new(&runtime).join(&name).exists() {
+                    continue;
+                }
+                match feed_unit_check_child(|command| {
+                    command
+                        .env("WAYLAND_DISPLAY", &name)
+                        .env("GDK_BACKEND", "wayland")
+                }) {
+                    Ok(true) => {
+                        opened = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        tried.push(format!("Wayland socket {name} (the child check failed)"))
+                    }
+                    Err(error) => tried.push(format!("Wayland socket {name} ({error})")),
+                }
+            }
+        }
+        assert!(
+            opened,
+            "GTK could not be brought up for the Feed page check; tried: {}. \
+             No usable X or Wayland display was reachable from this shell and \
+             the child runs failed. CI supplies one with `xvfb-run`, which \
+             exports DISPLAY before `cargo test`.",
+            tried.join(", ")
+        );
+    }
+
+    /// Run this test again as a child with the display variables `set` gives
+    /// it, so the parent's environment is never mutated. `Ok(true)` means the
+    /// child ran the widget assertions and passed.
+    fn feed_unit_check_child(
+        set: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+    ) -> std::io::Result<bool> {
+        const CHILD: &str = "MUSE_FEED_DETAIL_CHECK_CHILD";
+        const NAME: &str =
+            "pages::tests::native_feed_unit_detail_is_hidden_until_a_read_and_reachable_from_cards";
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
+        command
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1");
+        set(&mut command);
+        Ok(command.status()?.success())
+    }
+
+    /// The assertions themselves, in whichever process owns a GTK display.
+    fn feed_unit_detail_widget_assertions() {
+        eprintln!("muse: feed detail check: driving the real Feed page");
+        feed_unit_cache(HeldFeedUnitDetail::default());
+        feed_search_cache(HeldFeedSearch::default());
+        let chat =
+            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let ctx = Ctx {
+            chat: std::rc::Rc::downgrade(&chat),
+            stack: gtk4::Stack::new(),
+            sidebar: gtk4::ListBox::new(),
+            history: gtk4::ListBox::new(),
+            profile_name: gtk4::Label::new(None),
+            rail: Vec::new(),
+            show_signin: std::rc::Rc::new(|| {}) as std::rc::Rc<dyn Fn()>,
+            updates: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::update::UpdateCheck::default(),
+            )),
+        };
+        show(&ctx, "feed");
+        let page = ctx
+            .stack
+            .child_by_name("feed")
+            .expect("the feed page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the feed page is a box");
+        let heading = find_widget(page.upcast_ref(), "feed-unit-heading").expect("heading exists");
+        let detail = find_widget(page.upcast_ref(), "feed-unit-detail").expect("detail exists");
+        assert!(!heading.is_visible(), "no heading before a read");
+        assert!(!detail.is_visible(), "no detail before a read");
+
+        // Two held cards: one with a unit id, one without. Only the first may
+        // gain a read press.
+        let listing = ServiceListing {
+            total: 2,
+            recognized: 2,
+            skipped: 0,
+            items: vec![
+                ListingItem {
+                    id: Some("d232bf3f-82aa-40e1-92d5-541005e75e56".into()),
+                    title: "A held unit".into(),
+                    body: Some("Plain body".into()),
+                    category: Some("Cybersecurity".into()),
+                    ..Default::default()
+                },
+                ListingItem {
+                    id: None,
+                    title: "A row with no id".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let list = named_list(&page, "feed-list").expect("feed list exists");
+        paint_feed_now(&ctx, &list, None, None, &listing);
+        let reads: Vec<gtk4::Button> = feed_buttons(page.upcast_ref())
+            .into_iter()
+            .filter(|button| button.label().as_deref() == Some("Read this unit"))
+            .collect();
+        assert_eq!(reads.len(), 1, "only the card with a unit id gains a press");
+
+        // Pressing it starts the read; with no account link the answer is a
+        // refusal, and a refusal is a real answer that shows both.
+        reads[0].emit_clicked();
+        assert!(
+            heading.is_visible(),
+            "a refusal is an answer: heading shows"
+        );
+        assert!(detail.is_visible(), "a refusal is an answer: label shows");
+        let refused = detail
+            .clone()
+            .downcast::<gtk4::Label>()
+            .expect("detail is a label");
+        assert!(
+            refused.text().contains("Link your account first"),
+            "the refusal's own words: {}",
+            refused.text()
+        );
+
+        // A read landing paints the projected detail, never markup.
+        let answer = muse_account::FeedUnitAnswer {
+            unit: muse_account::FeedUnitDetail {
+                unit_id: "d232bf3f-82aa-40e1-92d5-541005e75e56".into(),
+                title: "A read unit".into(),
+                kicker: "Keys baked in".into(),
+                body_md: "Plain body".into(),
+                category: "Cybersecurity".into(),
+                edition_local_date: "2026-12-02".into(),
+                why: "you follow Linux".into(),
+                attachment_kind: "hero_image".into(),
+                image_url: "https://example.com/hero.jpg".into(),
+                social_source_name: "Threads".into(),
+                social_source_icon_url: "https://example.com/threads.png".into(),
+                ..Default::default()
+            },
+        };
+        feed_unit_cache(held_feed_unit_from(&answer));
+        repaint_feed_unit();
+        let painted = detail.downcast::<gtk4::Label>().expect("detail is a label");
+        assert!(heading.is_visible());
+        assert!(painted.is_visible());
+        assert!(painted.text().contains("A read unit"), "{}", painted.text());
+        assert!(
+            painted.text().contains("Graphic: hero_image"),
+            "{}",
+            painted.text()
+        );
+        assert!(
+            painted
+                .text()
+                .contains("Image: https://example.com/hero.jpg")
+                && painted.text().contains("Source: Threads"),
+            "the payload's own picture and source reach the page: {}",
+            painted.text()
+        );
+        assert!(
+            !painted.text().contains("<div"),
+            "markup never reaches the page"
+        );
+
+        // The write controls, on the page the app actually opens: each
+        // press emits exactly the request its bridge op takes, and the
+        // two-press controls send once per pair.
+        assert_eq!(
+            take_feed_writes(),
+            vec![FeedWrite::Seen {
+                unit_id: "d232bf3f-82aa-40e1-92d5-541005e75e56".into()
+            }],
+            "opening a unit sends its seen marker once"
+        );
+
+        // A hero unit's picture is a tap target: one press, one tap_image.
+        let image = find_widget(page.upcast_ref(), "feed-unit-image")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the detail offers its image");
+        assert!(image.is_visible(), "a hero unit shows the image press");
+        image.emit_clicked();
+        assert_eq!(
+            take_feed_writes(),
+            vec![FeedWrite::Tap {
+                unit_id: "d232bf3f-82aa-40e1-92d5-541005e75e56".into(),
+                kind: "tap_image".into()
+            }],
+            "the image press sends tap_image for the unit being read"
+        );
+
+        // Regenerate: the first press only arms, the second sends once.
+        let regenerate = find_widget(page.upcast_ref(), "feed-regenerate")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the head row offers Regenerate");
+        regenerate.emit_clicked();
+        assert!(
+            take_feed_writes().is_empty(),
+            "the first Regenerate press only arms"
+        );
+        regenerate.emit_clicked();
+        assert_eq!(
+            take_feed_writes(),
+            vec![FeedWrite::Regenerate],
+            "one regenerate per two presses"
+        );
+        regenerate.emit_clicked();
+        assert!(
+            take_feed_writes().is_empty(),
+            "the next press arms again instead of sending"
+        );
+
+        // Delete prompt: same arm, and it names the prompt read's own id.
+        feed_cache(HeldFeed {
+            prompt_id: "prompt-1".into(),
+            ..Default::default()
+        });
+        let delete = find_widget(page.upcast_ref(), "feed-prompt-delete")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the prompt card offers Delete prompt");
+        delete.emit_clicked();
+        assert!(
+            take_feed_writes().is_empty(),
+            "the first delete press only arms"
+        );
+        delete.emit_clicked();
+        assert_eq!(
+            take_feed_writes(),
+            vec![FeedWrite::DeletePrompt {
+                prompt_id: "prompt-1".into()
+            }],
+            "one prompt delete per two presses, naming the held id"
+        );
+
+        // Reorder: only cards after the first move up, one request each.
+        let pair = ServiceListing {
+            total: 2,
+            items: vec![
+                ListingItem {
+                    id: Some("u-1".into()),
+                    title: "First".into(),
+                    ..Default::default()
+                },
+                ListingItem {
+                    id: Some("u-2".into()),
+                    title: "Second".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        paint_feed_now(&ctx, &list, None, None, &pair);
+        let ups: Vec<gtk4::Button> = feed_buttons(page.upcast_ref())
+            .into_iter()
+            .filter(|button| button.label().as_deref() == Some("Move up"))
+            .collect();
+        assert_eq!(ups.len(), 1, "only the second card can move up");
+        ups[0].emit_clicked();
+        assert_eq!(
+            take_feed_writes(),
+            vec![FeedWrite::Reorder {
+                unit_id: "u-2".into(),
+                position: 0
+            }],
+            "Move up sends the service's unit_id and the place it moves to"
+        );
+
+        // A search-result row is the other way in: one press starts the read.
+        feed_unit_cache(HeldFeedUnitDetail::default());
+        repaint_feed_unit();
+        assert!(
+            !heading.is_visible() && !painted.is_visible(),
+            "a cleared detail hides both"
+        );
+        feed_search_cache(HeldFeedSearch {
+            query: "unit".into(),
+            units: vec![FeedSearchUnitView {
+                unit_id: "d232bf3f-82aa-40e1-92d5-541005e75e56".into(),
+                title: "A searched unit".into(),
+                ..Default::default()
+            }],
+            requested: true,
+            ..Default::default()
+        });
+        repaint_feed_search();
+        let results = named_list(&page, "feed-search-results").expect("results exist");
+        let row_press: Vec<gtk4::Button> = feed_buttons(results.upcast_ref())
+            .into_iter()
+            .filter(|button| {
+                button
+                    .label()
+                    .is_some_and(|label| label.contains("A searched unit"))
+            })
+            .collect();
+        assert_eq!(row_press.len(), 1, "one press per search row");
+        row_press[0].emit_clicked();
+        assert!(
+            heading.is_visible(),
+            "the row press starts a read (refusal here)"
+        );
+        assert!(painted.is_visible());
+
+        // Leave the shared stores as a fresh process would find them.
+        feed_unit_cache(HeldFeedUnitDetail::default());
+        feed_search_cache(HeldFeedSearch::default());
+    }
+
+    /// Every button under `root`, in tree order.
+    fn feed_buttons(root: &gtk4::Widget) -> Vec<gtk4::Button> {
+        let mut found = Vec::new();
+        if let Some(button) = root.downcast_ref::<gtk4::Button>() {
+            found.push(button.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(current) = child {
+            found.extend(feed_buttons(&current));
+            child = current.next_sibling();
+        }
+        found
+    }
+
+    /// The Library page's space writes, driven the way the app drives them:
+    /// the real page paints two space rows (one owned, one saved) and each
+    /// press emits exactly the request its bridge op takes -- one per press
+    /// for Save, one per armed pair for Remove saved, and neither write's
+    /// arm is spent by the other.
+    #[test]
+    fn native_library_space_writes_are_single_shot_and_armed() {
+        const CHILD: &str = "MUSE_LIBRARY_WRITE_CHECK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            gtk4::init().expect("the child was given a display");
+            library_space_write_widget_assertions();
+            return;
+        }
+        // Never initialize GTK in this process: the Feed check owns that
+        // initialization on its own thread, and gtk4 refuses a second one.
+        // Every attempt here is a fresh child process.
+        let mut tried: Vec<String> = Vec::new();
+        let mut opened = false;
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match library_write_check_child(|command| command) {
+                Ok(true) => opened = true,
+                Ok(false) => {
+                    tried.push("the ambient environment (the child check failed)".to_owned())
+                }
+                Err(error) => tried.push(format!("the ambient environment ({error})")),
+            }
+        }
+        for display in 0..10 {
+            if opened {
+                break;
+            }
+            if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
+                continue;
+            }
+            match library_write_check_child(|command| {
+                command
+                    .env("DISPLAY", format!(":{display}"))
+                    .env("GDK_BACKEND", "x11")
+            }) {
+                Ok(true) => {
+                    opened = true;
+                    break;
+                }
+                Ok(false) => tried.push(format!("X display :{display} (the child check failed)")),
+                Err(error) => tried.push(format!("X display :{display} ({error})")),
+            }
+        }
+        if !opened && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            for display in 0..4 {
+                let name = format!("wayland-{display}");
+                if !std::path::Path::new(&runtime).join(&name).exists() {
+                    continue;
+                }
+                match library_write_check_child(|command| {
+                    command
+                        .env("WAYLAND_DISPLAY", &name)
+                        .env("GDK_BACKEND", "wayland")
+                }) {
+                    Ok(true) => {
+                        opened = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        tried.push(format!("Wayland socket {name} (the child check failed)"))
+                    }
+                    Err(error) => tried.push(format!("Wayland socket {name} ({error})")),
+                }
+            }
+        }
+        assert!(
+            opened,
+            "GTK could not be brought up for the Library page check; tried: {}. \
+             No usable X or Wayland display was reachable from this shell and \
+             the child runs failed. CI supplies one with `xvfb-run`, which \
+             exports DISPLAY before `cargo test`.",
+            tried.join(", ")
+        );
+    }
+
+    fn library_write_check_child(
+        set: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+    ) -> std::io::Result<bool> {
+        const CHILD: &str = "MUSE_LIBRARY_WRITE_CHECK_CHILD";
+        const NAME: &str = "pages::tests::native_library_space_writes_are_single_shot_and_armed";
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
+        command
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            // A display this process may not use must not print a failed
+            // result into the parent's log: the parent is the check, and
+            // its `tried` list already says which display refused.
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        set(&mut command);
+        Ok(command.status()?.success())
+    }
+
+    fn library_space_write_widget_assertions() {
+        eprintln!("muse: library space write check: driving the real Library page");
+        // A fresh process's stores, so a prior check cannot colour this one.
+        let _ = take_space_writes();
+        let _ = take_space_reads();
+        let chat =
+            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let ctx = Ctx {
+            chat: std::rc::Rc::downgrade(&chat),
+            stack: gtk4::Stack::new(),
+            sidebar: gtk4::ListBox::new(),
+            history: gtk4::ListBox::new(),
+            profile_name: gtk4::Label::new(None),
+            rail: Vec::new(),
+            show_signin: std::rc::Rc::new(|| {}) as std::rc::Rc<dyn Fn()>,
+            updates: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::update::UpdateCheck::default(),
+            )),
+        };
+        show(&ctx, "library");
+        let page = ctx
+            .stack
+            .child_by_name("library")
+            .expect("the library page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the library page is a box");
+        let list = named_list(&page, "library-list").expect("library list exists");
+        let tabs = find_widget(page.upcast_ref(), "library-tabs")
+            .and_then(|widget| widget.downcast::<gtk4::Box>().ok())
+            .expect("library tabs exist");
+        let entry = find_widget(page.upcast_ref(), "library-search")
+            .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+            .expect("library search exists");
+        let artifacts = vec![
+            ArtifactSummary {
+                artifact_ref: "space:owned-space".into(),
+                title: "An owned space".into(),
+                target_kind: Some("space".into()),
+                slug: Some("owned-space".into()),
+                can_share: true,
+                ..Default::default()
+            },
+            ArtifactSummary {
+                artifact_ref: "space:saved-space".into(),
+                title: "A saved space".into(),
+                target_kind: Some("space".into()),
+                slug: Some("saved-space".into()),
+                saved_space: true,
+                ..Default::default()
+            },
+        ];
+        paint_library(&ctx, &list, &tabs, &entry, &artifacts, "All", "");
+
+        let save_owned = find_widget(page.upcast_ref(), "save:owned-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the owned space offers Save");
+        let save_saved = find_widget(page.upcast_ref(), "save:saved-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the saved space also offers Save");
+        assert!(
+            find_widget(page.upcast_ref(), "saved-delete:owned-space").is_none(),
+            "an owned row never wears the saved-space delete"
+        );
+        let remove = find_widget(page.upcast_ref(), "saved-delete:saved-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the saved row offers Remove saved");
+        assert_eq!(remove.label().as_deref(), Some("Remove saved"));
+
+        // Save: one press, one request -- never two, and the same press
+        // repeated sends again rather than arming anything.
+        save_owned.emit_clicked();
+        assert_eq!(
+            take_space_writes(),
+            vec![SpaceWrite::Save {
+                slug: "owned-space".into()
+            }],
+            "one Save press sends one space_save"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "the recorded request is not replayed"
+        );
+        save_saved.emit_clicked();
+        assert_eq!(
+            take_space_writes(),
+            vec![SpaceWrite::Save {
+                slug: "saved-space".into()
+            }],
+            "Save names the row's own slug"
+        );
+
+        // Share status: a read, one request per press, never an arm and
+        // never a write.
+        let status = find_widget(page.upcast_ref(), "share-status:owned-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the owned space offers Share status");
+        status.emit_clicked();
+        assert_eq!(
+            take_space_reads(),
+            vec![SpaceRead::ShareStatus {
+                slug: "owned-space".into()
+            }],
+            "one Share status press reads that space once"
+        );
+        assert!(
+            take_space_reads().is_empty(),
+            "the recorded read is not replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "Share status is a read and sends no write"
+        );
+        status.emit_clicked();
+        assert_eq!(
+            take_space_reads(),
+            vec![SpaceRead::ShareStatus {
+                slug: "owned-space".into()
+            }],
+            "every press is its own read, with no arm in between"
+        );
+
+        // Share review: the other read, one request per press.
+        let review = find_widget(page.upcast_ref(), "share-review:owned-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the owned space offers Share review");
+        review.emit_clicked();
+        assert_eq!(
+            take_space_reads(),
+            vec![SpaceRead::ShareReview {
+                slug: "owned-space".into()
+            }],
+            "one Share review press reads that space once"
+        );
+        assert!(
+            take_space_reads().is_empty(),
+            "the recorded review is not replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "Share review is a read and sends no write"
+        );
+
+        // Runtime render: a read of the space's own page, once per press.
+        let render = find_widget(page.upcast_ref(), "cvm-render:owned-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the owned space offers Preview runtime");
+        render.emit_clicked();
+        assert_eq!(
+            take_space_reads(),
+            vec![SpaceRead::CvmRender {
+                slug: "owned-space".into()
+            }],
+            "one Preview runtime press renders that space once"
+        );
+        assert!(
+            take_space_reads().is_empty(),
+            "the recorded render is not replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "Preview runtime is a read and sends no write"
+        );
+
+        // Fix share: a write, one request per press, never replayed.
+        let fix = find_widget(page.upcast_ref(), "fix-share:owned-space")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the owned space offers Fix share");
+        fix.emit_clicked();
+        assert_eq!(
+            take_space_writes(),
+            vec![SpaceWrite::FixShare {
+                slug: "owned-space".into()
+            }],
+            "one Fix share press sends one space_share_fix"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "the recorded repair is not replayed"
+        );
+        assert!(
+            take_space_reads().is_empty(),
+            "Fix share is a write and sends no read"
+        );
+
+        // Remove saved: the first press only arms, the second sends once.
+        remove.emit_clicked();
+        assert!(
+            take_space_writes().is_empty(),
+            "the first Remove saved press only arms"
+        );
+        assert_eq!(
+            remove.label().as_deref(),
+            Some("Confirm remove"),
+            "the armed row says so"
+        );
+        // A Save press in between must not spend the armed delete.
+        save_owned.emit_clicked();
+        assert_eq!(
+            take_space_writes(),
+            vec![SpaceWrite::Save {
+                slug: "owned-space".into()
+            }],
+            "Save neither confirms nor cancels the armed saved delete"
+        );
+        remove.emit_clicked();
+        assert_eq!(
+            take_space_writes(),
+            vec![SpaceWrite::SavedDelete {
+                slug: "saved-space".into()
+            }],
+            "one Remove saved per two presses, naming the saved row"
+        );
+        assert_eq!(remove.label().as_deref(), Some("Remove saved"));
+        remove.emit_clicked();
+        assert!(
+            take_space_writes().is_empty(),
+            "the next press arms again instead of sending"
+        );
+
+        // Leave the shared arm and list as a fresh process would find them.
+        saved_delete_forget();
+        clear_list(&list);
+
+        // The account signals: one press, one read each, no write.
+        let _ = take_signal_reads();
+        show(&ctx, "connectors");
+        let connectors_page = ctx
+            .stack
+            .child_by_name("connectors")
+            .expect("the connectors page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the connectors page is a box");
+        let channels_read = find_widget(connectors_page.upcast_ref(), "connectors-channels-read")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the connectors page offers Channel status");
+        channels_read.emit_clicked();
+        assert_eq!(
+            take_signal_reads(),
+            vec![SignalRead::Channels],
+            "one Channel status press sends one channels_status read"
+        );
+        assert!(
+            take_signal_reads().is_empty(),
+            "the recorded channel read is not replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "Channel status is a read and sends no write"
+        );
+
+        show(&ctx, "settings");
+        let settings_page = ctx
+            .stack
+            .child_by_name("settings")
+            .expect("the settings page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the settings page is a box");
+        let invite_read = find_widget(settings_page.upcast_ref(), "settings-invite-read")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Invite badge");
+        let training_read = find_widget(settings_page.upcast_ref(), "settings-training-read")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Training preference");
+        invite_read.emit_clicked();
+        assert_eq!(
+            take_signal_reads(),
+            vec![SignalRead::InviteBadge],
+            "one Invite badge press sends one invite_badge read"
+        );
+        training_read.emit_clicked();
+        assert_eq!(
+            take_signal_reads(),
+            vec![SignalRead::Training],
+            "one Training preference press sends one product_improvements read"
+        );
+        assert!(
+            take_signal_reads().is_empty(),
+            "neither recorded settings read is replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "both settings signals are reads and send no write"
+        );
+
+        // The onboarding and chat-state reads: one press, one read each.
+        let onboarding_reads = [
+            (
+                "settings-onboarding-state-read",
+                SignalRead::OnboardingState,
+            ),
+            (
+                "settings-onboarding-identity-read",
+                SignalRead::OnboardingIdentity,
+            ),
+            (
+                "settings-onboarding-questions-read",
+                SignalRead::OnboardingQuestions,
+            ),
+            (
+                "settings-onboarding-tasks-read",
+                SignalRead::OnboardingTasks,
+            ),
+            (
+                "settings-onboarding-variants-read",
+                SignalRead::OnboardingVariants,
+            ),
+            ("settings-chat-themes-read", SignalRead::ChatThemes),
+            ("settings-chat-unread-read", SignalRead::ChatUnread),
+        ];
+        for (name, expected) in onboarding_reads {
+            let button = find_widget(settings_page.upcast_ref(), name)
+                .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                .unwrap_or_else(|| panic!("settings offers {name}"));
+            button.emit_clicked();
+            assert_eq!(
+                take_signal_reads(),
+                vec![expected],
+                "one press of {name} sends exactly one {expected:?} read"
+            );
+            assert!(
+                take_signal_reads().is_empty(),
+                "the {expected:?} read is not replayed"
+            );
+        }
+        let billing_read = find_widget(settings_page.upcast_ref(), "settings-billing-read")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Plan and billing");
+        billing_read.emit_clicked();
+        assert_eq!(
+            take_signal_reads(),
+            vec![SignalRead::Billing],
+            "one Plan and billing press sends one billing read"
+        );
+        assert!(
+            take_signal_reads().is_empty(),
+            "the billing read is not replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "every onboarding and chat-state read leaves the write log empty"
+        );
+
+        // The three authorized Settings writes: one press, one write each.
+        let _ = take_settings_writes();
+        let theme_set = find_widget(settings_page.upcast_ref(), "settings-theme-set")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Set theme");
+        theme_set.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::Theme {
+                theme_id: "default".into()
+            }],
+            "one Set theme press sends one chat_theme_set with the typed id"
+        );
+        assert!(
+            take_settings_writes().is_empty(),
+            "the theme write is not replayed"
+        );
+        let badge_seen = find_widget(settings_page.upcast_ref(), "settings-badge-seen")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Mark badge seen");
+        badge_seen.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::BadgeSeen { badge_version: 0 }],
+            "one Mark badge seen press sends one invite_badge_seen with the typed version"
+        );
+        let training_save = find_widget(settings_page.upcast_ref(), "settings-training-save")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Save training");
+        training_save.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::Training {
+                training_enabled: false
+            }],
+            "one Save training press sends one product_training_set with the switch state"
+        );
+        assert!(
+            take_settings_writes().is_empty(),
+            "neither badge nor training write is replayed"
+        );
+        let system_read = find_widget(settings_page.upcast_ref(), "settings-system-read")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Read selected route");
+        system_read.emit_clicked();
+        assert_eq!(
+            take_signal_reads(),
+            vec![SignalRead::System("chat.history")],
+            "one system read press sends exactly one whitelisted route"
+        );
+        assert!(
+            take_signal_reads().is_empty(),
+            "the system read is not replayed"
+        );
+        // The controls are grouped: reads, maintenance, destructive.
+        let section = |name: &str| {
+            find_widget(settings_page.upcast_ref(), name)
+                .and_then(|widget| widget.downcast::<gtk4::Box>().ok())
+                .unwrap_or_else(|| panic!("settings has a {name} section"))
+        };
+        let reads_section = section("settings-reads");
+        let maintenance_section = section("settings-maintenance");
+        let destructive_section = section("settings-destructive");
+        let inside = |control: &gtk4::Widget, section: &gtk4::Box| {
+            let mut cursor = control.parent();
+            while let Some(node) = cursor {
+                if node == *section.upcast_ref::<gtk4::Widget>() {
+                    return true;
+                }
+                cursor = node.parent();
+            }
+            false
+        };
+        for (name, expected) in [
+            ("settings-onboarding-state-read", &reads_section),
+            ("settings-system-read", &reads_section),
+            ("settings-theme-set", &maintenance_section),
+            ("settings-memory-consolidate", &maintenance_section),
+            ("settings-ideas-reset", &destructive_section),
+            ("settings-onboarding-reset", &destructive_section),
+        ] {
+            let control = find_widget(settings_page.upcast_ref(), name)
+                .unwrap_or_else(|| panic!("settings offers {name}"));
+            assert!(
+                inside(&control, expected),
+                "{name} sits in its group's section"
+            );
+        }
+
+        // Two armed destructive controls: first press arms, second sends.
+        let ideas_reset = find_widget(settings_page.upcast_ref(), "settings-ideas-reset")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Reset ideas");
+        ideas_reset.emit_clicked();
+        assert!(
+            take_settings_writes().is_empty(),
+            "the first Reset ideas press only arms"
+        );
+        ideas_reset.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::IdeasReset],
+            "the second Reset ideas press sends exactly one ideas_reset"
+        );
+        assert!(
+            take_settings_writes().is_empty(),
+            "the ideas reset is not replayed"
+        );
+        let onboarding_reset = find_widget(settings_page.upcast_ref(), "settings-onboarding-reset")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Restart onboarding");
+        onboarding_reset.emit_clicked();
+        assert!(
+            take_settings_writes().is_empty(),
+            "the first Restart onboarding press only arms"
+        );
+        onboarding_reset.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::OnboardingReset],
+            "the second Restart onboarding press sends exactly one onboarding_reset"
+        );
+        let onboarding_complete =
+            find_widget(settings_page.upcast_ref(), "settings-onboarding-complete")
+                .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                .expect("settings offers Finish onboarding");
+        onboarding_complete.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::OnboardingComplete],
+            "one Finish onboarding press sends exactly one onboarding_complete"
+        );
+        let memory_consolidate =
+            find_widget(settings_page.upcast_ref(), "settings-memory-consolidate")
+                .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                .expect("settings offers Consolidate memory");
+        memory_consolidate.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::MemoryConsolidate],
+            "one Consolidate memory press sends exactly one memory_consolidate"
+        );
+        let memory_reindex = find_widget(settings_page.upcast_ref(), "settings-memory-reindex")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("settings offers Reindex memory");
+        memory_reindex.emit_clicked();
+        assert_eq!(
+            take_settings_writes(),
+            vec![SettingsWrite::MemoryReindex],
+            "one Reindex memory press sends exactly one memory_reindex"
+        );
+        assert!(
+            take_settings_writes().is_empty(),
+            "neither memory request is replayed"
+        );
+        assert!(
+            take_space_writes().is_empty(),
+            "the Settings writes stay Settings writes"
+        );
+    }
+
+    /// The Connectors page's disconnect, driven the way the app drives it:
+    /// the real page paints two connector rows and the Disconnect press only
+    /// sends on the second press of the same row, never twice, and arming one
+    /// row moves the arm rather than confirming another.
+    #[test]
+    fn native_connectors_disconnect_is_armed_and_single_shot() {
+        const CHILD: &str = "MUSE_CONNECTOR_WRITE_CHECK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            gtk4::init().expect("the child was given a display");
+            connector_disconnect_widget_assertions();
+            return;
+        }
+        // Never initialize GTK in this process: the Feed check owns that
+        // initialization on its own thread, and gtk4 refuses a second one.
+        let mut tried: Vec<String> = Vec::new();
+        let mut opened = false;
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match connector_write_check_child(|command| command) {
+                Ok(true) => opened = true,
+                Ok(false) => {
+                    tried.push("the ambient environment (the child check failed)".to_owned())
+                }
+                Err(error) => tried.push(format!("the ambient environment ({error})")),
+            }
+        }
+        for display in 0..10 {
+            if opened {
+                break;
+            }
+            if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
+                continue;
+            }
+            match connector_write_check_child(|command| {
+                command
+                    .env("DISPLAY", format!(":{display}"))
+                    .env("GDK_BACKEND", "x11")
+            }) {
+                Ok(true) => opened = true,
+                Ok(false) => tried.push(format!("X display :{display} (the child check failed)")),
+                Err(error) => tried.push(format!("X display :{display} ({error})")),
+            }
+        }
+        if !opened && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            for display in 0..4 {
+                let name = format!("wayland-{display}");
+                if !std::path::Path::new(&runtime).join(&name).exists() {
+                    continue;
+                }
+                match connector_write_check_child(|command| {
+                    command
+                        .env("WAYLAND_DISPLAY", &name)
+                        .env("GDK_BACKEND", "wayland")
+                }) {
+                    Ok(true) => opened = true,
+                    Ok(false) => {
+                        tried.push(format!("Wayland socket {name} (the child check failed)"))
+                    }
+                    Err(error) => tried.push(format!("Wayland socket {name} ({error})")),
+                }
+            }
+        }
+        assert!(
+            opened,
+            "GTK could not be brought up for the Connectors page check; tried: {}. \
+             No usable X or Wayland display was reachable from this shell and \
+             the child runs failed. CI supplies one with `xvfb-run`, which \
+             exports DISPLAY before `cargo test`.",
+            tried.join(", ")
+        );
+    }
+
+    fn connector_write_check_child(
+        set: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+    ) -> std::io::Result<bool> {
+        const CHILD: &str = "MUSE_CONNECTOR_WRITE_CHECK_CHILD";
+        const NAME: &str = "pages::tests::native_connectors_disconnect_is_armed_and_single_shot";
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
+        command
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        set(&mut command);
+        Ok(command.status()?.success())
+    }
+
+    fn connector_disconnect_widget_assertions() {
+        eprintln!("muse: connector write check: driving the real Connectors page");
+        let _ = take_connector_writes();
+        connectors_cache(HeldConnectors {
+            loaded: true,
+            connectors: vec![
+                ConnectorRowView {
+                    id: "connector-a".into(),
+                    name: "Alpha".into(),
+                    state: "connected".into(),
+                    ..Default::default()
+                },
+                ConnectorRowView {
+                    id: "connector-b".into(),
+                    name: "Beta".into(),
+                    state: "connected".into(),
+                    ..Default::default()
+                },
+            ],
+            custom: vec![CustomConnectorView {
+                name: "custom.acme".into(),
+                hosts: vec!["api.acme.test".into()],
+                schema: "mcp".into(),
+                mode: "stdio".into(),
+                connected: false,
+                disabled: false,
+            }],
+            ..Default::default()
+        });
+        let chat =
+            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let ctx = Ctx {
+            chat: std::rc::Rc::downgrade(&chat),
+            stack: gtk4::Stack::new(),
+            sidebar: gtk4::ListBox::new(),
+            history: gtk4::ListBox::new(),
+            profile_name: gtk4::Label::new(None),
+            rail: Vec::new(),
+            show_signin: std::rc::Rc::new(|| {}) as std::rc::Rc<dyn Fn()>,
+            updates: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::update::UpdateCheck::default(),
+            )),
+        };
+        show(&ctx, "connectors");
+        let page = ctx
+            .stack
+            .child_by_name("connectors")
+            .expect("the connectors page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the connectors page is a box");
+        let disconnect_a = find_widget(page.upcast_ref(), "disconnect:connector-a")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the Alpha row offers Disconnect");
+        let disconnect_b = find_widget(page.upcast_ref(), "disconnect:connector-b")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the Beta row offers Disconnect");
+        assert_eq!(disconnect_a.label().as_deref(), Some("Disconnect"));
+
+        // First press arms only; arming the other row moves the arm there.
+        disconnect_a.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "the first Disconnect press only arms"
+        );
+        assert_eq!(disconnect_a.label().as_deref(), Some("Confirm disconnect"));
+        disconnect_b.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "arming another row sends nothing"
+        );
+        assert_eq!(
+            disconnect_a.label().as_deref(),
+            Some("Disconnect"),
+            "only the armed row wears the confirmation"
+        );
+        assert_eq!(disconnect_b.label().as_deref(), Some("Confirm disconnect"));
+
+        // The second press on the same row sends once, naming its own id.
+        disconnect_b.emit_clicked();
+        assert_eq!(
+            take_connector_writes(),
+            vec![ConnectorWrite::Disconnect {
+                connector_id: "connector-b".into()
+            }],
+            "one connector_disconnect per two presses, naming that connector"
+        );
+        assert!(
+            take_connector_writes().is_empty(),
+            "the recorded request is not replayed"
+        );
+        assert_eq!(disconnect_b.label().as_deref(), Some("Disconnect"));
+        disconnect_b.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "the next press arms again instead of sending"
+        );
+
+        // The custom row's Delete is its own arm: the connector disconnect
+        // arm (currently on Beta) neither confirms nor cancels it.
+        let delete_custom = find_widget(page.upcast_ref(), "delete-custom:custom.acme")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the custom row offers Delete custom");
+        assert_eq!(delete_custom.label().as_deref(), Some("Delete custom"));
+        delete_custom.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "the first custom Delete press only arms"
+        );
+        assert_eq!(delete_custom.label().as_deref(), Some("Confirm delete"));
+        disconnect_a.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "arming a connector row sends nothing here either"
+        );
+        assert_eq!(
+            delete_custom.label().as_deref(),
+            Some("Confirm delete"),
+            "the connector arm does not spend the custom row's arm"
+        );
+        delete_custom.emit_clicked();
+        assert_eq!(
+            take_connector_writes(),
+            vec![ConnectorWrite::DeleteCustom {
+                name: "custom.acme".into()
+            }],
+            "one custom_connector_delete per two presses, naming that custom connector"
+        );
+        assert!(
+            take_connector_writes().is_empty(),
+            "the recorded custom delete is not replayed"
+        );
+        assert_eq!(delete_custom.label().as_deref(), Some("Delete custom"));
+        delete_custom.emit_clicked();
+        assert!(
+            take_connector_writes().is_empty(),
+            "the next custom press arms again instead of sending"
+        );
+
+        connector_disconnect_forget();
+        custom_delete_forget();
+        connectors_cache(HeldConnectors::default());
+    }
+
+    /// Quick Chat's surface, driven the way a reader drives it: a blank press
+    /// hands nothing to the send path, a press with words sends exactly once
+    /// through the chat panel's own path, a refusal is visible beside the entry
+    /// and leaves the reader's composer draft untouched, the reply line follows
+    /// the transcript as a streamed reply grows, and Close only hides the
+    /// window.
+    ///
+    /// Needs a display, and always runs in a child process: GTK may be
+    /// initialized only once per process, and the workspace's Feed detail
+    /// check may already own this one's GTK -- a second `gtk4::init` on another
+    /// test thread aborts. The child also keeps this process's environment
+    /// untouched, as the workspace's `env_guard` requires.
+    #[test]
+    fn native_quick_chat_sends_once_and_follows_the_stream() {
+        const CHILD: &str = "MUSE_QUICK_CHAT_CHECK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // A display this process cannot open is not a failure of the
+            // surface: say so with the parent's "try the next one" code.
+            if gtk4::init().is_err() {
+                std::process::exit(77);
+            }
+            quick_chat_widget_assertions();
+            return;
+        }
+        let mut tried: Vec<String> = Vec::new();
+        let mut opened = false;
+        // The display this shell already has, if any: CI's `xvfb-run` exports
+        // it, and a desktop session's own display is passed through as it is.
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match quick_chat_check_child(|command| command) {
+                Ok(true) => opened = true,
+                Ok(false) => tried.push("the ambient display (the child check failed)".to_owned()),
+                Err(error) => tried.push(format!("the ambient display ({error})")),
+            }
+        }
+        for display in 0..10 {
+            if !std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists() {
+                continue;
+            }
+            match quick_chat_check_child(|command| {
+                command
+                    .env("DISPLAY", format!(":{display}"))
+                    .env("GDK_BACKEND", "x11")
+            }) {
+                Ok(true) => {
+                    opened = true;
+                    break;
+                }
+                Ok(false) => tried.push(format!("X display :{display} (the child check failed)")),
+                Err(error) => tried.push(format!("X display :{display} ({error})")),
+            }
+        }
+        if !opened && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            for display in 0..4 {
+                let name = format!("wayland-{display}");
+                if !std::path::Path::new(&runtime).join(&name).exists() {
+                    continue;
+                }
+                match quick_chat_check_child(|command| {
+                    command
+                        .env("WAYLAND_DISPLAY", &name)
+                        .env("GDK_BACKEND", "wayland")
+                }) {
+                    Ok(true) => {
+                        opened = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        tried.push(format!("Wayland socket {name} (the child check failed)"))
+                    }
+                    Err(error) => tried.push(format!("Wayland socket {name} ({error})")),
+                }
+            }
+        }
+        assert!(
+            opened,
+            "GTK could not be brought up for the Quick Chat check; tried: {}.",
+            tried.join(", ")
+        );
+    }
+
+    /// Run this test again as a child with the display variables `set` gives
+    /// it, so the parent's environment is never mutated.
+    fn quick_chat_check_child(
+        set: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+    ) -> std::io::Result<bool> {
+        const CHILD: &str = "MUSE_QUICK_CHAT_CHECK_CHILD";
+        const NAME: &str = "pages::tests::native_quick_chat_sends_once_and_follows_the_stream";
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
+        command
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1");
+        set(&mut command);
+        let status = command.status()?;
+        // The child's "this display cannot carry GTK" code: try the next one.
+        if status.code() == Some(77) {
+            return Ok(false);
+        }
+        Ok(status.success())
+    }
+
+    /// The assertions themselves, in whichever process owns a GTK display.
+    fn quick_chat_widget_assertions() {
+        eprintln!("muse: quick chat check: driving the real surface");
+        let _ = take_quick_sends();
+        chat_cache(HeldChat::default());
+        // A panel with no client: nothing this check presses can reach the
+        // wire, so a send here is the refusal path and nothing else.
+        let chat =
+            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let ctx = Ctx {
+            chat: std::rc::Rc::downgrade(&chat),
+            stack: gtk4::Stack::new(),
+            sidebar: gtk4::ListBox::new(),
+            history: gtk4::ListBox::new(),
+            profile_name: gtk4::Label::new(None),
+            rail: Vec::new(),
+            show_signin: std::rc::Rc::new(|| {}) as std::rc::Rc<dyn Fn()>,
+            updates: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::update::UpdateCheck::default(),
+            )),
+        };
+        show_quick_chat(&ctx);
+        let window = QUICK_WINDOW
+            .with(|slot| slot.borrow().clone())
+            .expect("Quick Chat opens a window");
+        assert!(window.is_visible(), "the surface is presented");
+        let entry = find_widget(window.upcast_ref(), "quick-chat-input")
+            .and_then(|widget| widget.downcast::<gtk4::Entry>().ok())
+            .expect("the surface has an entry");
+        let send = find_widget(window.upcast_ref(), "quick-chat-send")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the surface has a Send press");
+        let close = find_widget(window.upcast_ref(), "quick-chat-close")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the surface has a Close press");
+        let reply = find_widget(window.upcast_ref(), "quick-chat-reply")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the surface has a reply line");
+        let note = find_widget(window.upcast_ref(), "quick-chat-note")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the surface has a note line");
+
+        // A blank press is answered in place and hands nothing to the app.
+        send.emit_clicked();
+        assert!(take_quick_sends().is_empty(), "a blank press sends nothing");
+        assert_eq!(note.text().as_str(), "Type a message first.");
+
+        // One press with words goes through the chat panel's own send path
+        // once. No account is linked here, so the answer is the visible
+        // refusal -- and the words stay in the entry.
+        entry.set_text("Ship it?");
+        send.emit_clicked();
+        assert_eq!(
+            take_quick_sends(),
+            vec!["Ship it?".to_owned()],
+            "one press hands over one message"
+        );
+        assert!(take_quick_sends().is_empty(), "the press is not replayed");
+        assert_eq!(note.text().as_str(), "Sign in before sending.");
+        assert_eq!(entry.text().as_str(), "Ship it?");
+        // The chat panel's draft is the reader's own: Quick Chat never wrote
+        // another surface's words into it.
+        assert_eq!(chat.draft_text(), "");
+
+        // The reply line follows the transcript the app streams: the same
+        // held rows the chat page reads, growing delta by delta.
+        chat_cache(HeldChat {
+            sending: true,
+            ..HeldChat::default()
+        });
+        repaint_quick_chat();
+        assert_eq!(reply.text().as_str(), "Muse is replying…");
+        let reply_row = |text: &str| HeldChat {
+            loaded: true,
+            rows: vec![ChatRow {
+                kind: "message",
+                role: "assistant".to_owned(),
+                text: text.to_owned(),
+                ..ChatRow::default()
+            }],
+            ..HeldChat::default()
+        };
+        chat_cache(reply_row("It ships tomorrow."));
+        repaint_quick_chat();
+        assert_eq!(reply.text().as_str(), "It ships tomorrow.");
+        chat_cache(reply_row("It ships tomorrow afternoon."));
+        repaint_quick_chat();
+        assert_eq!(
+            reply.text().as_str(),
+            "It ships tomorrow afternoon.",
+            "a growing reply repaints in place"
+        );
+
+        // Close hides the surface and writes nothing.
+        close.emit_clicked();
+        assert!(!window.is_visible(), "Close dismisses the surface");
+        assert!(
+            take_space_writes().is_empty(),
+            "Quick Chat writes no page state"
+        );
+        window.destroy();
+        QUICK_WINDOW.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// The Settings page's voice section, driven the way the app drives it: a
+    /// first visit that has not read the inventory, then the read's answer
+    /// cached and the held section repainted in place -- no page rebuild.
+    ///
+    /// Needs a display and the real account; run it alone:
+    ///
+    /// ```sh
+    /// . "$HOME/.local/share/muse-toolbox/env.sh"
+    /// TMPDIR="$HOME/.cache/muse-tmp" cargo test -p muse \
+    ///   native_settings_voice_section_smoke --locked -- --ignored \
+    ///   --test-threads=1 --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn native_settings_voice_section_smoke() {
+        let _ = gtk4::init();
+        voices_cache(HeldVoices::default());
+        let ctx = Ctx {
+            chat: std::rc::Weak::new(),
+            stack: gtk4::Stack::new(),
+            sidebar: gtk4::ListBox::new(),
+            history: gtk4::ListBox::new(),
+            profile_name: gtk4::Label::new(None),
+            rail: Vec::new(),
+            show_signin: std::rc::Rc::new(|| {}) as std::rc::Rc<dyn Fn()>,
+            updates: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::update::UpdateCheck::default(),
+            )),
+        };
+        show(&ctx, "settings");
+        let page = ctx
+            .stack
+            .child_by_name("settings")
+            .expect("the settings page builds")
+            .downcast::<gtk4::Box>()
+            .expect("the settings page is a box");
+        let status = find_widget(page.upcast_ref(), "settings-voices-status")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the voice status label exists");
+        let rows = find_widget(page.upcast_ref(), "settings-voices-rows")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the voice rows label exists");
+        assert!(
+            status
+                .text()
+                .contains("has not read the voice inventory yet"),
+            "a first visit is unread: {}",
+            status.text()
+        );
+        assert!(rows.text().is_empty(), "unread, no invented rows");
+
+        // The background read lands: exactly the cache-plus-repaint the app's
+        // refresh_voices applies when the worker answers.
+        let (snapshot, live) = match live_voice_snapshot() {
+            Some(snapshot) => (snapshot, true),
+            None => (recorded_voice_fixture(), false),
+        };
+        voices_cache(held_voices_from(&snapshot));
+        repaint_settings_voices();
+
+        let current = snapshot
+            .current
+            .as_ref()
+            .expect("the service names an active voice");
+        let status_text = status.text().to_string();
+        let rows_text = rows.text().to_string();
+        let suggested: Vec<&str> = rows_text
+            .lines()
+            .filter(|line| line.starts_with("Suggested: "))
+            .collect();
+        eprintln!(
+            "muse: voice smoke live={live} voices={} current={} source={} suggested={}",
+            snapshot.voices.len(),
+            current.voice_name,
+            current.source,
+            suggested.len()
+        );
+        assert!(
+            status_text.contains(&current.voice_name),
+            "the active voice is named: {status_text}"
+        );
+        assert!(
+            status_text.contains(&current.source),
+            "the active voice's source is named: {status_text}"
+        );
+        assert!(
+            status_text.contains(&format!("{} voice(s) available.", snapshot.voices.len())),
+            "the count is the read's: {status_text}"
+        );
+        assert_eq!(
+            snapshot.suggested.len(),
+            5,
+            "the service suggests five voices"
+        );
+        assert_eq!(suggested.len(), 5, "five suggested rows: {rows_text}");
+        assert!(
+            rows_text.contains(&current.sample_line),
+            "the current voice's sample line: {rows_text}"
+        );
+        for voice in &snapshot.suggested {
+            assert!(
+                suggested
+                    .iter()
+                    .any(|line| line.contains(&voice.name) && line.contains(&voice.id)),
+                "suggested row for {} ({}): {rows_text}",
+                voice.name,
+                voice.id
+            );
+        }
+        voices_cache(HeldVoices::default());
+    }
+
+    /// The app's own client, reading the saved account: the same two GETs the
+    /// Settings page asks for.
+    fn live_voice_snapshot() -> Option<muse_account::VoicesSnapshot> {
+        let script = crate::session::bridge_script("muse_account_bridge.py");
+        let (python, config_dir) = match crate::session::load_saved_link() {
+            Some(saved) => (saved.python, saved.config_dir),
+            None => {
+                let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+                let python = home
+                    .join(".local/share/unofficial-muse-for-linux/account-bridge/.venv/bin/python");
+                let config_dir = home.join(".config/unofficial-muse-for-linux/account");
+                if !python.exists() || !config_dir.exists() {
+                    return None;
+                }
+                (python, config_dir)
+            }
+        };
+        let client = muse_account::AccountClient::new(muse_account::BridgeConfig {
+            python,
+            script,
+            config_dir,
+        });
+        match client.voices() {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                eprintln!("muse: live voice read failed, using the recorded fixture: {error}");
+                None
+            }
+        }
+    }
+
+    /// The recorded answer (Dec 2, 2026): 952 voices, the five suggested, and
+    /// the account's stored active voice. Only for a run without a service.
+    fn recorded_voice_fixture() -> muse_account::VoicesSnapshot {
+        let row = |id: &str, name: &str| muse_account::VoiceEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..muse_account::VoiceEntry::default()
+        };
+        let suggested = [
+            (
+                "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k",
+                "Gentle Snowdrift",
+            ),
+            ("avocado_v2:vdc_2561", "Tender Cushion"),
+            ("avocado_v2:vdc_11426", "Playful Whistle"),
+            ("avocado_v2:qvd_00571", "Jaunty Moat"),
+            ("avocado_v2:qvd_04911", "Jocular Tuba"),
+        ];
+        let mut voices = vec![row(
+            "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k",
+            "Gentle Snowdrift",
+        )];
+        voices.extend(suggested.iter().map(|(id, name)| row(id, name)));
+        muse_account::VoicesSnapshot {
+            voices,
+            suggested: suggested
+                .iter()
+                .map(|(id, name)| muse_account::SuggestedVoice {
+                    id: (*id).to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+            current: Some(muse_account::ActiveVoice {
+                voice_id: "avocado_v2:vd2_r82_rep5k_2571_v068_28k_g5k".to_owned(),
+                voice_name: "Gentle Snowdrift".to_owned(),
+                sample_line: "Hi, I'm Lotus. This is a quick preview of how I sound.".to_owned(),
+                source: "stored".to_owned(),
+            }),
+        }
+    }
+
     /// A copy that updates through its own channel refuses both presses -- the
     /// check and the action -- wherever the press comes from, in the words its
     /// card already shows. It is one predicate, so the two entries cannot drift.
@@ -8820,10 +14138,13 @@ pub(crate) mod tests {
 
     #[test]
     fn cut_pages_stay_cut() {
-        // The owner's call: Memory and Policy have no web counterpart,
-        // so they are not pages. Re-adding one must be a decision,
-        // never an accident.
-        assert!(!PAGES.contains(&"memory"));
+        // Policy has no web counterpart, so it is not a page, and re-adding it
+        // must be a decision rather than an accident. Memory left this list by
+        // that decision: the Mac app's memory search is reachable here now, so
+        // the page stands where the service's own `memory.search` and
+        // `memory.get` routes are -- and nowhere else, since no memory edit or
+        // delete route exists.
+        assert!(PAGES.contains(&"memory"));
         assert!(!PAGES.contains(&"policy"));
     }
 
@@ -9176,6 +14497,111 @@ pub(crate) mod tests {
         assert_eq!(last.group, "Archived");
         assert_eq!(rows.threads[0].group, "Today");
         assert!(!rows.threads[0].archived);
+    }
+
+    /// A memory search projects the crate's own hits, and the sentence says
+    /// what happened: hits, nothing, no search yet, or a read that did not
+    /// answer. No sentence claims a memory the read did not return.
+    #[test]
+    fn memory_hits_and_their_sentence_are_worded_from_the_read() {
+        let found = muse_account::MemorySearch {
+            recognized: 1,
+            skipped: 0,
+            hits: vec![muse_account::MemoryHit {
+                memory_uri: "memory://notes/parking".to_owned(),
+                text: "Parking is behind the gate.".to_owned(),
+                path: Some("/notes/car.md".to_owned()),
+                line_start: Some(4),
+                line_end: Some(6),
+                source_kind: Some("note".to_owned()),
+                status: None,
+            }],
+        };
+        let rows = memory_rows_from(&found);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].memory_uri, "memory://notes/parking");
+        assert_eq!(rows[0].source, "/notes/car.md:4-6 \u{00b7} note");
+        let held = HeldMemory {
+            query: "parking".to_owned(),
+            rows,
+            recognized: 1,
+            skipped: 0,
+            loaded: true,
+            searching: false,
+            error: None,
+            entry: None,
+        };
+        assert_eq!(
+            memory_sentence(&held),
+            "1 hit(s) for \u{201c}parking\u{201d}."
+        );
+
+        let empty = HeldMemory {
+            query: "zebra".to_owned(),
+            loaded: true,
+            ..HeldMemory::default()
+        };
+        assert_eq!(
+            memory_sentence(&empty),
+            "No memories matched \u{201c}zebra\u{201d}."
+        );
+        let unread = HeldMemory::default();
+        assert!(
+            memory_sentence(&unread).starts_with("No memory search yet."),
+            "an unread page says so instead of claiming an empty account"
+        );
+        let failed = HeldMemory {
+            loaded: true,
+            error: Some("timeout".to_owned()),
+            ..HeldMemory::default()
+        };
+        assert_eq!(
+            memory_sentence(&failed),
+            "The memory search did not finish: timeout"
+        );
+        let skipped = HeldMemory {
+            query: "zebra".to_owned(),
+            loaded: true,
+            skipped: 2,
+            ..HeldMemory::default()
+        };
+        assert!(
+            memory_sentence(&skipped).contains("2 returned row(s) could not be read"),
+            "unread rows are counted, not silently dropped"
+        );
+    }
+
+    /// An entry the service no longer holds prints the service's own reason,
+    /// and a resolved one prints its body and its source line.
+    #[test]
+    fn an_absent_memory_entry_prints_the_services_reason() {
+        let gone = muse_account::MemoryEntry {
+            found: false,
+            memory_uri: Some("memory://notes/gone".to_owned()),
+            path: None,
+            line_start: None,
+            line_end: None,
+            text: None,
+            reason: Some("not found".to_owned()),
+        };
+        let view = memory_entry_view(&gone);
+        assert!(!view.found);
+        assert_eq!(
+            memory_entry_text(&view),
+            "The service no longer holds that memory: not found"
+        );
+        let present = muse_account::MemoryEntry {
+            found: true,
+            memory_uri: Some("memory://notes/parking".to_owned()),
+            path: Some("/notes/car.md".to_owned()),
+            line_start: Some(4),
+            line_end: Some(4),
+            text: Some("Parking is behind the gate.".to_owned()),
+            reason: None,
+        };
+        let view = memory_entry_view(&present);
+        assert_eq!(memory_entry_text(&view), "Parking is behind the gate.");
+        assert_eq!(view.source, "/notes/car.md:4");
     }
 
     #[test]
@@ -9756,4 +15182,1590 @@ pub(crate) mod tests {
         assert_eq!(view.connectors, vec!["calendar".to_owned()]);
         assert_eq!(view.withheld, 3);
     }
+}
+
+/// One voice row on the Settings page: the service's own fields, so the picker
+/// cannot describe a voice the service did not name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct VoiceRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub gender: String,
+    pub accent: String,
+    pub tone: String,
+}
+
+/// The active voice as the Settings page shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct VoiceCurrentView {
+    pub voice_id: String,
+    pub voice_name: String,
+    pub sample_line: String,
+    pub source: String,
+}
+
+/// The voice picker as the web view opens it. `loaded` is the difference
+/// between an account that offers no voices and a page that has not read the
+/// inventory yet, which empty rows alone cannot make.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldVoices {
+    pub loaded: bool,
+    pub voices: Vec<VoiceRow>,
+    pub suggested: Vec<VoiceRow>,
+    pub current: Option<VoiceCurrentView>,
+    /// The last read's failure, kept beside whatever rows are held.
+    pub note: Option<String>,
+    /// Whether a visit already asked for the read, so a page that reopens
+    /// before it lands does not ask twice.
+    #[serde(skip)]
+    pub requested: bool,
+}
+
+thread_local! {
+    static VOICE_STORE: std::cell::RefCell<HeldVoices> =
+        std::cell::RefCell::new(HeldVoices::default());
+}
+
+/// The held voice inventory. Empty rows and `loaded: false` mean the page has
+/// not read the service yet, never that the account offers no voices.
+pub(crate) fn voices_snapshot() -> HeldVoices {
+    VOICE_STORE.with(|store| store.borrow().clone())
+}
+
+/// Replace the held inventory with one read, keeping the current voice when the
+/// answer did not carry one: the picker would otherwise say the account has no
+/// active voice after a read that simply did not name it.
+pub(crate) fn voices_cache(held: HeldVoices) {
+    VOICE_STORE.with(|store| {
+        let mut current = store.borrow_mut();
+        let previous = current.current.take();
+        *current = held;
+        if current.current.is_none() {
+            current.current = previous;
+        }
+    });
+}
+
+/// The service's inventory in the picker's own rows, read-only.
+pub(crate) fn held_voices_from(snapshot: &muse_account::VoicesSnapshot) -> HeldVoices {
+    HeldVoices {
+        loaded: true,
+        requested: false,
+        voices: snapshot
+            .voices
+            .iter()
+            .map(|voice| VoiceRow {
+                id: voice.id.clone(),
+                name: voice.name.clone(),
+                description: voice.description.clone(),
+                gender: voice.gender.clone(),
+                accent: voice.accent.clone(),
+                tone: voice.tone.clone(),
+            })
+            .collect(),
+        suggested: snapshot
+            .suggested
+            .iter()
+            .map(|voice| VoiceRow {
+                id: voice.id.clone(),
+                name: voice.name.clone(),
+                ..VoiceRow::default()
+            })
+            .collect(),
+        current: snapshot.current.as_ref().map(|voice| VoiceCurrentView {
+            voice_id: voice.voice_id.clone(),
+            voice_name: voice.voice_name.clone(),
+            sample_line: voice.sample_line.clone(),
+            source: voice.source.clone(),
+        }),
+        note: None,
+    }
+}
+
+/// Note that a visit asked for the read. The flag is not part of the page's
+/// JSON: it only keeps a second visit from asking twice.
+pub(crate) fn voices_requested() {
+    VOICE_STORE.with(|store| store.borrow_mut().requested = true);
+}
+
+/// Repaint an open native Settings page's voice section, if the page is up.
+pub(crate) fn repaint_settings_voices() {
+    // The weak ref is taken out of the cell before the paint borrows it
+    // again to remember the page: one borrow at a time.
+    let page =
+        SETTINGS_VOICE_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    if let Some(page) = page {
+        paint_settings_voices(&page);
+    }
+}
+
+thread_local! {
+    static SETTINGS_VOICE_PAGE: std::cell::RefCell<Option<gtk4::glib::WeakRef<gtk4::Box>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// One sentence for the voice section: the active voice, how many the service
+/// lists, and which it suggests. A refusal is the app's own sentence, never an
+/// empty inventory.
+pub(crate) fn voices_sentence(held: &HeldVoices) -> String {
+    if let Some(note) = &held.note {
+        return note.clone();
+    }
+    if !held.loaded {
+        return "The app has not read the voice inventory yet.".to_owned();
+    }
+    let mut line = match &held.current {
+        Some(current) => format!(
+            "Active voice: {} ({}, {}).",
+            current.voice_name, current.voice_id, current.source
+        ),
+        None => "The service named no active voice.".to_owned(),
+    };
+    line.push_str(&format!(" {} voice(s) available.", held.voices.len()));
+    if !held.suggested.is_empty() {
+        let names = held
+            .suggested
+            .iter()
+            .map(|voice| voice.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        line.push_str(&format!(" Suggested: {names}."));
+    }
+    line
+}
+
+/// One activity event, in the page's own row wording.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ActivityRow {
+    pub timestamp: String,
+    pub kind: String,
+    pub title: String,
+    pub status_title: String,
+    pub subtitle: String,
+    pub status: String,
+    pub task_label: String,
+}
+
+/// One day of the held log.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ActivityDayView {
+    pub date: String,
+    pub count: u32,
+    pub activities: Vec<ActivityRow>,
+}
+
+/// The Activity page as both windows hold it. `loaded` separates an account
+/// with no events from a page that has not read the log yet.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldActivity {
+    pub loaded: bool,
+    pub days: Vec<ActivityDayView>,
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub requested: bool,
+}
+
+thread_local! {
+    static ACTIVITY_STORE: std::cell::RefCell<HeldActivity> =
+        std::cell::RefCell::new(HeldActivity::default());
+    static ACTIVITY_PAGE: std::cell::RefCell<Option<gtk4::glib::WeakRef<gtk4::Box>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The held activity log. Empty days and `loaded: false` mean unread, never
+/// an account without events.
+pub(crate) fn activity_snapshot() -> HeldActivity {
+    ACTIVITY_STORE.with(|store| store.borrow().clone())
+}
+
+pub(crate) fn activity_requested() {
+    ACTIVITY_STORE.with(|store| store.borrow_mut().requested = true);
+}
+
+/// Replace the held log with one read, keeping the rows already held when the
+/// answer is a refusal.
+pub(crate) fn activity_cache(held: HeldActivity) {
+    ACTIVITY_STORE.with(|store| {
+        let mut current = store.borrow_mut();
+        let mut next = held;
+        if !next.loaded && next.days.is_empty() {
+            next.days = std::mem::take(&mut current.days);
+        }
+        *current = next;
+    });
+}
+
+/// The service's log in the page's own rows, read-only.
+pub(crate) fn held_activity_from(snapshot: &muse_account::ActivitySnapshot) -> HeldActivity {
+    HeldActivity {
+        loaded: true,
+        days: snapshot
+            .days
+            .iter()
+            .map(|day| ActivityDayView {
+                date: day.date.clone(),
+                count: day.count,
+                activities: day
+                    .activities
+                    .iter()
+                    .map(|entry| ActivityRow {
+                        timestamp: entry.timestamp.clone(),
+                        kind: entry.r#type.clone(),
+                        title: entry.title.clone(),
+                        status_title: entry.status_title.clone(),
+                        subtitle: entry.subtitle.clone(),
+                        status: entry.status.clone(),
+                        task_label: entry.task_label.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        note: None,
+        requested: true,
+    }
+}
+
+/// One event's row, the words the service sent.
+pub(crate) fn activity_row_text(entry: &ActivityRow) -> String {
+    let head = if entry.status_title.is_empty() {
+        entry.title.clone()
+    } else {
+        entry.status_title.clone()
+    };
+    let mut line = head;
+    if !entry.status.is_empty() {
+        line.push_str(&format!(" \u{00b7} {}", entry.status));
+    }
+    if !entry.task_label.is_empty() {
+        line.push_str(&format!(" \u{00b7} {}", entry.task_label));
+    }
+    if !entry.subtitle.is_empty() {
+        line.push_str(&format!("\n{}", entry.subtitle));
+    }
+    line
+}
+
+/// One sentence for the Activity page: how many days and events the held read
+/// carries, a refusal's own words, or the unread state.
+pub(crate) fn activity_sentence(held: &HeldActivity) -> String {
+    if let Some(note) = &held.note {
+        return note.clone();
+    }
+    if !held.loaded {
+        return "The app has not read the activity log yet.".to_owned();
+    }
+    let events: u32 = held.days.iter().map(|day| day.count).sum();
+    if held.days.is_empty() {
+        return "The service's activity log holds no events.".to_owned();
+    }
+    format!("{} day(s) and {} event(s) read.", held.days.len(), events)
+}
+
+/// Repaint an open native Activity page, if it is up.
+pub(crate) fn repaint_activity() {
+    let page = ACTIVITY_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    if let Some(page) = page {
+        if let Some(list) = named_list(&page, "activity-list") {
+            clear_list(&list);
+            for day in &activity_snapshot().days {
+                let head = gtk4::Label::new(Some(&format!(
+                    "{} \u{00b7} {} event(s)",
+                    day.date, day.count
+                )));
+                head.set_xalign(0.0);
+                head.set_wrap(true);
+                head.add_css_class("dim-label");
+                list.append(&head);
+                for entry in &day.activities {
+                    let row = gtk4::Label::new(Some(&activity_row_text(entry)));
+                    row.set_xalign(0.0);
+                    row.set_wrap(true);
+                    row.set_selectable(true);
+                    list.append(&row);
+                }
+            }
+        }
+        if let Some(status) = find_widget(page.upcast_ref(), "activity-status")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+        {
+            status.set_label(&activity_sentence(&activity_snapshot()));
+        }
+    }
+}
+
+/// One connector as the native page prints it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ConnectorRowView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub management_kind: String,
+    pub state: String,
+    pub needs_reauth: bool,
+    pub is_custom: bool,
+    pub supports_multiple_accounts: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct CustomConnectorView {
+    pub name: String,
+    pub hosts: Vec<String>,
+    pub schema: String,
+    pub mode: String,
+    pub connected: bool,
+    pub disabled: bool,
+}
+
+/// The connector catalog as both windows hold it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldConnectors {
+    pub loaded: bool,
+    pub connectors: Vec<ConnectorRowView>,
+    pub custom: Vec<CustomConnectorView>,
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub requested: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ConnectorMethodView {
+    pub key: String,
+    pub label: String,
+    pub mode: String,
+    pub mode_options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ConnectorGroupView {
+    pub label: String,
+    pub methods: Vec<ConnectorMethodView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ConnectorSectionView {
+    pub label: String,
+    pub groups: Vec<ConnectorGroupView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ConnectorActionView {
+    pub r#type: String,
+    pub url: String,
+}
+
+/// One connector's detail as the page shows it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldConnectorDetail {
+    pub connector: Option<ConnectorRowView>,
+    pub action: Option<ConnectorActionView>,
+    pub sections: Vec<ConnectorSectionView>,
+    pub note: Option<String>,
+}
+
+thread_local! {
+    static CONNECTOR_STORE: std::cell::RefCell<HeldConnectors> =
+        std::cell::RefCell::new(HeldConnectors::default());
+    static CONNECTOR_DETAIL: std::cell::RefCell<HeldConnectorDetail> =
+        std::cell::RefCell::new(HeldConnectorDetail::default());
+    static CONNECTOR_PAGE: std::cell::RefCell<Option<gtk4::glib::WeakRef<gtk4::Box>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The connector whose Disconnect press is armed. Its own arm, so no
+    /// other control's press can confirm or cancel it.
+    static CONNECTOR_DISCONNECT_ARMED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+    /// The custom connector whose Delete press is armed: its own arm, so a
+    /// connector disconnect press never spends it and vice versa.
+    static CUSTOM_DELETE_ARMED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+    static CONNECTOR_WRITES: std::cell::RefCell<Vec<ConnectorWrite>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One Connectors write the native page sends: the exact argument the bridge
+/// op takes, recorded so a widget test can assert what a press emitted
+/// without a live account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectorWrite {
+    Disconnect { connector_id: String },
+    DeleteCustom { name: String },
+}
+
+/// One account-signal read the native pages send: the exact bridge op,
+/// recorded so a widget test can count presses without a live account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignalRead {
+    Channels,
+    Billing,
+    InviteBadge,
+    Training,
+    OnboardingState,
+    OnboardingIdentity,
+    OnboardingQuestions,
+    OnboardingTasks,
+    OnboardingVariants,
+    ChatThemes,
+    ChatUnread,
+    System(&'static str),
+}
+
+/// The desktop/agent-VM reads the port can reach, in the order the
+/// Settings picker offers them.
+pub(crate) const SYSTEM_READ_ROUTES: [&str; 13] = [
+    "chat.history",
+    "config.get",
+    "vm.health",
+    "vm.enrollment_health",
+    "messenger.fb-check",
+    "messenger.pin_status",
+    "podcasts.episodes.list",
+    "podcasts.feed.get",
+    "feed.infinite",
+    "redteam.mocks.get",
+    "redteam.sidecar.tail",
+    "check",
+    "wallet.get",
+];
+
+thread_local! {
+    static SIGNAL_READS: std::cell::RefCell<Vec<SignalRead>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One Settings write the native page sends: the exact argument the bridge
+/// op takes, recorded so a widget test can assert the press without a live
+/// account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsWrite {
+    Theme { theme_id: String },
+    BadgeSeen { badge_version: i64 },
+    Training { training_enabled: bool },
+    IdeasReset,
+    OnboardingReset,
+    OnboardingComplete,
+    MemoryConsolidate,
+    MemoryReindex,
+}
+
+thread_local! {
+    static IDEAS_RESET_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ONBOARD_RESET_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static SETTINGS_WRITES: std::cell::RefCell<Vec<SettingsWrite>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn record_settings_write(write: SettingsWrite) {
+    SETTINGS_WRITES.with(|slot| slot.borrow_mut().push(write));
+}
+
+#[cfg(test)]
+pub(crate) fn take_settings_writes() -> Vec<SettingsWrite> {
+    SETTINGS_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+pub(crate) fn record_signal_read(read: SignalRead) {
+    SIGNAL_READS.with(|slot| slot.borrow_mut().push(read));
+}
+
+#[cfg(test)]
+pub(crate) fn take_signal_reads() -> Vec<SignalRead> {
+    SIGNAL_READS.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+/// One account read behind its own press: the button records its
+/// `SignalRead`, asks the client once, and the label paints the projected
+/// answer — never a raw payload.
+fn connect_account_read<T, W, D>(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    label: &gtk4::Label,
+    read: SignalRead,
+    work: W,
+    render: D,
+) where
+    T: Send + 'static,
+    W: Fn(muse_account::AccountClient) -> Result<T, muse_account::AccountError>
+        + Send
+        + Sync
+        + 'static,
+    D: Fn(&T) -> String + 'static,
+{
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    let work = std::sync::Arc::new(work);
+    let render = std::sync::Arc::new(render);
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(read);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        let work = std::sync::Arc::clone(&work);
+        let render = std::sync::Arc::clone(&render);
+        super::app::dispatch(
+            &chat,
+            move || work(client),
+            move |_chat, answer| match answer {
+                Ok(value) => label_for_done.set_text(&render(&value)),
+                Err(_) => label_for_done
+                    .set_text("The service did not answer that read. Nothing changed."),
+            },
+        );
+    });
+}
+
+/// Reset the account's ideas, armed on the first press and sent on the
+/// second. Its own arm, so no other control can spend or cancel it.
+fn connect_ideas_reset(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        if !IDEAS_RESET_ARMED.with(|slot| slot.replace(true)) {
+            label_inner.set_text("Press again to delete every idea.");
+            return;
+        }
+        IDEAS_RESET_ARMED.with(|slot| slot.set(false));
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::IdeasReset);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.ideas_reset(),
+            move |_chat, answer| match answer {
+                Ok(reset) => label_inner_text(
+                    &label_for_done,
+                    &format!(
+                        "Ideas reset: {} deleted, {} feeds deleted.",
+                        reset.ideas_deleted.unwrap_or(0),
+                        reset.feeds_deleted.unwrap_or(0)
+                    ),
+                ),
+                Err(_) => label_for_done.set_text("The service did not reset the ideas."),
+            },
+        );
+    });
+}
+
+fn label_inner_text(label: &gtk4::Label, text: &str) {
+    label.set_text(text);
+}
+
+/// Restart onboarding, armed on the first press and sent on the second.
+fn connect_onboarding_reset(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        if !ONBOARD_RESET_ARMED.with(|slot| slot.replace(true)) {
+            label_inner.set_text("Press again to restart onboarding.");
+            return;
+        }
+        ONBOARD_RESET_ARMED.with(|slot| slot.set(false));
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::OnboardingReset);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.onboarding_reset(),
+            move |_chat, answer| match answer {
+                Ok(reset) => label_for_done.set_text(if reset.ok {
+                    "Onboarding restarted."
+                } else {
+                    "The service did not restart onboarding."
+                }),
+                Err(_) => label_for_done.set_text("The service did not restart onboarding."),
+            },
+        );
+    });
+}
+
+/// Finish onboarding, once per press.
+fn connect_onboarding_complete(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::OnboardingComplete);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.onboarding_complete(),
+            move |_chat, answer| match answer {
+                Ok(done) if done.ok => label_for_done
+                    .set_text(&format!("Onboarding completed at {}.", done.completed_at)),
+                _ => label_for_done.set_text("The service did not finish onboarding."),
+            },
+        );
+    });
+}
+
+/// Ask for a memory maintenance pass, once per press.
+fn connect_memory_upkeep(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label, reindex: bool) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(if reindex {
+            SettingsWrite::MemoryReindex
+        } else {
+            SettingsWrite::MemoryConsolidate
+        });
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || {
+                if reindex {
+                    client.memory_reindex()
+                } else {
+                    client.memory_consolidate()
+                }
+            },
+            move |_chat, answer| match answer {
+                Ok(pass) => label_inner_text(
+                    &label_for_done,
+                    &format!(
+                        "{}: {}",
+                        pass.status.as_deref().unwrap_or("unknown"),
+                        pass.summary.as_deref().unwrap_or("no summary")
+                    ),
+                ),
+                Err(_) => label_for_done.set_text("The service did not answer."),
+            },
+        );
+    });
+}
+
+/// Read one whitelisted system route, once per press, from the picker.
+fn connect_system_read(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    picker: &gtk4::DropDown,
+    label: &gtk4::Label,
+) {
+    let ctx = ctx.clone();
+    let picker = picker.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let index = picker.selected() as usize;
+        let Some(route) = SYSTEM_READ_ROUTES.get(index).copied() else {
+            label_inner.set_text("Pick a route first.");
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(SignalRead::System(route));
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.system_read(route),
+            move |_chat, answer| match answer {
+                Ok(read) => {
+                    if read.fields.is_empty() {
+                        label_for_done.set_text("The route answered without scalars.");
+                    } else {
+                        let line = read
+                            .fields
+                            .iter()
+                            .map(|field| format!("{}={}", field.key, field.value))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        label_for_done.set_text(&line);
+                    }
+                }
+                Err(_) => label_for_done
+                    .set_text("The service did not answer that read. Nothing changed."),
+            },
+        );
+    });
+}
+
+/// Change the chat theme to the id typed in the entry, once per press.
+fn connect_theme_set(button: &gtk4::Button, ctx: &Ctx, entry: &gtk4::Entry, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let entry = entry.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let theme_id = entry.text().trim().to_owned();
+        if theme_id.is_empty() {
+            label_inner.set_text("Type a theme id first.");
+            return;
+        }
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::Theme {
+            theme_id: theme_id.clone(),
+        });
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.chat_theme_set(&theme_id),
+            move |_chat, answer| match answer {
+                Ok(set) => {
+                    label_for_done.set_text(&format!("Theme is now {}.", set.selected_theme_id))
+                }
+                Err(_) => label_for_done.set_text("The service did not change the theme."),
+            },
+        );
+    });
+}
+
+/// Mark the invite badge seen at the version typed in the entry, once.
+fn connect_badge_seen(button: &gtk4::Button, ctx: &Ctx, entry: &gtk4::Entry, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let entry = entry.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Ok(version) = entry.text().trim().parse::<i64>() else {
+            label_inner.set_text("Type the badge version as a number.");
+            return;
+        };
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::BadgeSeen {
+            badge_version: version,
+        });
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.invite_badge_seen(version),
+            move |_chat, answer| match answer {
+                Ok(seen) => label_for_done.set_text(&format!(
+                    "Badge seen at version {}.",
+                    seen.seen_badge_version
+                )),
+                Err(_) => label_for_done.set_text("The service did not record the badge as seen."),
+            },
+        );
+    });
+}
+
+/// Save the training switch's state, once per press.
+fn connect_training_save(
+    button: &gtk4::Button,
+    ctx: &Ctx,
+    switch: &gtk4::Switch,
+    label: &gtk4::Label,
+) {
+    let ctx = ctx.clone();
+    let switch = switch.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let enabled = switch.is_active();
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_settings_write(SettingsWrite::Training {
+            training_enabled: enabled,
+        });
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.product_training_set(enabled),
+            move |_chat, answer| match answer {
+                Ok(set) => label_for_done.set_text(&format!(
+                    "Training is now {}.",
+                    if set.training_enabled { "on" } else { "off" }
+                )),
+                Err(_) => {
+                    label_for_done.set_text("The service did not change the training preference.")
+                }
+            },
+        );
+    });
+}
+
+/// The sentence the billing read paints: one line per payment method, never
+/// the raw wallet payload. An empty answer says so instead of claiming an
+/// unread wallet.
+pub(crate) fn billing_sentence(methods: &[muse_account::PaymentMethod]) -> String {
+    if methods.is_empty() {
+        return "No payment methods on file.".to_owned();
+    }
+    let mut lines = vec![format!("{} payment method(s)", methods.len())];
+    for row in methods {
+        let label = if row.name.is_empty() {
+            row.method.as_str()
+        } else {
+            row.name.as_str()
+        };
+        if row.credentials.is_empty() {
+            lines.push(format!("{label} ({})", row.method));
+        } else {
+            lines.push(format!(
+                "{label} ({}): {}",
+                row.method,
+                row.credentials.join(", ")
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Read the account's payment methods, once per press.
+fn connect_billing_read(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(SignalRead::Billing);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.billing(),
+            move |_chat, answer| match answer {
+                Ok(billing) => label_for_done.set_text(&billing_sentence(&billing.payment_methods)),
+                Err(_) => label_for_done.set_text("The wallet could not be read. Nothing changed."),
+            },
+        );
+    });
+}
+
+/// The sentence a channel inventory paints: one line per provider, never
+/// the raw payload.
+fn channels_sentence(channels: &[muse_account::ChannelStatus]) -> String {
+    if channels.is_empty() {
+        return "No channels read yet.".to_owned();
+    }
+    let linked = channels.iter().filter(|row| row.linked).count();
+    let mut lines = vec![format!("{} channels, {linked} linked", channels.len())];
+    for row in channels {
+        lines.push(format!(
+            "{}: {} ({}), via {}{}",
+            row.provider,
+            row.status,
+            if row.enabled { "enabled" } else { "disabled" },
+            row.next_action,
+            if row.token_configured {
+                ", token configured"
+            } else {
+                ""
+            }
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Read the channel inventory, once per press.
+fn connect_channels_read(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(SignalRead::Channels);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.channels_status(),
+            move |_chat, answer| match answer {
+                Ok(channels) => label_for_done.set_text(&channels_sentence(&channels)),
+                Err(_) => {
+                    label_for_done.set_text("The channels could not be read. Nothing changed.")
+                }
+            },
+        );
+    });
+}
+
+/// Read the invite badge, once per press.
+fn connect_invite_read(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(SignalRead::InviteBadge);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.invite_badge(),
+            move |_chat, answer| match answer {
+                Ok(badge) => label_for_done.set_text(&format!(
+                    "Invite badge v{} (seen v{}), unseen redemptions: {}",
+                    badge.badge_version,
+                    badge.seen_badge_version,
+                    if badge.has_unseen_invite_redemptions {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                )),
+                Err(_) => {
+                    label_for_done.set_text("The invite badge could not be read. Nothing changed.")
+                }
+            },
+        );
+    });
+}
+
+/// Read the product-improvement preference, once per press.
+fn connect_training_read(button: &gtk4::Button, ctx: &Ctx, label: &gtk4::Label) {
+    let ctx = ctx.clone();
+    let label_inner = label.clone();
+    button.connect_clicked(move |_| {
+        let Some(chat) = ctx.chat.upgrade() else {
+            return;
+        };
+        record_signal_read(SignalRead::Training);
+        let Some(client) = chat.client_handle() else {
+            label_inner.set_text("Link your account first.");
+            return;
+        };
+        let label_for_done = label_inner.clone();
+        super::app::dispatch(
+            &chat,
+            move || client.product_improvements(),
+            move |_chat, answer| match answer {
+                Ok(pref) => label_for_done.set_text(&format!(
+                    "Product training: {} ({})",
+                    if pref.training_enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    pref.objection_status
+                )),
+                Err(_) => label_for_done
+                    .set_text("The training preference could not be read. Nothing changed."),
+            },
+        );
+    });
+}
+
+pub(crate) fn record_connector_write(write: ConnectorWrite) {
+    CONNECTOR_WRITES.with(|slot| slot.borrow_mut().push(write));
+}
+
+#[cfg(test)]
+pub(crate) fn take_connector_writes() -> Vec<ConnectorWrite> {
+    CONNECTOR_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+/// The word and tooltip one row's Disconnect press wears for the arm. One
+/// row at a time: arming a new row takes the word off the old one.
+fn connector_disconnect_words(
+    armed: Option<&str>,
+    id: &str,
+) -> (&'static str, Option<&'static str>) {
+    if armed == Some(id) {
+        (
+            "Confirm disconnect",
+            Some("Press again to disconnect this connector"),
+        )
+    } else {
+        ("Disconnect", None)
+    }
+}
+
+/// What one Disconnect press means: the first press arms that connector and
+/// sends nothing, the second on the same connector confirms. Its own arm.
+pub(crate) fn connector_disconnect_press(id: &str) -> bool {
+    CONNECTOR_DISCONNECT_ARMED.with(|armed| {
+        let mut armed = armed.borrow_mut();
+        if armed.as_deref() == Some(id) {
+            *armed = None;
+            true
+        } else {
+            *armed = Some(id.to_owned());
+            false
+        }
+    })
+}
+
+pub(crate) fn connector_disconnect_armed() -> Option<String> {
+    CONNECTOR_DISCONNECT_ARMED.with(|armed| armed.borrow().clone())
+}
+
+/// The catalog was painted again: an arm does not survive a repaint.
+pub(crate) fn connector_disconnect_forget() {
+    CONNECTOR_DISCONNECT_ARMED.with(|armed| *armed.borrow_mut() = None);
+}
+
+/// The word and tooltip one custom row's Delete press wears for the arm.
+fn custom_delete_words(armed: Option<&str>, name: &str) -> (&'static str, Option<&'static str>) {
+    if armed == Some(name) {
+        (
+            "Confirm delete",
+            Some("Press again to delete this custom connector"),
+        )
+    } else {
+        ("Delete custom", None)
+    }
+}
+
+/// What one custom Delete press means: the first press arms that custom
+/// connector and sends nothing, the second on the same one confirms. Its own
+/// arm, separate from the connector disconnect arm.
+pub(crate) fn custom_delete_press(name: &str) -> bool {
+    CUSTOM_DELETE_ARMED.with(|armed| {
+        let mut armed = armed.borrow_mut();
+        if armed.as_deref() == Some(name) {
+            *armed = None;
+            true
+        } else {
+            *armed = Some(name.to_owned());
+            false
+        }
+    })
+}
+
+pub(crate) fn custom_delete_armed() -> Option<String> {
+    CUSTOM_DELETE_ARMED.with(|armed| armed.borrow().clone())
+}
+
+pub(crate) fn custom_delete_forget() {
+    CUSTOM_DELETE_ARMED.with(|armed| *armed.borrow_mut() = None);
+}
+
+pub(crate) fn connectors_snapshot() -> HeldConnectors {
+    CONNECTOR_STORE.with(|store| store.borrow().clone())
+}
+
+pub(crate) fn connectors_requested() {
+    CONNECTOR_STORE.with(|store| store.borrow_mut().requested = true);
+}
+
+pub(crate) fn connector_detail_snapshot() -> HeldConnectorDetail {
+    CONNECTOR_DETAIL.with(|store| store.borrow().clone())
+}
+
+pub(crate) fn connectors_cache(held: HeldConnectors) {
+    CONNECTOR_STORE.with(|store| {
+        let mut current = store.borrow_mut();
+        let mut next = held;
+        if !next.loaded && next.connectors.is_empty() {
+            next.connectors = std::mem::take(&mut current.connectors);
+            next.custom = std::mem::take(&mut current.custom);
+        }
+        *current = next;
+    });
+}
+
+pub(crate) fn connector_detail_cache(held: HeldConnectorDetail) {
+    CONNECTOR_DETAIL.with(|store| *store.borrow_mut() = held);
+}
+
+fn connector_row_view(row: &muse_account::ConnectorRow) -> ConnectorRowView {
+    ConnectorRowView {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        description: row.description.clone(),
+        management_kind: row.management_kind.clone(),
+        state: row.state.clone(),
+        needs_reauth: row.needs_reauth,
+        is_custom: row.is_custom,
+        supports_multiple_accounts: row.supports_multiple_accounts,
+    }
+}
+
+pub(crate) fn held_connectors_from(snapshot: &muse_account::ConnectorsSnapshot) -> HeldConnectors {
+    HeldConnectors {
+        loaded: true,
+        connectors: snapshot.connectors.iter().map(connector_row_view).collect(),
+        custom: snapshot
+            .custom
+            .iter()
+            .map(|row| CustomConnectorView {
+                name: row.name.clone(),
+                hosts: row.hosts.clone(),
+                schema: row.schema.clone(),
+                mode: row.mode.clone(),
+                connected: row.connected,
+                disabled: row.disabled,
+            })
+            .collect(),
+        note: None,
+        requested: true,
+    }
+}
+
+pub(crate) fn held_connector_detail_from(
+    detail: &muse_account::ConnectorDetail,
+) -> HeldConnectorDetail {
+    HeldConnectorDetail {
+        connector: Some(connector_row_view(&detail.connector)),
+        action: detail.action.as_ref().map(|action| ConnectorActionView {
+            r#type: action.r#type.clone(),
+            url: action.url.clone(),
+        }),
+        sections: detail
+            .sections
+            .iter()
+            .map(|section| ConnectorSectionView {
+                label: section.label.clone(),
+                groups: section
+                    .groups
+                    .iter()
+                    .map(|group| ConnectorGroupView {
+                        label: group.label.clone(),
+                        methods: group
+                            .methods
+                            .iter()
+                            .map(|method| ConnectorMethodView {
+                                key: method.key.clone(),
+                                label: method.label.clone(),
+                                mode: method.mode.clone(),
+                                mode_options: method.mode_options.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        note: None,
+    }
+}
+
+pub(crate) fn connector_row_text(row: &ConnectorRowView) -> String {
+    let mut line = format!("{} \u{00b7} {}", row.name, row.state);
+    if row.needs_reauth {
+        line.push_str(" \u{00b7} needs reauth");
+    }
+    if row.is_custom {
+        line.push_str(" \u{00b7} custom");
+    }
+    if !row.description.is_empty() {
+        line.push_str(&format!("\n{}", row.description));
+    }
+    line
+}
+
+/// One sentence for the Connectors page: the count, the connected tally, the
+/// unread state or a refusal's own words.
+pub(crate) fn connectors_sentence(held: &HeldConnectors) -> String {
+    if let Some(note) = &held.note {
+        return note.clone();
+    }
+    if !held.loaded {
+        return "The app has not read the connectors yet.".to_owned();
+    }
+    let connected = held
+        .connectors
+        .iter()
+        .filter(|row| row.state == "connected")
+        .count();
+    format!(
+        "{} connector(s) read, {} connected, {} custom.",
+        held.connectors.len(),
+        connected,
+        held.custom.len()
+    )
+}
+
+pub(crate) fn connector_detail_text(detail: &HeldConnectorDetail) -> String {
+    if let Some(note) = &detail.note {
+        return note.clone();
+    }
+    let Some(row) = &detail.connector else {
+        return String::new();
+    };
+    let mut lines = vec![format!("{}\n{}", row.name, row.description)];
+    lines.push(format!(
+        "State: {} \u{00b7} kind: {}",
+        row.state, row.management_kind
+    ));
+    if let Some(action) = &detail.action {
+        if action.url.is_empty() {
+            lines.push(format!("Connect action: {}", action.r#type));
+        } else {
+            lines.push(format!(
+                "Connect action: {} ({})",
+                action.r#type, action.url
+            ));
+        }
+    }
+    for section in &detail.sections {
+        if !section.label.is_empty() {
+            lines.push(section.label.clone());
+        }
+        for group in &section.groups {
+            lines.push(format!("{}:", group.label));
+            for method in &group.methods {
+                lines.push(format!("  {} \u{00b7} {}", method.label, method.mode));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn repaint_connectors() {
+    let page = CONNECTOR_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    if let Some(page) = page {
+        if let Some(status) = find_widget(page.upcast_ref(), "connectors-status")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+        {
+            status.set_label(&connectors_sentence(&connectors_snapshot()));
+        }
+        if let Some(detail) = find_widget(page.upcast_ref(), "connectors-detail")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+        {
+            let text = connector_detail_text(&connector_detail_snapshot());
+            detail.set_label(&text);
+            detail.set_visible(!text.is_empty());
+        }
+    }
+}
+
+/// Forget the detail when the catalog is repainted: a row press names a
+/// connector the stale detail may not belong to.
+pub(crate) fn connector_detail_forget() {
+    CONNECTOR_DETAIL.with(|store| *store.borrow_mut() = HeldConnectorDetail::default());
+}
+
+/// One feed-search row as both windows print it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FeedSearchUnitView {
+    pub unit_id: String,
+    pub title: String,
+    pub kicker: String,
+    pub body_md: String,
+    pub category: String,
+    pub emoji: String,
+    pub edition_kind: String,
+    pub edition_local_date: String,
+    pub seen: bool,
+    pub origin: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldFeedSearch {
+    pub query: String,
+    pub units: Vec<FeedSearchUnitView>,
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub requested: bool,
+}
+
+thread_local! {
+    static FEED_SEARCH_STORE: std::cell::RefCell<HeldFeedSearch> =
+        std::cell::RefCell::new(HeldFeedSearch::default());
+    static FEED_SEARCH_PAGE: std::cell::RefCell<Option<gtk4::glib::WeakRef<gtk4::Box>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn feed_search_snapshot() -> HeldFeedSearch {
+    FEED_SEARCH_STORE.with(|store| store.borrow().clone())
+}
+
+pub(crate) fn feed_search_cache(held: HeldFeedSearch) {
+    FEED_SEARCH_STORE.with(|store| *store.borrow_mut() = held);
+}
+
+pub(crate) fn held_feed_search_from(answer: &muse_account::FeedSearchAnswer) -> HeldFeedSearch {
+    HeldFeedSearch {
+        query: answer.query.clone(),
+        units: answer
+            .units
+            .iter()
+            .map(|unit| FeedSearchUnitView {
+                unit_id: unit.unit_id.clone(),
+                title: unit.title.clone(),
+                kicker: unit.kicker.clone(),
+                body_md: unit.body_md.clone(),
+                category: unit.category.clone(),
+                emoji: unit.emoji.clone(),
+                edition_kind: unit.edition_kind.clone(),
+                edition_local_date: unit.edition_local_date.clone(),
+                seen: unit.seen,
+                origin: unit.origin.clone(),
+            })
+            .collect(),
+        note: None,
+        requested: true,
+    }
+}
+
+/// The search section's one sentence: what it read, that it is searching,
+/// that no query was typed, or the refusal's own words.
+pub(crate) fn feed_search_sentence(held: &HeldFeedSearch) -> String {
+    if let Some(note) = &held.note {
+        return note.clone();
+    }
+    if held.query.is_empty() {
+        return String::new();
+    }
+    if !held.requested {
+        return format!("Searching the feed for \u{201c}{}\u{201d}…", held.query);
+    }
+    format!(
+        "{} unit(s) matching \u{201c}{}\u{201d}.",
+        held.units.len(),
+        held.query
+    )
+}
+
+fn feed_search_row_text(unit: &FeedSearchUnitView) -> String {
+    let mut lines = Vec::new();
+    let mut meta = String::new();
+    if !unit.emoji.is_empty() {
+        meta.push_str(&unit.emoji);
+        meta.push(' ');
+    }
+    if !unit.kicker.is_empty() {
+        meta.push_str(&unit.kicker);
+    }
+    if !unit.category.is_empty() {
+        if !meta.is_empty() {
+            meta.push_str(" \u{00b7} ");
+        }
+        meta.push_str(&unit.category);
+    }
+    if !unit.edition_local_date.is_empty() {
+        if !meta.is_empty() {
+            meta.push_str(" \u{00b7} ");
+        }
+        meta.push_str(&unit.edition_local_date);
+    }
+    if unit.seen {
+        meta.push_str(" \u{00b7} seen");
+    }
+    if !meta.is_empty() {
+        lines.push(meta);
+    }
+    lines.push(unit.title.clone());
+    if !unit.body_md.is_empty() {
+        lines.push(unit.body_md.clone());
+    }
+    lines.join("\n")
+}
+
+/// Paint the held search beside the feed cards, from the widget names the
+/// page built rather than the widgets themselves, so a repaint after the
+/// page is gone cannot borrow it.
+pub(crate) fn repaint_feed_search() {
+    let page = FEED_SEARCH_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    let Some(page) = page else {
+        return;
+    };
+    let held = feed_search_snapshot();
+    if let Some(status) = find_widget(page.upcast_ref(), "feed-search-status")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        let sentence = feed_search_sentence(&held);
+        status.set_label(&sentence);
+        status.set_visible(!sentence.is_empty());
+    }
+    let Some(list) = named_list(&page, "feed-search-results") else {
+        return;
+    };
+    clear_list(&list);
+    let chat = FEED_SEARCH_CHAT.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    for unit in &held.units {
+        let button = gtk4::Button::with_label(&feed_search_row_text(unit));
+        button.set_has_frame(false);
+        button.set_halign(gtk4::Align::Start);
+        button.set_tooltip_text(Some("Read this unit (read-only)"));
+        if let Some(chat) = &chat {
+            let chat = std::rc::Rc::downgrade(chat);
+            let id = unit.unit_id.clone();
+            button.connect_clicked(move |_| {
+                if let Some(chat) = chat.upgrade() {
+                    chat.load_feed_unit(id.clone());
+                }
+            });
+        }
+        list.append(&button);
+    }
+    let held = feed_unit_snapshot();
+    let text = feed_unit_text(&held);
+    if let Some(image) = find_widget(page.upcast_ref(), "feed-unit-image") {
+        image.set_visible(
+            held.unit
+                .as_ref()
+                .is_some_and(|unit| !unit.image_url.is_empty()),
+        );
+    }
+    if let Some(heading) = find_widget(page.upcast_ref(), "feed-unit-heading") {
+        heading.set_visible(!text.is_empty());
+    }
+    if let Some(detail) = find_widget(page.upcast_ref(), "feed-unit-detail")
+        .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+    {
+        detail.set_label(&text);
+        detail.set_visible(!text.is_empty());
+    }
+}
+
+/// One feed unit's detail as both windows print it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct HeldFeedUnitDetail {
+    pub unit: Option<muse_account::FeedUnitDetail>,
+    pub note: Option<String>,
+}
+
+thread_local! {
+    static FEED_UNIT_STORE: std::cell::RefCell<HeldFeedUnitDetail> =
+        std::cell::RefCell::new(HeldFeedUnitDetail::default());
+    static FEED_SEARCH_CHAT: std::cell::RefCell<Option<std::rc::Weak<crate::app::Chat>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn feed_unit_snapshot() -> HeldFeedUnitDetail {
+    FEED_UNIT_STORE.with(|store| store.borrow().clone())
+}
+
+/// One Feed write the native page sends: the exact argument the bridge op
+/// takes, recorded so a widget test can assert what a press emitted without
+/// a live account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FeedWrite {
+    Seen { unit_id: String },
+    Tap { unit_id: String, kind: String },
+    Regenerate,
+    Reorder { unit_id: String, position: i64 },
+    DeletePrompt { prompt_id: String },
+}
+
+thread_local! {
+    static FEED_WRITES: std::cell::RefCell<Vec<FeedWrite>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static FEED_PROMPT_ID: std::cell::RefCell<String> =
+        const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The native controls' one exit: the request is recorded, then the chat
+/// panel sends it through the bridge exactly once. The web page's read-only
+/// slice never reaches this.
+fn send_feed_write(chat: &std::rc::Rc<crate::app::Chat>, write: FeedWrite) {
+    FEED_WRITES.with(|slot| slot.borrow_mut().push(write.clone()));
+    match write {
+        FeedWrite::Seen { unit_id } => chat.feed_seen(unit_id),
+        FeedWrite::Tap { unit_id, kind } => chat.feed_tap(unit_id, kind),
+        FeedWrite::Regenerate => chat.feed_regenerate(),
+        FeedWrite::Reorder { unit_id, position } => chat.feed_reorder(unit_id, position),
+        FeedWrite::DeletePrompt { prompt_id } => chat.feed_prompt_delete(prompt_id),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn take_feed_writes() -> Vec<FeedWrite> {
+    FEED_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
+}
+
+pub(crate) fn feed_unit_cache(held: HeldFeedUnitDetail) {
+    FEED_UNIT_STORE.with(|store| *store.borrow_mut() = held);
+}
+
+pub(crate) fn held_feed_unit_from(answer: &muse_account::FeedUnitAnswer) -> HeldFeedUnitDetail {
+    HeldFeedUnitDetail {
+        unit: Some(answer.unit.clone()),
+        note: None,
+    }
+}
+
+/// The detail section's text: the projected scalars, the body as plain text,
+/// the service's own "why", and the graphic's kind rather than its markup.
+pub(crate) fn feed_unit_text(held: &HeldFeedUnitDetail) -> String {
+    if let Some(note) = &held.note {
+        return note.clone();
+    }
+    let Some(unit) = &held.unit else {
+        return String::new();
+    };
+    let mut meta = Vec::new();
+    if !unit.kicker.is_empty() {
+        meta.push(unit.kicker.clone());
+    }
+    if !unit.category.is_empty() {
+        meta.push(unit.category.clone());
+    }
+    if !unit.edition_local_date.is_empty() {
+        meta.push(unit.edition_local_date.clone());
+    }
+    if unit.seen {
+        meta.push("seen".to_owned());
+    }
+    let mut lines = Vec::new();
+    if !unit.emoji.is_empty() {
+        lines.push(unit.emoji.clone());
+    }
+    lines.push(unit.title.clone());
+    if !meta.is_empty() {
+        lines.push(meta.join(" \u{00b7} "));
+    }
+    if !unit.body_md.is_empty() {
+        lines.push(unit.body_md.clone());
+    }
+    if !unit.why.is_empty() {
+        lines.push(format!("Why this: {}", unit.why));
+    }
+    if !unit.attachment_kind.is_empty() {
+        lines.push(format!("Graphic: {}", unit.attachment_kind));
+    }
+    if !unit.image_url.is_empty() {
+        lines.push(format!("Image: {}", unit.image_url));
+    }
+    if !unit.social_source_name.is_empty() {
+        lines.push(format!("Source: {}", unit.social_source_name));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn repaint_feed_unit() {
+    repaint_feed_search();
 }

@@ -436,6 +436,9 @@ impl ComposerRow {
         let input = gtk4::TextView::new();
         input.set_hexpand(true);
         input.set_wrap_mode(gtk4::WrapMode::WordChar);
+        // The "Message" overlay is a label in the tree, not a caption GTK
+        // links to the input, so the input names itself the same words.
+        describe(&input, "Message");
         input.set_accepts_tab(false);
         input.add_css_class("muse-ask");
         let scroll = gtk4::ScrolledWindow::new();

@@ -809,9 +809,10 @@ gained `memory_search` and `memory_get`, projecting only the address, the text a
 citation — a hit with no address or no text is counted as unreadable, never listed as
 something that cannot be opened — and a not-found `memory.get` answer projects as
 `found: false` rather than an error, because it is the service's statement about state, not a
-failed read. The Memory page lives under the rail's **Menu**, not as a nav item (the web menu
-is the menu, and memory is a settings-level surface there): it searches, lists and opens
-passages, refuses to start without a connected account, and changes nothing.
+failed read. The Memory page is a nav page in both windows again (Nov 27, 2026; it had
+lived under the rail's **Menu**): it searches, lists and opens passages from the app's one
+projection -- the native GTK page and the React page word a read identically -- refuses to
+start without a connected account, and changes nothing.
 
 *Forget is not buildable: no route forgets an entry (Nov 14, 2026).* The pinned table carries
 exactly four memory routes — `memory.search`, `memory.get`, `memory.consolidate`,
@@ -825,16 +826,18 @@ is upstream's newest commit (2026-09-17, no tags), and the table's only memory p
 four `POST`s — no delete, forget, write, update or edit exists under any other name. Until then
 P6 is met for reading and search only.
 
-*Cut (Nov 19, 2026, owner's call).* The Memory and Policy pages are
-gone: neither has a web counterpart (the web menu is Chat, Search,
-Library, Ideas, Goals, Create, Feed plus Settings — memory is a
-settings-level surface there, policy lives server-side), so they
-were app-only surfaces with no parity target. The bridge and client
-keep their `memory_search`, `memory_get`, `policy_settings` and
-connector-reset ops — tested and untouched — and the chat panel
-keeps its Policy section beside the pending list; only the
-standalone pages were removed, with a guard test (`cut_pages_stay_cut`)
-so re-adding one is a decision, never an accident. Note: per-grant
+*Cut (Nov 19, 2026, owner's call), half of it undone (Nov 27, 2026).*
+The Policy page is still gone: it has no web counterpart (the web menu
+is Chat, Search, Library, Ideas, Goals, Create, Feed plus Settings),
+so it was an app-only surface with no parity target. The bridge and
+client keep `policy_settings` and the connector-reset ops — tested and
+untouched — and the chat panel keeps its Policy section beside the
+pending list. The Memory page was restored at the owner's request for
+this parity mission: the web menu has no memory entry either, but the
+surface is real and now ships read-only in both windows (see above). A
+guard test (`cut_pages_stay_cut`) holds both halves — `memory` is a
+page, `policy` is cut — and names that reason inside the test, so
+either change stays a decision, never an accident. Note: per-grant
 revoke currently has no surface — the `permissions`/`revoke` ops are
 retained and tested, but only the settings flips remain pressable
 (in the chat panel). If the live-revoke proof needs a button, that
@@ -852,6 +855,29 @@ write behind P2, proactive event delivery, read-back verification, and custom-co
 
 *Gate:* one real provider end to end: read, drafted write, approved write, verified read-back, revoked
 cleanly; a denied write mutates nothing.
+
+*Calendar and mail surfaces landed (Nov 27, 2026).* The two provider connectors this tree already
+carried now have pages in both windows (`apps/muse/src/connectors.rs` for the session and both
+wires, the GTK pages in `pages.rs`, the React pages in `apps/muse-window`). CalDAV reads the next
+seven days across the account's calendars; IMAP reads the newest INBOX headers; creation and send
+are staged locally as the crate's exact bytes and only the second press performs the one `PUT` or
+SMTP send, then the read is repeated. The credential question is settled the narrow way: the sheet
+lives in **process memory only** — no credential store, config, keyring or environment variable,
+`Forget` wipes it (volatile overwrite before release), and the held states both windows paint have
+no field for a password. **Contacts landed the same day** as a read-only CardDAV page in both
+windows on a new `muse-contacts` crate (discovery, per-book `addressbook-query` listing, one card by
+`GET`; loopback tests for two-book listing, failure, empty-book and the card's fields), so contact
+creation and updates are the remaining gap there. Still open in this phase: OAuth, declared scopes, a
+read-only default per connector, push events, custom-connector authoring, and messaging, which has
+no connector crate in the tree at all. **Notes landed the same day** as a local, non-provider
+notebook in both windows on a new `muse-notes` crate (one atomically written JSON file, no network,
+no credentials), so what remains on that front is any provider-side notes sync, not the page. The two page-level gaps recorded here on Nov 27, 2026 were
+closed the same day: the calendar page carries a **picker** and stages into the calendar it names
+(the picker's path travels in `calendar.stage`, becomes `CalendarDraft.calendar_path`, and is proven
+by a two-calendar loopback test where the other calendar's `PUT` would 404), and the mail page
+**opens a message** through `mail.read`, painting the crate's own `read_text` body with loading and
+failure surfaces of its own. A live provider round trip is still owed from a seat that holds
+credentials; the crates' loopback integration tests are the wire proof so far.
 
 ### P8 — Browser parity (M)
 
@@ -924,10 +950,12 @@ presses are in the live-proof group, and the P5 export probe is in the buildable
   whose encoded answer would not fit the host's one-line frame, arrives as its size
   and shape instead of its content. The first live proof (a real space's export size
   and format, logged as the export-probe line) lands in the next op-timing upload.
-- Search page wiring: `chat.search` is a recorded GET; its query parameters need one read
-  probe to ground, then the (currently unwired) Search page can read through it.
-- P6: reading and search shipped (Nov 14, 2026); "correct and forget" stays blocked on a
-  memory mutation route the table does not carry.
+- Search page wiring: shipped. `chat.search` (a recorded GET) is what both windows' Search
+  page reads through the bridge's `search` op; the page's `search.run` sends the typed words
+  and repaints the held rows, and an empty query is refused before the wire.
+- P6: reading and search shipped (Nov 14, 2026), and the page itself is back in both windows
+  (Nov 27, 2026); "correct and forget" stays blocked on a memory mutation route the table
+  does not carry.
 - P8: the agent-browser page is blocked on task-id discovery, settled as far as the
   recorded sources go (Nov 14, 2026): every browser route is addressed by a task id
   (`/api/browser-task/{task_id}/...`), and no route consumer, document or existing
@@ -963,15 +991,12 @@ presses are in the live-proof group, and the P5 export probe is in the buildable
 
 **Blocked on an unrecorded write shape (a probe needs Patrick's go; the shape is never
 guessed).**
-- Feed prompt editing: `feed.prompt.update` exists, and `feed.prompt.get` shows the prompt
-  as `free_text`/`full_prompt` plus `enabled`, but no consumer anywhere records the PATCH
-  body. The same gap, smaller: `feed.regenerate`, `feed.unit.tap` (native Discuss already
-  covers the reader's need).
-- Idea feedback and engagement (`api.ideas.feedback`, `api.ideas.engagement` bodies
-  unrecorded) and with them the web's per-card menu and built-state display; `api.idea-cards.detail`
-  is the recorded GET to ground the state half.
-- Goal creation and editing: `goal_prompt` and `goals.update` bodies unrecorded.
-- The model picker: `model.set`'s body unrecorded.
+- Landed since this list was written (Dec 2, 2026), each learned from the service's own
+  validation rather than guessed:
+  `feed.prompt.update`/`feed.regenerate`/`feed.unit.tap` (native Feed controls, bridge tests),
+  `api.ideas.feedback`/`engagement` ("Not interested"/"More like this"), `goal_create` and
+  `goals.update` (create, rename, complete), and `model.set` (`{"model": id}` from the
+  picker's own listing). The feature matrix's route table carries each row's evidence.
 - Drag-and-drop file sending: the plausible path (an `fs.write` plus a send referencing the
   service-side path) is a write shape. The probe is BUILT (Nov 14, 2026, with Patrick's go):
   a bridge `attach_probe` op and an "Attach probe" item in a chat's actions menu run it once in
@@ -982,8 +1007,9 @@ guessed).**
   closes it just as firmly.
 
 **Blocked service-side (nothing to build until the service moves).**
-- P7 connectors: `connectors.list` answers 500 `internal_error`. Retry it before building
-  any connector UI.
+- P7 connectors: landed. `connectors.list` answers 200 for this account (177 rows,
+  Dec 2, 2026), and both windows now carry the Connectors page (catalog, detail, and the
+  channel inventory); the writes it cannot do are listed in the feature matrix.
 - Library preview for artifacts: `artifacts.fetch_url` returns `url: null` for every
   accepted shape. Space rows preview through `spaces.export_html` instead (above).
 - P3 screen capture: a decoded application frame is capped at 256 KiB and results are JSON,
