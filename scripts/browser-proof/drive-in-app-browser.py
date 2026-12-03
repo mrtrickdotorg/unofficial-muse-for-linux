@@ -117,12 +117,80 @@ def say(*parts):
     log.flush()
 
 
+# AT-SPI's role for a node, in the words this driver matches on. `GetRoleName`
+# is the first choice, but newer at-spi2-core (Ubuntu 26.04's, which the CI job
+# runs on) answers an empty name for most nodes -- the port decision measured
+# 123 of a window's 128 -- so the numeric `GetRole` is mapped when the name is
+# missing. An unmapped role keeps its number; the walk still reads names.
+ROLE_WORDS = [
+    ("APPLICATION", "application"),
+    ("FRAME", "frame"),
+    ("WINDOW", "window"),
+    ("DIALOG", "dialog"),
+    ("PUSH_BUTTON", "push button"),
+    ("TOGGLE_BUTTON", "toggle button"),
+    ("ENTRY", "entry"),
+    ("TEXT", "text"),
+    ("HEADING", "heading"),
+    ("PARAGRAPH", "paragraph"),
+    ("DOCUMENT_FRAME", "document frame"),
+    ("DOCUMENT_WEB", "document web"),
+    ("PANEL", "panel"),
+    ("FILLER", "filler"),
+    ("LINK", "link"),
+    ("LIST", "list"),
+    ("LIST_ITEM", "list item"),
+    ("LABEL", "label"),
+    ("SECTION", "section"),
+    ("FORM", "form"),
+    ("IMAGE", "image"),
+    ("SCROLL_PANE", "scroll pane"),
+    ("TABLE", "table"),
+    ("TABLE_CELL", "table cell"),
+    ("CHECK_BOX", "check box"),
+]
+
+
+def role_value(role):
+    try:
+        return int(role)
+    except Exception:
+        return getattr(role, "value", None)
+
+
+ROLES = {}
+for _member, _word in ROLE_WORDS:
+    _role = getattr(Atspi.Role, _member, None) if hasattr(Atspi, "Role") else None
+    if _role is not None:
+        ROLES[role_value(_role)] = _word
+
+# `BROWSER_PROOF_IGNORE_ROLE_NAMES=1` reads the numeric role only: the way to
+# run here what a newer at-spi2-core does on a runner, where this host names
+# every role.
+IGNORE_ROLE_NAMES = os.environ.get("BROWSER_PROOF_IGNORE_ROLE_NAMES", "") == "1"
+
+
+def role_of(node):
+    if not IGNORE_ROLE_NAMES:
+        try:
+            name = node.get_role_name() or ""
+        except Exception:
+            name = ""
+        if name:
+            return name
+    try:
+        value = role_value(node.get_role())
+    except Exception:
+        return ""
+    return ROLES.get(value, str(value))
+
+
 def tree(root=None):
     out = []
 
     def walk(node, depth=0):
         try:
-            out.append((depth, node.get_role_name(), node.get_name() or "", node))
+            out.append((depth, role_of(node), node.get_name() or "", node))
         except Exception:
             return
         if depth > 60:
@@ -487,6 +555,9 @@ while time.monotonic() < deadline and find("push button", "Browser") is None:
     time.sleep(0.5)
 if find("push button", "Browser") is None:
     say("the shell window never came up; is the app's page served?")
+    say("  the accessibility tree, so a failure names what it did see:")
+    for depth, role, name, _ in tree()[:80]:
+        say("   ", "  " * depth + role, repr(name))
     window.terminate()
     sys.exit(2)
 say("window ready")
