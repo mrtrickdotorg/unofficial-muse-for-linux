@@ -58,6 +58,13 @@ The address is typed with XTEST: WebKitGTK's current AT-SPI tree serves `Text`
 but no `EditableText` on HTML text fields, so `set_text_contents` is tried and
 the keystrokes are the fallback (see `scripts/at-spi-probe.py`).
 
+Roles are matched by meaning, not by one spelling: newer at-spi2-core names the
+rail's control `button` where this seat's says `push button` (and `text box`
+where it says `entry`), and it answers an empty `GetRoleName` for most nodes, so
+the driver maps the numeric `GetRole` when no name comes back. Reproduce either
+condition on a seat that does not have it with
+`BROWSER_PROOF_ARIA_ROLE_WORDS=1` and `BROWSER_PROOF_IGNORE_ROLE_NAMES=1`.
+
 ## Displays without xkbcomp
 
 Xorg hard-codes `/usr/bin/xkbcomp`. `xvfb-in-namespace.sh` runs `Xvfb` directly

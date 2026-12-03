@@ -170,6 +170,35 @@ for _member, _word in ROLE_WORDS:
 IGNORE_ROLE_NAMES = os.environ.get("BROWSER_PROOF_IGNORE_ROLE_NAMES", "") == "1"
 
 
+ARIA_ROLE_WORDS = os.environ.get("BROWSER_PROOF_ARIA_ROLE_WORDS", "") == "1"
+ARIA_SPELLINGS = {"push button": "button", "entry": "text box", "frame": "window"}
+
+
+# The same role under at-spi2-core's two spellings: the ARIA-era names newer
+# releases give (`button`, `text box`, `window`) and the ATK-era ones this
+# driver was written against (`push button`, `entry`, `frame`). The CI runner's
+# at-spi2-core names the rail's Browser control `button`, which read as a
+# different role until these were one.
+ROLE_SYNONYMS = {
+    "button": "push button",
+    "text box": "entry",
+    "text field": "entry",
+    "text entry": "entry",
+    "window": "frame",
+    "text block": "paragraph",
+    "static text": "paragraph",
+}
+
+
+def aria(word):
+    """A role in the runner's spellings when the knob asks for them."""
+    return ARIA_SPELLINGS.get(word, word) if ARIA_ROLE_WORDS else word
+
+
+def same_role(seen, wanted):
+    return ROLE_SYNONYMS.get(seen, seen) == ROLE_SYNONYMS.get(wanted, wanted)
+
+
 def role_of(node):
     if not IGNORE_ROLE_NAMES:
         try:
@@ -177,12 +206,12 @@ def role_of(node):
         except Exception:
             name = ""
         if name:
-            return name
+            return aria(name)
     try:
         value = role_value(node.get_role())
     except Exception:
         return ""
-    return ROLES.get(value, str(value))
+    return aria(ROLES.get(value, str(value)))
 
 
 def tree(root=None):
@@ -220,7 +249,7 @@ def tree(root=None):
 
 def app_node():
     for depth, role, name, node in tree():
-        if role == "application" and "muse" in name.lower():
+        if same_role(role, "application") and "muse" in name.lower():
             return node
     return None
 
@@ -234,14 +263,14 @@ def find(role, name=None, window_name=None):
     inside = None
     if window_name is not None:
         for depth, r, n, node in nodes:
-            if r == "frame" and n == window_name:
+            if same_role(r, "frame") and n == window_name:
                 inside = tree(node)
                 break
         if inside is None:
             return None
         nodes = inside
     for depth, r, n, node in nodes:
-        if r != role:
+        if not same_role(r, role):
             continue
         if name is not None and n != name:
             continue
@@ -495,14 +524,14 @@ def browser_page():
         return None, []
     frame = None
     for depth, r, n, node in tree(root):
-        if r == "frame" and n == "Muse — Browser":
+        if same_role(r, "frame") and n == "Muse — Browser":
             frame = node
             break
     if frame is None:
         return None, []
     inner = tree(frame)
-    headings = [n for depth, r, n, _ in inner if r == "heading" and n]
-    texts = [n for depth, r, n, _ in inner if r == "paragraph" and n]
+    headings = [n for depth, r, n, _ in inner if same_role(r, "heading") and n]
+    texts = [n for depth, r, n, _ in inner if same_role(r, "paragraph") and n]
     return frame, headings + texts
 
 
@@ -516,7 +545,7 @@ def browser_heading_names():
     frame, _ = browser_page()
     if frame is None:
         return []
-    return [name for depth, role, name, _ in tree(frame) if role == "heading" and name]
+    return [name for depth, role, name, _ in tree(frame) if same_role(role, "heading") and name]
 
 
 def expect_page(name, timeout=20.0):
@@ -545,7 +574,7 @@ def note():
     if root is None:
         return None
     for depth, r, n, node in tree(root):
-        if r == "paragraph" and "browser window is open" in (n or ""):
+        if same_role(r, "paragraph") and "browser window is open" in (n or ""):
             return n
     return None
 
