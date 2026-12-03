@@ -123,9 +123,10 @@ fn candidates() -> Vec<Candidate> {
 }
 
 /// Freebuff's Linux download is an AppImage, and running one from the browser's
-/// download folder registers no entry anywhere -- so the search looks where a
-/// download actually lands. `$FREEBUFF_APPIMAGE` answers first when the reader
-/// keeps theirs somewhere else.
+/// download folder registers no entry anywhere -- so the search looks in the two
+/// folders a download lands in. It is a short, flat check on purpose: guessing
+/// further afield is how a press opens a copy nobody asked it to.
+/// `$FREEBUFF_APPIMAGE` answers first when the reader keeps theirs elsewhere.
 fn find_appimage() -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("FREEBUFF_APPIMAGE") {
         let named = PathBuf::from(named);
@@ -135,36 +136,26 @@ fn find_appimage() -> Option<PathBuf> {
     }
     let mut found = Vec::new();
     for dir in appimage_dirs() {
-        scan_dir(&dir, 2, &mut found);
+        scan_dir(&dir, &mut found);
     }
     pick_appimage(found)
 }
 
-/// The folders a download lands in, roughly in the order a reader would think
-/// of them, plus `/opt` for a system-wide unpack.
+/// The folders a download lands in: the file manager's default target and the
+/// folder a reader files a portable app under. Nothing else -- a copy kept
+/// somewhere unusual is named in `$FREEBUFF_APPIMAGE` instead of guessed at.
 fn appimage_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        for name in [
-            "Applications",
-            "AppImages",
-            "bin",
-            ".local/bin",
-            "Downloads",
-            "Desktop",
-        ] {
-            dirs.push(home.join(name));
-        }
-    }
-    dirs.push(PathBuf::from("/opt"));
-    dirs
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    vec![home.join("Applications"), home.join("Downloads")]
 }
 
-/// Collect the Freebuff AppImages in `dir` and one folder below it (a download
-/// that arrived as its own folder, or `/opt/freebuff/…`). Depth is bounded so a
-/// home directory is never walked.
-fn scan_dir(dir: &Path, depth: usize, found: &mut Vec<(PathBuf, std::time::SystemTime)>) {
+/// Collect the Freebuff AppImages sitting directly in `dir`. Flat on purpose:
+/// a download lands here, and walking deeper guesses at installs nobody
+/// described.
+fn scan_dir(dir: &Path, found: &mut Vec<(PathBuf, std::time::SystemTime)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -173,10 +164,7 @@ fn scan_dir(dir: &Path, depth: usize, found: &mut Vec<(PathBuf, std::time::Syste
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if meta.is_dir() {
-            if depth > 1 {
-                scan_dir(&path, depth - 1, found);
-            }
+        if !meta.is_file() {
             continue;
         }
         // The same rule the named path gets: named like Freebuff's AppImage,
@@ -279,24 +267,41 @@ fn reply(target: &Target, opened: bool) -> serde_json::Value {
     serde_json::json!({
         "ok": opened,
         "where": target.at(),
-        "sentence": sentence,
+        "sentence": sentence.clone(),
         "error": sentence,
     })
 }
 
-fn sentence(target: &Target, opened: bool) -> &'static str {
+fn sentence(target: &Target, opened: bool) -> String {
     match (target, opened) {
-        (Target::Desktop(_), true) => "Opened Freebuff Desktop.",
+        (Target::Desktop(_), true) => "Opened Freebuff Desktop.".to_owned(),
         (Target::Desktop(_), false) => {
-            "Freebuff Desktop would not open; freebuff.com/chat is in your browser."
+            "Freebuff Desktop would not open; freebuff.com/chat is in your browser.".to_owned()
         }
-        (Target::AppImage(_), true) => "Opened the Freebuff Desktop AppImage.",
-        (Target::AppImage(_), false) => {
-            "The Freebuff AppImage would not open; freebuff.com/chat is in your browser."
+        // The path is the point: a stale download reads as one in the answer,
+        // instead of looking like the app ignored the reader.
+        (Target::AppImage(path), true) => format!("Opened Freebuff from {}.", shown(path)),
+        (Target::AppImage(path), false) => format!(
+            "The Freebuff AppImage at {} would not open; freebuff.com/chat is in your browser.",
+            shown(path)
+        ),
+        (Target::Browser, true) => "Opened freebuff.com/chat in your browser.".to_owned(),
+        (Target::Browser, false) => {
+            "No browser would open; freebuff.com/chat is the address.".to_owned()
         }
-        (Target::Browser, true) => "Opened freebuff.com/chat in your browser.",
-        (Target::Browser, false) => "No browser would open; freebuff.com/chat is the address.",
     }
+}
+
+/// A path as the sentence shows it: under the home directory it reads `~/…`, so
+/// the answer names the file without a wall of directories.
+fn shown(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        if let Ok(rest) = path.strip_prefix(&home) {
+            return format!("~/{}", rest.display());
+        }
+    }
+    path.display().to_string()
 }
 
 #[cfg(test)]
@@ -358,7 +363,10 @@ mod tests {
         );
         // The press names the product it opened, and the AppImage has a word.
         assert_eq!(Target::AppImage(image.to_path_buf()).at(), "appimage");
-        assert!(sentence(&Target::AppImage(image.to_path_buf()), true).contains("AppImage"));
+        assert!(
+            sentence(&Target::AppImage(image.to_path_buf()), true)
+                .contains("Freebuff-Desktop-0.9.4.AppImage")
+        );
         assert!(
             sentence(&Target::AppImage(image.to_path_buf()), false).contains("freebuff.com/chat")
         );
@@ -419,7 +427,7 @@ mod tests {
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         assert!(!is_appimage(&image), "a plain file is not a launcher");
         let mut found = Vec::new();
-        scan_dir(&dir, 2, &mut found);
+        scan_dir(&dir, &mut found);
         assert!(
             found.is_empty(),
             "the scan took a file with no executable bit: {found:?}"
@@ -427,28 +435,65 @@ mod tests {
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         assert!(is_appimage(&image));
         let mut found = Vec::new();
-        scan_dir(&dir, 2, &mut found);
+        scan_dir(&dir, &mut found);
         assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, image);
+        // Flat: a copy in a subfolder is not this scan's business, however
+        // executable it is.
+        let nested = dir.join("old");
+        std::fs::create_dir_all(&nested).expect("a subfolder");
+        let nested_image = nested.join("Freebuff-0.1.AppImage");
+        std::fs::write(&nested_image, b"an older copy").expect("write");
+        std::fs::set_permissions(&nested_image, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let mut found = Vec::new();
+        scan_dir(&dir, &mut found);
+        assert_eq!(found.len(), 1, "the scan walked a subfolder: {found:?}");
         assert_eq!(found[0].0, image);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The folder list is the contract the README documents, so it is checked
-    /// rather than left to a stray edit.
+    /// The folder list is the contract the README documents: two folders, both
+    /// where a download lands, and nothing guessed beyond them.
     #[test]
-    fn the_search_cover_the_folders_a_download_lands_in() {
+    fn the_search_stays_in_the_folders_a_download_lands_in() {
         let dirs = appimage_dirs();
         let named: Vec<String> = dirs
             .iter()
             .map(|dir| dir.to_string_lossy().into_owned())
             .collect();
-        for expected in ["Applications", "Downloads", "Desktop", ".local/bin"] {
+        assert_eq!(dirs.len(), 2, "{named:?}");
+        assert!(named.iter().any(|dir| dir.ends_with("Applications")));
+        assert!(named.iter().any(|dir| dir.ends_with("Downloads")));
+        for refused in ["/bin", "/.local/bin", "/AppImages", "/Desktop"] {
             assert!(
-                named.iter().any(|dir| dir.ends_with(expected)),
-                "no {expected} in {named:?}"
+                !named.iter().any(|dir| dir.ends_with(refused)),
+                "the search still looks in {refused}: {named:?}"
             );
         }
-        assert!(named.iter().any(|dir| dir == "/opt"));
+        assert!(!named.iter().any(|dir| dir == "/opt"), "{named:?}");
+    }
+
+    /// The answer names the file it opened, so a stale download reads as one
+    /// instead of looking like the press was ignored.
+    #[test]
+    fn the_answer_names_the_file_it_opened() {
+        let image = Path::new("/home/reader/Downloads/Freebuff-0.8.AppImage");
+        let line = sentence(&Target::AppImage(image.to_path_buf()), true);
+        assert!(line.contains("Freebuff-0.8.AppImage"), "got {line}");
+        let missed = sentence(&Target::AppImage(image.to_path_buf()), false);
+        assert!(missed.contains("Freebuff-0.8.AppImage"), "got {missed}");
+        assert!(missed.contains("freebuff.com/chat"), "got {missed}");
+        // Under the home directory the sentence reads `~/…`; elsewhere the
+        // whole path, unchanged.
+        if let Some(home) = std::env::var_os("HOME") {
+            let under = PathBuf::from(home).join("Downloads/Freebuff-0.9.AppImage");
+            assert_eq!(shown(&under), "~/Downloads/Freebuff-0.9.AppImage");
+        }
+        assert_eq!(
+            shown(Path::new("/srv/apps/Freebuff.AppImage")),
+            "/srv/apps/Freebuff.AppImage"
+        );
     }
 
     #[test]
