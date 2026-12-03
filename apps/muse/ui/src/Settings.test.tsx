@@ -650,6 +650,35 @@ describe("the Settings web page", () => {
     expect(commands.filter((seen) => seen === "settings.models")).toHaveLength(1);
   });
 
+  // The Freebuff card is a handoff, not a model row: one press sends one
+  // `freebuff.open`, and the page paints the app's own sentence rather than
+  // wording an outcome itself.
+  it("hands the Freebuff press to the app and paints its sentence", async () => {
+    const held = bootPayload({
+      freebuff_note: "Freebuff's free tier runs inside Freebuff's own product.",
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel((command) =>
+      command === "settings.snapshot"
+        ? { ok: true, ...held }
+        : command === "settings.models"
+          ? { ok: true, line: "read settings.models" }
+          : { ok: true, where: "browser", sentence: "Opened freebuff.com/chat in your browser." },
+    );
+
+    render(<Settings />);
+    await waitFor(() => expect(commands).toEqual(["settings.snapshot"]));
+    openPane("Models");
+    expect(
+      screen.getByText("Freebuff's free tier runs inside Freebuff's own product."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Freebuff chat" }));
+    expect(
+      await screen.findByText("Opened freebuff.com/chat in your browser."),
+    ).toBeInTheDocument();
+    expect(commands.filter((seen) => seen === "freebuff.open")).toHaveLength(1);
+  });
+
   // Muse 14.1's Settings is ten panes. Each one is reachable here; the six
   // with a route behind them read it on the press that opens them, exactly
   // once, and the four without one print the table's reason and ask nothing.

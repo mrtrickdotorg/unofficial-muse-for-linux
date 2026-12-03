@@ -631,6 +631,9 @@ export type SettingsSnapshot = {
   /// The reason a pane with no route in the pinned table gives, word for word
   /// on both surfaces.
   pane_note?: string;
+  /// The Freebuff card's explanation: the app words it once, in
+  /// `freebuff::CARD_NOTE`, and both surfaces print that string.
+  freebuff_note?: string;
   // Optional only for a fixture that predates the picker: the native payload
   // always carries it, and a snapshot without one paints "not read yet".
   voices?: SettingsVoices;

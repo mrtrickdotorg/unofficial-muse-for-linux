@@ -14,6 +14,7 @@ mod chat_view;
 mod composer;
 mod connectors;
 mod desktop;
+mod freebuff;
 mod images;
 mod local_host;
 mod login;

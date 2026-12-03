@@ -34,6 +34,7 @@ The window follows the same menu as muse.ai, in the same order — **Chat, Searc
 - A **side panel** keeps company on the right: who's connected, what your agents did today, your scheduled tasks (deletion included), and recent runs.
 - **Search** reads your conversations through the service's own search route: type words, get the matches with the line each one matched, and press a result to open that conversation in Chat — both the native list and the shell window's Search page. **Create** keeps its seat in the menu and says so honestly, because the service offers this client no create surface yet.
 - **Choosing a folder** (the session folder on sign-in, a grant on Local host) happens on a sheet inside the window, and the sheet can make the folder it stands in: type a name, press Create, and the new folder is made private (0700), opened, and ready for "Use this folder". The chat that follows is that folder's: the first message of a new chat starts the session, and the new conversation appears in History at once, marked as the open one.
+- **Freebuff** is a handoff, not a second brain. **Settings → Models** carries an **Open Freebuff chat** card: it opens the installed Freebuff Desktop when your desktop knows it, and `freebuff.com/chat` in your browser otherwise. Muse never calls Freebuff's endpoints or holds its credentials, because Freebuff's free tier is only usable inside Freebuff's own product — so the conversation stays in Freebuff, and Muse's model picker stays Muse-only.
 
 ## Your agent, carefully
 

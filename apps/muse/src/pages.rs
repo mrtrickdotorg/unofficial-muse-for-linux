@@ -1763,6 +1763,43 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             let account_label = settings_pane_read(&account_pane, "account");
             let activity_label = settings_pane_read(&activity_pane, "activity");
             let models_label = settings_pane_read(&models_pane, "models");
+            // Freebuff's free tier is only usable inside Freebuff's own
+            // product, so this card is a handoff and not a second model
+            // provider: the press opens the installed Freebuff Desktop when
+            // the desktop knows it, and freebuff.com/chat in the reader's
+            // browser otherwise. The model picker above stays the account's
+            // (`model.set`), and nothing here touches Freebuff.
+            let freebuff_title = gtk4::Label::new(Some(crate::freebuff::CARD_TITLE));
+            freebuff_title.set_widget_name("settings-freebuff-title");
+            freebuff_title.set_xalign(0.0);
+            models_pane.append(&freebuff_title);
+            let freebuff_note = gtk4::Label::new(Some(crate::freebuff::CARD_NOTE));
+            freebuff_note.set_widget_name("settings-freebuff-note");
+            freebuff_note.set_wrap(true);
+            freebuff_note.set_xalign(0.0);
+            freebuff_note.add_css_class("dim-label");
+            models_pane.append(&freebuff_note);
+            let freebuff_open = gtk4::Button::with_label(crate::freebuff::BUTTON_LABEL);
+            freebuff_open.set_widget_name("settings-freebuff-open");
+            models_pane.append(&freebuff_open);
+            let freebuff_status = gtk4::Label::new(None);
+            freebuff_status.set_widget_name("settings-freebuff-status");
+            freebuff_status.set_wrap(true);
+            freebuff_status.set_xalign(0.0);
+            models_pane.append(&freebuff_status);
+            {
+                // The app's own sentence, the same one the shell paints: this
+                // page never words the outcome itself.
+                let status = freebuff_status.clone();
+                freebuff_open.connect_clicked(move |_| {
+                    let answer = crate::freebuff::open();
+                    let line = answer
+                        .get("sentence")
+                        .and_then(|sentence| sentence.as_str())
+                        .unwrap_or("");
+                    status.set_text(line);
+                });
+            }
             let spaces_label = settings_pane_read(&spaces_pane, "spaces");
             let info = gtk4::Label::new(None);
             info.set_widget_name("settings-info");
@@ -7887,6 +7924,9 @@ pub(crate) struct HeldSettings {
     /// The sentence the four route-less panes print, so both surfaces say the
     /// service's reason in the same words
     pub pane_note: String,
+    /// The Freebuff card's explanation, worded once in `freebuff::CARD_NOTE`:
+    /// the native card and the shell print the same string.
+    pub freebuff_note: String,
 }
 
 thread_local! {
@@ -7940,6 +7980,7 @@ pub(crate) fn settings_snapshot() -> HeldSettings {
         policy: SETTINGS_POLICY.with(|store| store.borrow().clone()),
         voices: voices_snapshot(),
         pane_note: SETTINGS_PANE_NO_ROUTE.to_owned(),
+        freebuff_note: crate::freebuff::CARD_NOTE.to_owned(),
     }
 }
 
@@ -13402,6 +13443,33 @@ pub(crate) mod tests {
                 );
             }
         }
+
+        // The Freebuff card lives in the Models pane and is a handoff, not a
+        // model row: one press answers with the app's own sentence, and under
+        // the test build it records the choice instead of launching anything.
+        let freebuff_title = find_widget(settings_page.upcast_ref(), "settings-freebuff-title")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the Models pane carries the Freebuff card");
+        assert_eq!(freebuff_title.text().as_str(), crate::freebuff::CARD_TITLE);
+        let freebuff_note = find_widget(settings_page.upcast_ref(), "settings-freebuff-note")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the Freebuff card explains itself");
+        assert_eq!(freebuff_note.text().as_str(), crate::freebuff::CARD_NOTE);
+        let freebuff_open = find_widget(settings_page.upcast_ref(), "settings-freebuff-open")
+            .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+            .expect("the Freebuff card offers its one press");
+        assert_eq!(
+            freebuff_open.label().as_deref(),
+            Some(crate::freebuff::BUTTON_LABEL)
+        );
+        freebuff_open.emit_clicked();
+        let freebuff_status = find_widget(settings_page.upcast_ref(), "settings-freebuff-status")
+            .and_then(|widget| widget.downcast::<gtk4::Label>().ok())
+            .expect("the Freebuff card says what it opened");
+        assert!(
+            !freebuff_status.text().is_empty(),
+            "the Freebuff press paints the app's own sentence"
+        );
 
         // The row wraps rather than clipping: at a narrow width the ten tabs
         // need more rows, and at a wide one they still fit on one.

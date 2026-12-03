@@ -130,6 +130,10 @@ export function Settings() {
   const [paneLines, setPaneLines] = useState<Record<string, string>>({});
   const [paneBusy, setPaneBusy] = useState<string | null>(null);
   const [paneRefusal, setPaneRefusal] = useState<string | null>(null);
+  // The Freebuff card's answer: the app's own sentence, never wording this
+  // page made up. Under the app's test build the press records the choice.
+  const [freebuffStatus, setFreebuffStatus] = useState<string | null>(null);
+  const [freebuffBusy, setFreebuffBusy] = useState(false);
 
   // The voice pane's read answers the whole settings surface plus the pane's
   // own line, so the pane press and the Refresh press paint it the same way --
@@ -330,6 +334,24 @@ export function Settings() {
       : voice.name.toLowerCase().includes(needle) ||
         voice.description.toLowerCase().includes(needle),
   );
+
+  const openFreebuff = async () => {
+    if (freebuffBusy) return;
+    setFreebuffBusy(true);
+    try {
+      // One press, one handoff. The app picks the product -- Freebuff Desktop
+      // when the desktop knows it, the browser otherwise -- and answers with
+      // what it opened; this page paints that sentence and nothing else.
+      const answer = await call<{ ok: boolean; where: string; sentence: string }>(
+        "freebuff.open",
+      );
+      setFreebuffStatus(answer.sentence);
+    } catch (failure) {
+      setFreebuffStatus(sentence(failure));
+    } finally {
+      setFreebuffBusy(false);
+    }
+  };
 
   return (
     <div className="page settings-page">
@@ -546,6 +568,24 @@ export function Settings() {
       {pane === "models" && (
         <div className="settings-pane">
           <PaneLine line={paneLines.models} />
+          {/* Freebuff's free tier only runs inside Freebuff's own product, so
+              this is a handoff, not a second model provider. The words are the
+              app's (`freebuff::CARD_NOTE`), carried in the snapshot so the two
+              surfaces cannot drift. */}
+          <h2 className="section">Freebuff</h2>
+          <p className="note">
+            {data?.freebuff_note ??
+              "Freebuff's free tier runs inside Freebuff's own product, so this card opens it rather than routing Muse turns to it. The conversation stays in Freebuff, and Muse's model picker above stays Muse-only."}
+          </p>
+          <button
+            type="button"
+            className="inline-button"
+            disabled={freebuffBusy}
+            onClick={() => void openFreebuff()}
+          >
+            {freebuffBusy ? "Opening…" : "Open Freebuff chat"}
+          </button>
+          {freebuffStatus && <p className="note">{freebuffStatus}</p>}
         </div>
       )}
 

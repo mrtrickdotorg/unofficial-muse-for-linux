@@ -2524,6 +2524,12 @@ pub(crate) fn handle_command_with(
             crate::pages::settings_spaces_line,
         )),
         // The app's one sign-out press, whichever surface makes it.
+        // The Freebuff card's one press: a local action, not a read. Freebuff's
+        // free tier is only usable inside Freebuff's own product, so the app
+        // opens Freebuff Desktop when the desktop knows it and
+        // freebuff.com/chat in the reader's browser otherwise -- never its
+        // endpoints, and never a Freebuff credential.
+        "freebuff.open" => Answer::Now(crate::freebuff::open()),
         "settings.sign_out" => route_answer(routes.map(|routes| (routes.sign_out)())),
         // The host polls its own controller every 250 ms and the native paint
         // re-projects each time, so this answer follows that pump: the page
@@ -5551,6 +5557,33 @@ mod tests {
             Fetched::SettingsPane { .. } => panic!("a voice read must not answer a pane read"),
             Fetched::Billing(..) => panic!("no client, no billing"),
         }
+    }
+
+    /// The Freebuff card is a local action, not a wire read: the app names the
+    /// product it would open and answers at once, and the test build records
+    /// the choice instead of launching anything.
+    #[test]
+    fn the_freebuff_card_answers_with_the_product_it_opens() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":23,"cmd":"freebuff.open"}"#, None, None);
+        assert_eq!(id, serde_json::json!(23));
+        assert_eq!(command, "freebuff.open");
+        let Answer::Now(reply) = answer else {
+            panic!("the Freebuff card answers at once; it has no worker to wait on");
+        };
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        assert!(
+            matches!(reply["where"].as_str(), Some("desktop") | Some("browser")),
+            "the answer names the product it opened, got {reply}"
+        );
+        // The sentence names the product it opened: the Desktop app by name, or
+        // the address when the reader's browser took it.
+        assert!(
+            reply["sentence"].as_str().is_some_and(
+                |line| line.contains("Freebuff Desktop") || line.contains("freebuff.com/chat")
+            ),
+            "the answer carries a sentence the page can paint, got {reply}"
+        );
     }
 
     /// The wallet is a wire read of its own: the page asks, the app goes to
