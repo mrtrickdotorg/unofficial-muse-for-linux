@@ -53,10 +53,19 @@ a wrapper's.
 Each step is an assertion, not a note: the run fails (exit 1) unless the window
 shows the page that step names, so a blank, closed or wrong-page window cannot
 pass the job. Reload is checked after the press, so a blank window fails too.
+The address is checked the same way before each **Open**: the field has to hold
+the URL the step typed, or the run stops with the field's contents and the tree
+around it. XTEST keystrokes report nothing, so reading the field back is the
+only thing that can tell an address that landed from one that went nowhere.
 
 The address is typed with XTEST: WebKitGTK's current AT-SPI tree serves `Text`
 but no `EditableText` on HTML text fields, so `set_text_contents` is tried and
-the keystrokes are the fallback (see `scripts/at-spi-probe.py`).
+the keystrokes are the fallback (see `scripts/at-spi-probe.py`). The field is
+read back through that `Text` interface where the tree has it; where it does
+not -- the CI runner's newer WebKit exports none, which used to log "address
+field now holds None" and press Open anyway -- the driver selects the field and
+reads the **CLIPBOARD** instead. A seat that reads the field fine can exercise
+the clipboard path with `BROWSER_PROOF_NO_ATSPI_TEXT=1`.
 
 Roles are matched by meaning, not by one spelling: newer at-spi2-core names the
 rail's control `button` where this seat's says `push button` (and `text box`

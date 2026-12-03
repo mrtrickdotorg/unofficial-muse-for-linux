@@ -18,7 +18,11 @@ Each step leaves a screenshot; the run also logs what the accessibility tree of
 both windows shows at that step. The address is typed with XTEST because
 WebKitGTK's current AT-SPI tree serves `Text` but no `EditableText` on HTML text
 fields (see scripts/at-spi-probe.py), so `set_text_contents` is tried first and
-the keystrokes are the fallback.
+the keystrokes are the fallback. Before **Open** is pressed the field is read
+back -- through AT-SPI, or through the clipboard where that tree serves no
+`Text` (the CI runner's WebKit) -- and the run fails unless it holds the URL:
+keystrokes report nothing, so an address that never landed would otherwise
+press Open on an empty box and pass on whatever the window did next.
 
 Run it through scripts/browser-proof/run.sh, or by hand with a display, the
 window built, and `MUSE_WINDOW` naming it:
@@ -390,17 +394,50 @@ def type_text(text):
         xdpy.sync()
 
 
-def entry_text(node):
-    for api in ("get_text_iface", "get_text"):
-        iface = getattr(node, api, None)
-        if iface is None:
+def text_interface(node):
+    for api in ("get_text_iface", "queryText", "get_text"):
+        getter = getattr(node, api, None)
+        if getter is None:
             continue
         try:
-            text = iface()
-            if text is not None:
-                return text.get_text(0, -1)
+            iface = getter()
         except Exception:
             continue
+        if iface is not None:
+            return iface
+    return None
+
+
+def entry_text(node):
+    """The field's text through AT-SPI, or None where the tree serves none.
+
+    Newer WebKitGTK (the CI runner's) exports no `Text` on an HTML text field,
+    so None here does not mean the field is empty: `field_value` reads the
+    clipboard instead.
+    """
+    if os.environ.get("BROWSER_PROOF_NO_ATSPI_TEXT"):
+        return None
+    iface = text_interface(node)
+    if iface is None:
+        return None
+    spans = []
+    for api in ("get_character_count", "get_n_characters"):
+        getter = getattr(iface, api, None)
+        if getter is None:
+            continue
+        try:
+            spans.append((0, int(getter())))
+            break
+        except Exception:
+            continue
+    spans.append((0, -1))
+    for start, end in spans:
+        try:
+            text = iface.get_text(start, end)
+        except Exception:
+            continue
+        if text is not None:
+            return text
     return None
 
 
@@ -449,6 +486,94 @@ def set_entry(node, text):
                 say("  editable api failed:", exc)
     say("  address field now holds", repr(got))
     return got
+
+
+def copy_field(node):
+    """Put the field's own contents on the CLIPBOARD: Ctrl+A, then Ctrl+C."""
+    try:
+        node.grab_focus()
+    except Exception:
+        click(node)
+    time.sleep(0.2)
+    for name in ("a", "c"):
+        keycode = KEYMAP[XK.string_to_keysym(name)][0]
+        xtest.fake_input(xdpy, X.KeyPress, CONTROL)
+        xtest.fake_input(xdpy, X.KeyPress, keycode)
+        xtest.fake_input(xdpy, X.KeyRelease, keycode)
+        xtest.fake_input(xdpy, X.KeyRelease, CONTROL)
+        xdpy.sync()
+        time.sleep(0.2)
+
+
+def clipboard_text(timeout=3.0):
+    """What the X CLIPBOARD holds, asked for as a selection, or None."""
+    screen = xdpy.screen()
+    try:
+        hold = screen.root.create_window(-1, -1, 1, 1, 0, screen.root_depth,
+                                         X.InputOutput, X.CopyFromParent)
+    except Exception as exc:
+        say("  no window to hold the clipboard answer:", exc)
+        return None
+    clipboard = xdpy.intern_atom("CLIPBOARD")
+    utf8 = xdpy.intern_atom("UTF8_STRING")
+    prop = xdpy.intern_atom("MUSE_PROOF_CLIPBOARD")
+    try:
+        hold.convert_selection(clipboard, utf8, prop, X.CurrentTime)
+        xdpy.flush()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            while xdpy.pending_events():
+                event = xdpy.next_event()
+                if getattr(event, "type", None) != X.SelectionNotify:
+                    continue
+                if not event.property:
+                    return None
+                holds = hold.get_full_property(prop, X.AnyPropertyType)
+                if holds is None or holds.value is None:
+                    return None
+                return bytes(holds.value).decode("utf-8", "replace")
+            time.sleep(0.05)
+        return None
+    finally:
+        try:
+            hold.destroy()
+            xdpy.flush()
+        except Exception:
+            pass
+
+
+def field_value(node):
+    """What the Address field holds now: AT-SPI's text, else the clipboard."""
+    text = entry_text(node)
+    if text is not None:
+        return text
+    copy_field(node)
+    return clipboard_text()
+
+
+def require_address(expected, where):
+    """Fail unless the Address field holds `expected` before Open is pressed.
+
+    XTEST keystrokes report nothing, so the field's own text is the only proof
+    the address was typed: a run whose typing missed the field would press Open
+    on an empty box and pass on whatever the window did next.
+    """
+    got = None
+    for _ in range(12):
+        node = find("entry", "Address")
+        if node is not None:
+            got = field_value(node)
+            if got == expected:
+                say("  the address field holds", repr(got), "before Open")
+                return
+        time.sleep(0.4)
+    say("FAIL:", where,
+        f"-- the address field does not hold {expected!r}; it holds {got!r}")
+    say("  the accessibility tree just before Open, so the failure names it:")
+    for depth, role, name, _ in tree()[:60]:
+        say("   ", "  " * depth + role, repr(name))
+    window.terminate()
+    sys.exit(1)
 
 
 def window_id(title):
@@ -606,6 +731,7 @@ if entry is None:
     window.terminate()
     sys.exit(2)
 set_entry(entry, TWO)
+require_address(TWO, "after typing the address")
 say("  screenshot")
 shot("03-address-typed")
 press(find("push button", "Open"), "Open")
@@ -621,6 +747,7 @@ say("step: open the site root")
 raise_window("Unofficial Muse for Linux")
 entry = find("entry", "Address")
 set_entry(entry, SITE)
+require_address(SITE, "after typing the site root")
 shot("05-root-typed")
 press(find("push button", "Open"), "Open")
 time.sleep(6)
