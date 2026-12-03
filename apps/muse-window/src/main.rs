@@ -616,11 +616,21 @@ fn browser_url(raw: &str) -> Option<tauri::Url> {
     matches!(url.scheme(), "http" | "https").then_some(url)
 }
 
+/// Whether a command is the window's own rather than the app's.
+fn is_browser_command(command: &str) -> bool {
+    command.starts_with("browser.")
+}
+
 /// The page's `browser.*` commands, or `None` when the command is not one.
 /// Each answer is the whole browser state, so the page repaints from what the
 /// window did rather than from what it asked.
 fn browser_answer(app: &AppHandle, request: &serde_json::Value) -> Option<serde_json::Value> {
     let command = request.get("cmd")?.as_str()?;
+    // Every other command is the app's own and must reach it untouched: a
+    // wrong answer here would be the window refusing a page's read.
+    if !is_browser_command(command) {
+        return None;
+    }
     let open = app.get_webview_window(BROWSER_LABEL);
     let state = |window: Option<&WebviewWindow>| match window {
         Some(window) => json!({
@@ -721,10 +731,22 @@ const SHIM: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::{
-        FromApp, boot_empty, boot_with_page, browser_url, nudge_script, page_from_env, parse,
-        read_boot, reply_script,
+        FromApp, boot_empty, boot_with_page, browser_url, is_browser_command, nudge_script,
+        page_from_env, parse, read_boot, reply_script,
     };
     use serde_json::json;
+
+    /// Only the browser's own commands are answered by the window; everything
+    /// else, `chat.snapshot` included, is the app's and must reach it.
+    #[test]
+    fn other_commands_are_the_apps() {
+        assert!(is_browser_command("browser.open"));
+        assert!(is_browser_command("browser.close"));
+        assert!(!is_browser_command("chat.snapshot"));
+        assert!(!is_browser_command("settings.snapshot"));
+        assert!(!is_browser_command("desktop.snapshot"));
+        assert!(!is_browser_command(""));
+    }
 
     /// The in-app browser opens http and https and nothing else: a scheme that
     /// can read the disk or run script is refused before a window exists.
