@@ -513,6 +513,11 @@ fn nudge_script(page: &str) -> Option<&'static str> {
         "settings" => Some(
             "window.museUpdatesReady && window.museUpdatesReady(); window.musePolicyReady && window.musePolicyReady();",
         ),
+        // The portal's dialog is answered by the user, long after the press
+        // that asked for it answered: the page reads again when the decision
+        // is in, rather than on a clock that would guess how long a person
+        // takes.
+        "computer" => Some("window.museDesktopReady && window.museDesktopReady();"),
         _ => None,
     }
 }
@@ -746,6 +751,17 @@ mod tests {
         assert!(!is_browser_command("settings.snapshot"));
         assert!(!is_browser_command("desktop.snapshot"));
         assert!(!is_browser_command(""));
+    }
+
+    /// A nudge may only reach a hook this build knows, and the Computer page's
+    /// is the one a granted portal session uses.
+    #[test]
+    fn the_computer_page_has_a_repaint_hook() {
+        assert_eq!(
+            nudge_script("computer"),
+            Some("window.museDesktopReady && window.museDesktopReady();")
+        );
+        assert!(nudge_script("no-such-page").is_none());
     }
 
     /// The in-app browser opens http and https and nothing else: a scheme that

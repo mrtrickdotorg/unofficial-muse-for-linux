@@ -95,6 +95,12 @@ const ICONS: Record<string, string> = {
 /// destinations; the provider and utility surfaces the port adds -- and the
 /// pages that are already one press away in the drawer -- are listed there and
 /// still reachable, so eighteen icons do not stack down the side of the window.
+///
+/// Browser stays on the rail: it is a destination the reader opens on purpose,
+/// like Chat or Library. Computer does not: it is a grant-and-leave surface,
+/// the same shape as Local host, opened once to let the app control the
+/// pointer and keyboard and then left alone -- so it lives in the drawer and
+/// the rail stays at nine.
 const DRAWER_ONLY = new Set([
   "threads",
   "search",
@@ -106,6 +112,7 @@ const DRAWER_ONLY = new Set([
   "contacts",
   "notes",
   "localhost",
+  "computer",
 ]);
 
 function sentence(failure: unknown): string {

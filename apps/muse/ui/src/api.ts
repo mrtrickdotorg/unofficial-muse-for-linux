@@ -21,6 +21,9 @@ declare global {
     /// A Tasks read landed: the next run Upcoming names moved, so an open
     /// Upcoming asks for its own snapshot again.
     museUpcomingReady?: () => void;
+    /// The portal answered the grant the Computer page asked for: the page
+    /// reads the app's state again instead of waiting on a clock.
+    museDesktopReady?: () => void;
     /// A chat cache write landed: a switched thread or a growing reply, so
     /// the open chat re-asks its snapshot instead of waiting its poll tick.
     museChatReady?: () => void;

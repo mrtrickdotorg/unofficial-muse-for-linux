@@ -113,6 +113,29 @@ const pageList = () => screen.getByRole("navigation", { name: "Page list" });
 const drawer = () => screen.getByRole("complementary", { name: "Drawer" });
 
 describe("the web shell", () => {
+  it("keeps the rail short: Browser on it, Computer in the page list", async () => {
+    window.__MUSE_BOOT__ = shell({
+      pages: [
+        { name: "chat", title: "Chat" },
+        { name: "browser", title: "Browser" },
+        { name: "computer", title: "Computer" },
+        { name: "settings", title: "Settings" },
+      ],
+    });
+    installChannel(answer);
+
+    render(<Shell />);
+
+    // Browser is a destination the reader opens on purpose; Computer is a
+    // grant-and-leave surface, so the rail carries the first and not the
+    // second -- and both stay in the page list, one press away.
+    expect(within(rail()).getAllByRole("button")).toHaveLength(3);
+    expect(within(rail()).getByRole("button", { name: "Browser" })).toBeInTheDocument();
+    expect(within(rail()).queryByRole("button", { name: "Computer" })).toBeNull();
+    expect(within(pageList()).getByRole("button", { name: "Computer" })).toBeInTheDocument();
+    expect(within(pageList()).getByRole("button", { name: "Browser" })).toBeInTheDocument();
+  });
+
   it("builds its rail, page list and History from the app's own lists", async () => {
     window.__MUSE_BOOT__ = shell();
     const commands = installChannel(answer);

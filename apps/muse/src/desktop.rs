@@ -31,6 +31,9 @@ struct Held {
     session: Option<RemoteDesktopSession>,
     /// The device mask `Start` actually granted (0 when there is no session).
     granted: u32,
+    /// A portal request is out and its dialog is up: a second press would ask
+    /// the desktop for a second session it cannot answer.
+    pending: bool,
     /// The sentence the page paints under its controls.
     sentence: String,
     /// The last screenshot, as a `data:` URL the page can paint directly.
@@ -124,6 +127,7 @@ pub(crate) fn snapshot() -> serde_json::Value {
         serde_json::json!({
             "ok": true,
             "granted": held.session.is_some(),
+            "pending": held.pending,
             "devices": held.granted,
             "pointer": held.granted & REMOTE_DEVICE_POINTER != 0,
             "keyboard": held.granted & REMOTE_DEVICE_KEYBOARD != 0,
@@ -139,26 +143,63 @@ pub(crate) fn snapshot() -> serde_json::Value {
 }
 
 /// Grant, through the portal's own dialog, one session with pointer and
-/// keyboard. This call waits for the user's answer (the portal answers with a
-/// 20 s deadline); a previous session is stopped first so the app never holds
-/// two.
+/// keyboard. The command answers at once with "asking": the portal's dialog
+/// is the user's to answer, and the window must keep painting while it is up.
+/// The request runs on a worker, and its answer lands back on the app's loop
+/// (see `land`), where the session lives and where the page is told to read
+/// again.
 pub(crate) fn start() -> serde_json::Value {
     let Some(bus) = session_bus() else {
         let line = "This session has no desktop bus, so the portal cannot be asked.".to_string();
         HELD.with(|held| held.borrow_mut().sentence = line);
         return snapshot();
     };
-    // The page has no window handle to hand the portal; an empty parent is the
-    // documented way to say "no parent". The dialog is then the portal's own.
-    let started = DesktopPortal::start_remote_desktop_via(
-        &bus,
-        &token("muse_handle"),
-        &token("muse_session"),
-        "",
-        REMOTE_DEVICE_KEYBOARD | REMOTE_DEVICE_POINTER,
-    );
+    if !begin() {
+        return snapshot();
+    }
+    std::thread::spawn(move || {
+        // The page has no window handle to hand the portal; an empty parent is
+        // the documented way to say "no parent". The dialog is the portal's own.
+        let started = DesktopPortal::start_remote_desktop_via(
+            &bus,
+            &token("muse_handle"),
+            &token("muse_session"),
+            "",
+            REMOTE_DEVICE_KEYBOARD | REMOTE_DEVICE_POINTER,
+        );
+        // The session and the held state belong to the app's loop: hand the
+        // answer there rather than touching either from this worker. The page
+        // is told in the same breath, so its repaint is the decision arriving.
+        let _ = gtk4::glib::MainContext::default().invoke(move || {
+            land(started);
+            crate::web_shell::page_changed("computer");
+        });
+    });
+    snapshot()
+}
+
+/// Mark the request as out. `false` means one is already asking: a second
+/// press is refused in words rather than answered with a second dialog.
+fn begin() -> bool {
     HELD.with(|held| {
         let mut held = held.borrow_mut();
+        if held.pending {
+            held.sentence = "The portal is already asking for permission.".to_string();
+            return false;
+        }
+        held.pending = true;
+        held.sentence = "The portal is asking for permission…".to_string();
+        true
+    })
+}
+
+/// The portal's answer, applied on the app's loop: it clears the pending flag
+/// either way, stops a session it replaces, and keeps the app's own sentence
+/// for the page.
+fn land(started: Result<RemoteDesktopSession, DesktopError>) {
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        held.pending = false;
         if let Some(mut previous) = held.session.take() {
             let _ = previous.stop();
         }
@@ -183,7 +224,6 @@ pub(crate) fn start() -> serde_json::Value {
             Err(failure) => held.sentence = sentence(&failure),
         }
     });
-    snapshot()
 }
 
 /// One input call against the held session, or the sentence saying why there
@@ -278,7 +318,7 @@ pub(crate) fn stop() -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, button, key, pointer, snapshot, stop, token};
+    use super::{base64, begin, button, key, land, pointer, snapshot, stop, token};
 
     /// Without a grant the page is told so, and nothing is sent: the input
     /// commands answer with the held state instead of dialing.
@@ -305,6 +345,31 @@ mod tests {
         assert_eq!(held["devices"], 0);
         assert!(held["shot"].is_null());
         assert!(held["bus"].is_boolean());
+    }
+
+    /// One request at a time: while the dialog is up a second press is refused
+    /// in words, and the answer clears the wait however it ends.
+    #[test]
+    fn a_request_waits_and_its_answer_clears_the_wait() {
+        assert!(begin());
+        let asking = snapshot();
+        assert_eq!(asking["pending"], true);
+        assert_eq!(asking["sentence"], "The portal is asking for permission…");
+
+        assert!(!begin());
+        assert_eq!(
+            snapshot()["sentence"],
+            "The portal is already asking for permission."
+        );
+
+        land(Err(muse_desktop::DesktopError::Cancelled));
+        let answered = snapshot();
+        assert_eq!(answered["pending"], false);
+        assert_eq!(answered["granted"], false);
+        assert_eq!(
+            answered["sentence"],
+            "The portal's request was dismissed, so nothing is controlled."
+        );
     }
 
     /// Stopping what was never granted is a sentence, not a failure.

@@ -8,6 +8,7 @@ import { call, channelAvailable } from "./api";
 type DesktopSnapshot = {
   ok: boolean;
   granted: boolean;
+  pending: boolean;
   devices: number;
   pointer: boolean;
   keyboard: boolean;
@@ -60,17 +61,33 @@ export function Computer() {
     [adopt],
   );
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!channelAvailable()) {
       setError("The app's command channel is not available in this window.");
       return;
     }
-    call<DesktopSnapshot>("desktop.snapshot")
-      .then(adopt)
-      .catch((failure) =>
-        setError(failure instanceof Error ? failure.message : String(failure)),
-      );
+    try {
+      adopt(await call<DesktopSnapshot>("desktop.snapshot"));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
   }, [adopt]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // The grant is the portal's answer, not the press's: the press is answered
+  // at once with "asking", and the app says when the decision is in. The page
+  // reads again then -- it never guesses how long a person takes to decide.
+  useEffect(() => {
+    window.museDesktopReady = () => {
+      void load();
+    };
+    return () => {
+      delete window.museDesktopReady;
+    };
+  }, [load]);
 
   const sendKey = () => {
     const value = Number.parseInt(keysym.trim(), 10);
@@ -87,10 +104,14 @@ export function Computer() {
         <h1 className="title">Computer</h1>
         <button
           className="refresh"
-          disabled={busy || !(data?.bus ?? true)}
-          onClick={() => void run("desktop.start", undefined, 25_000)}
+          disabled={busy || !(data?.bus ?? true) || (data?.pending ?? false)}
+          onClick={() => void run("desktop.start")}
         >
-          {data?.granted ? "Grant again" : "Grant control"}
+          {data?.pending
+            ? "Asking…"
+            : data?.granted
+              ? "Grant again"
+              : "Grant control"}
         </button>
       </div>
       <p className="note">
@@ -99,6 +120,12 @@ export function Computer() {
         the background, and it keeps no session after this window closes.
       </p>
       {error && <p className="banner">{error}</p>}
+      {data?.pending && (
+        <p className="note asking">
+          The portal is asking for permission. Answer its dialog, and this page
+          updates as soon as you do — the window stays usable meanwhile.
+        </p>
+      )}
       {data && !data.bus && (
         <p className="note">
           This session has no desktop bus, so the portal cannot be asked for
