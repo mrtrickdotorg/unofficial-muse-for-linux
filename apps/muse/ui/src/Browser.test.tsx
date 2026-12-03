@@ -19,6 +19,23 @@ describe("the Browser page", () => {
     expect(screen.getByRole("button", { name: "Open" })).toBeEnabled();
   });
 
+  // The address bar has to stay a real text field: WebKitGTK's own AT-SPI tree
+  // registers only `Text` on HTML text fields and no `EditableText` (its
+  // accessibility/atspi sources have no editable-text object), and a Gtk.Entry
+  // is the only control that serves one. What is ours to keep is the role: an
+  // editable input, not a read-only field or a div that happens to hold text.
+  it("keeps the address bar a plain, editable text input", () => {
+    installChannel(() => closed);
+    render(<Browser />);
+
+    const field = screen.getByLabelText("Address");
+    expect(field).toBeInstanceOf(HTMLInputElement);
+    expect((field as HTMLInputElement).type).toBe("text");
+    expect(field).toBeEnabled();
+    expect(field).not.toHaveAttribute("readonly");
+    expect(field).not.toHaveAttribute("aria-readonly");
+  });
+
   it("gives a bare address an https scheme and asks the window to open it", async () => {
     const requests: Record<string, unknown>[] = [];
     installChannel(
