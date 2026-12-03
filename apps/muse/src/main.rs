@@ -14,6 +14,7 @@ mod chat_view;
 mod composer;
 mod connectors;
 mod desktop;
+mod fixture;
 mod freebuff;
 mod images;
 mod local_host;
@@ -215,11 +216,18 @@ fn build_ui(app: &adw::Application) {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     let split = adw::OverlaySplitView::builder().show_sidebar(true).build();
+    // A fixture launch is a look at the chat surface, so it opens the chat
+    // instead of the sign-in page a missing link would choose. Debug builds
+    // only, and only when the launch asked for it (see `fixture`).
+    let fixture = crate::fixture::requested();
     let linked = session::load_saved_link()
         .filter(|link| link.consent)
         .is_some();
     let mut page_signin = false;
-    if linked {
+    if fixture {
+        eprintln!("muse fixture: MUSE_FIXTURE=turn, opening the chat without a link");
+        show_main(&split);
+    } else if linked {
         eprintln!("muse: saved link found, opening chat");
         show_main(&split);
     } else if tauri {
@@ -269,8 +277,9 @@ fn build_ui(app: &adw::Application) {
     // staging, interpreter probe): a spinner and the reader's sentence
     // cover it, once, instead of a silent stall. Returning installs
     // skip this entirely. The shell window has no first-run surface yet, so it
-    // pays the same work without a dialog over the page being built.
-    if session::first_run_marker().is_none_or(|marker| !marker.is_file()) {
+    // pays the same work without a dialog over the page being built. A fixture
+    // launch is looking at a page, not at the first-run dialog.
+    if !fixture && session::first_run_marker().is_none_or(|marker| !marker.is_file()) {
         if tauri {
             std::thread::spawn(|| {
                 session::first_run_setup();
@@ -1008,14 +1017,19 @@ fn show_main(split: &adw::OverlaySplitView) {
     if let Some(first) = sidebar.row_at_index(0) {
         sidebar.select_row(Some(&first));
     }
-    if web_shell::tauri() {
+    if web_shell::tauri() || crate::fixture::requested() {
         // With the native window hidden, no visit in this window fills the
         // shell's caches: this is the visit the reader's first page would have
         // made. It is the same `show` a rail press runs, so the chat's own
         // refresh and the drawer's History are the reads the native window
-        // makes, not a second set.
+        // makes, not a second set. A fixture launch needs the same visit: the
+        // scripted turn paints into the chat page this builds.
         pages::show(&ctx, "chat");
     }
+    // A launch that asked for a fixture turn starts it here, once the chat page
+    // exists -- the turn goes through the same history rows, render and composer
+    // flag a live send uses, so what gets captured is the real running status.
+    crate::fixture::start(&ctx);
     // The sign-in page hides the window while it stands, and this is the
     // surface that brings it back -- now that its sidebar and its page are in
     // place, so nothing is presented half-built. At startup the split is not in

@@ -137,6 +137,14 @@ impl Composer {
         self.text = text.to_owned();
     }
 
+    /// Fixture seam, debug builds only: a scripted turn has a send in flight
+    /// with no client, so the running-status row comes from the same flag a
+    /// press sets -- never from a second notion of "busy".
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_sending(&mut self, sending: bool) {
+        self.sending = sending;
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

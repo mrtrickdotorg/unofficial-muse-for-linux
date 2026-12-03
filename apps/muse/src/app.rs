@@ -2318,6 +2318,46 @@ impl Chat {
         }
     }
 
+    /// Fixture seam, debug builds only: the opening of a scripted turn
+    /// (`MUSE_FIXTURE=turn`, see `fixture.rs`). It sets the composer's own
+    /// `sending` flag and fills the session's own history, so the running-status
+    /// row is painted by the `paint_pending` a live press reaches, not by a
+    /// stand-in widget.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_begin(self: &Rc<Self>) {
+        {
+            let mut session = self.session.borrow_mut();
+            session.history.clear();
+            session
+                .history
+                .push(fixture_message(1, "user", "Where did the review get to?"));
+            session
+                .history
+                .push(fixture_message(2, "assistant", "Started."));
+        }
+        self.composer.borrow_mut().fixture_sending(true);
+        self.render();
+    }
+
+    /// Fixture seam, debug builds only: a streamed delta -- the reply grows and
+    /// the transcript repaints while the send is still in flight, which is the
+    /// moment the running-status row has to survive untouched.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_delta(self: &Rc<Self>, delta: &str) {
+        if let Some(last) = self.session.borrow_mut().history.last_mut() {
+            last.text.push_str(delta);
+        }
+        self.render();
+    }
+
+    /// Fixture seam, debug builds only: the turn lands. The flag goes down, so
+    /// the row the reader was watching must go with it.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fixture_finish(self: &Rc<Self>) {
+        self.composer.borrow_mut().fixture_sending(false);
+        self.render();
+    }
+
     /// True when the transcript shows its newest row: a repaint may
     /// follow to the bottom. Otherwise the reader is back-reading and
     /// the repaint holds still instead of yanking them down.
@@ -4660,6 +4700,25 @@ fn pending_child(transcript: &gtk4::ListBox) -> Option<gtk4::Widget> {
         child = widget.next_sibling();
     }
     None
+}
+
+/// One row of the fixture turn: the smallest history message the transcript
+/// paints, with every optional field empty.
+#[cfg(debug_assertions)]
+fn fixture_message(seq: u64, role: &str, text: &str) -> muse_account::HistoryMessage {
+    muse_account::HistoryMessage {
+        message_id: format!("fixture-{seq}"),
+        seq,
+        role: role.to_owned(),
+        text: text.to_owned(),
+        timestamp: None,
+        status: None,
+        options: Vec::new(),
+        selected_option: None,
+        attachments: Vec::new(),
+        reply_to_message_id: None,
+        reply_to_text: None,
+    }
 }
 
 /// The running-status row keeps its widget identity while a send is in flight.
