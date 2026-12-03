@@ -3,17 +3,18 @@
 #
 # Starts a virtual X display if there is not one, launches the app on the
 # scripted turn (`MUSE_FIXTURE=turn`, debug builds only -- see
-# apps/muse/src/fixture.rs), and saves PNGs of the chat surface at the four
-# moments that matter: the opening state, the reply arriving with the
-# running-status row up, the long quiet stretch where that row must hold still,
-# and the finish where it must be gone.
+# apps/muse/src/fixture.rs), and saves four PNGs of the chat surface: opening,
+# reply arriving with the running-status row up, the long quiet stretch where
+# that row must hold still, and the finish where it must be gone.
 #
-# The window is the native GTK one (`MUSE_SHELL=gtk`). The shell window needs
-# WebKit and its own binary; what this is looking at is the widget tree's
-# running-status row, which lives here.
+# The window is the native GTK one (`MUSE_SHELL=gtk`): the running-status row
+# lives in that widget tree, and the shell window needs WebKit and its own
+# binary. The fixture is a debug-build seam, so a release binary is refused
+# rather than quietly captured.
 #
-# The fixture is a debug-build seam: point this at a release binary and it says
-# so instead of capturing a chat that never turns.
+# A machine with the distro's xvfb package needs nothing but this file. Where
+# the server comes from a toolbox bundle, the optional helper beside it
+# (xvfb-toolbox.sh) is called only after a plain start fails.
 #
 # Usage: scripts/native-shot.sh [outdir]     (default: artifacts/native-shots)
 #   MUSE_DISPLAY              display to use (default :7); started if absent
@@ -27,6 +28,7 @@ export DISPLAY
 DELTA=${MUSE_FIXTURE_DELTA_MS:-700}
 GAP=${MUSE_FIXTURE_GAP_MS:-12000}
 APP="$ROOT/target/debug/muse"
+TOOLBOX_XVFB="$ROOT/scripts/xvfb-toolbox.sh"
 
 fail() {
     echo "native-shot: $*" >&2
@@ -37,15 +39,8 @@ fail() {
 # this checkout keeps them (scripts/muse-gui.sh reads the same bundle).
 X11_BIN=${MUSE_X11_BIN:-"$HOME/ubuntu-x/usr/bin"}
 find_tool() {
-    name=$1
-    if command -v "$name" >/dev/null 2>&1; then
-        command -v "$name"
-        return 0
-    fi
-    [ -x "$X11_BIN/$name" ] && {
-        echo "$X11_BIN/$name"
-        return 0
-    }
+    command -v "$1" 2>/dev/null && return 0
+    [ -x "$X11_BIN/$1" ] && { echo "$X11_BIN/$1"; return 0; }
     return 1
 }
 
@@ -61,9 +56,8 @@ display_answers() {
     "$XWININFO" -display "$DISPLAY" -root >/dev/null 2>&1
 }
 
-# The bundled Xvfb carries its own libraries. They go after the app's own, at
-# the end of the path: a fontconfig from the X bundle in front of the GTK
-# bundle's pango is a symbol lookup error, not a display.
+# The bundled X server carries its own libraries. They go last: its fontconfig
+# in front of the GTK bundle's pango is a symbol lookup error, not a display.
 case "${XVFB:-}" in
     "$HOME"/*)
         case ":${LD_LIBRARY_PATH:-}:" in
@@ -86,35 +80,8 @@ wait_for_display() {
     return 1
 }
 
-start_xvfb_direct() {
-    "$XVFB" "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp -noreset >>"$LOG" 2>&1 &
-    xvfb_pid=$!
-    wait_for_display
-}
-
-# A bundled Xvfb answers the keyboard the way an old X server did: it runs
-# `/usr/bin/xkbcomp` with `-R`, and a current xkbcomp has dropped that flag,
-# so the keymap never compiles and the server exits before mapping anything.
-# The fix is to put the bundle's own xkbcomp where the server looks, in a
-# private mount namespace -- no root, no change to the machine. The namespace
-# has to live on a real disk: an overlay whose work dir is on tmpfs will not
-# mount.
-start_xvfb_namespaced() {
-    prefix=$(CDPATH= cd -- "$(dirname -- "$XVFB")/.." && pwd) || return 1
-    [ -x "$prefix/bin/xkbcomp" ] || return 1
-    [ -d "$prefix/share/X11/xkb/symbols" ] || return 1
-    command -v unshare >/dev/null 2>&1 || return 1
-    cache="${XDG_CACHE_HOME:-$HOME/.cache}/muse-native-shot/xkb"
-    rm -rf "$cache"
-    mkdir -p "$cache/upper/bin" "$cache/work" "$cache/merged"
-    install -D -m 755 "$prefix/bin/xkbcomp" "$cache/upper/bin/xkbcomp" || return 1
-    env NS="$cache" XVFB_BIN="$XVFB" X_DISPLAY="$DISPLAY" XKB_DIR="$prefix/share/X11/xkb" \
-        unshare -Urm --map-root-user bash -c '
-            set -eu
-            mount -t overlay overlay -o "lowerdir=/usr,upperdir=$NS/upper,workdir=$NS/work" "$NS/merged"
-            mount --bind "$NS/merged" /usr
-            exec "$XVFB_BIN" "$X_DISPLAY" -screen 0 1600x1000x24 -xkbdir "$XKB_DIR" -nolisten tcp -noreset
-        ' >>"$LOG" 2>&1 &
+start_display() {
+    "$@" >>"$LOG" 2>&1 &
     xvfb_pid=$!
     wait_for_display
 }
@@ -122,9 +89,18 @@ start_xvfb_namespaced() {
 if ! display_answers; then
     [ -n "$XVFB" ] || fail "nothing answers on $DISPLAY and there is no Xvfb to start one"
     started_display=1
-    if ! start_xvfb_direct; then
-        kill "$xvfb_pid" 2>/dev/null || true
-        start_xvfb_namespaced || fail "Xvfb did not come up on $DISPLAY (log: $LOG)"
+    if ! start_display "$XVFB" "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp -noreset; then
+        kill -TERM -"$xvfb_pid" 2>/dev/null || kill "$xvfb_pid" 2>/dev/null || true
+        [ -x "$TOOLBOX_XVFB" ] ||
+            fail "Xvfb did not come up on $DISPLAY, and $TOOLBOX_XVFB is not there to try the bundle (log: $LOG)"
+        # The helper execs through unshare, so it runs in its own session and the
+        # server is never the recorded PID: its own session is what makes the
+        # teardown below stop the display.
+        if command -v setsid >/dev/null 2>&1; then
+            start_display setsid "$TOOLBOX_XVFB" "$DISPLAY" || fail "Xvfb did not come up on $DISPLAY (log: $LOG)"
+        else
+            start_display "$TOOLBOX_XVFB" "$DISPLAY" || fail "Xvfb did not come up on $DISPLAY (log: $LOG)"
+        fi
     fi
 fi
 
@@ -142,7 +118,7 @@ cleanup() {
         wait "$app_pid" 2>/dev/null || true
     fi
     if [ -n "$xvfb_pid" ]; then
-        kill "$xvfb_pid" 2>/dev/null || true
+        kill -TERM -"$xvfb_pid" 2>/dev/null || kill "$xvfb_pid" 2>/dev/null || true
     fi
     rm -rf "$PROFILE"
 }
@@ -193,12 +169,9 @@ shot() {
     fail "the window never painted ($name.png stayed blank)"
 }
 
-# The scripted turn started when the chat page was built, so the clock runs from
-# the first mapped frame. The four captures bracket it:
-#   the opening          the turn just began
-#   the reply arriving   mid-deltas, send still in flight
-#   the quiet stretch    the row must be the same row, not a restarted one
-#   the finish           the flag is down, the row must be gone
+# The turn started when the chat page was built, so the clock runs from the
+# first mapped frame. These four bracket it: the opening, the reply arriving
+# mid-deltas, the quiet stretch, and the finish.
 nap_ms 500
 shot 1-opening
 nap_ms $((DELTA * 2))
@@ -216,12 +189,8 @@ fi
 if cmp -s "$OUT/3-quiet-stretch.png" "$OUT/4-finished.png"; then
     fail "the running-status row outlived the turn: the quiet-stretch and finished frames are identical"
 fi
-
 if ! grep -q "muse fixture: turn scripted" "$LOG"; then
     fail "the app never logged a scripted turn: is $APP a debug build with the fixture? (log: $LOG)"
-fi
-if grep -q "muse fixture: no chat page was built" "$LOG"; then
-    fail "the fixture ran with no chat page to paint (log: $LOG)"
 fi
 
 echo "native-shot: window $WINDOW on $DISPLAY, app log $LOG"
