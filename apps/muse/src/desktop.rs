@@ -170,7 +170,7 @@ pub(crate) fn start() -> serde_json::Value {
         // The session and the held state belong to the app's loop: hand the
         // answer there rather than touching either from this worker. The page
         // is told in the same breath, so its repaint is the decision arriving.
-        let _ = gtk4::glib::MainContext::default().invoke(move || {
+        gtk4::glib::MainContext::default().invoke(move || {
             land(started);
             crate::web_shell::page_changed("computer");
         });
