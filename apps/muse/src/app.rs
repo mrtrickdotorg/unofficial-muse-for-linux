@@ -2296,20 +2296,25 @@ impl Chat {
     /// The running status: while a send is in flight the log ends with one
     /// Muse bubble saying so, in the place the reply will land. Painted from
     /// the composer's own flag -- here on every render, and after every press
-    /// that flips it -- so a stale "replying" cannot outlive its send.
+    /// that flips it -- so a stale "replying" cannot outlive its send. The
+    /// row is added on the flip up and removed on the flip down, never rebuilt
+    /// in between: a render for a streamed delta must leave the spinner the
+    /// reader is watching exactly where it is.
     fn paint_pending(self: &Rc<Self>) {
-        let mut child = self.transcript.first_child();
-        while let Some(widget) = child {
-            let next = widget.next_sibling();
-            if widget.widget_name().as_str() == super::chat_view::PENDING_WIDGET {
-                self.transcript.remove(&widget);
+        let existing = pending_child(&self.transcript);
+        let sending = self.composer.borrow().sending();
+        match (sending, existing) {
+            (true, None) => {
+                let row = super::chat_view::pending_row();
+                row.set_widget_name(super::chat_view::PENDING_WIDGET);
+                self.transcript.append(&row);
             }
-            child = next;
-        }
-        if self.composer.borrow().sending() {
-            let row = super::chat_view::pending_row();
-            row.set_widget_name(super::chat_view::PENDING_WIDGET);
-            self.transcript.append(&row);
+            (false, Some(row)) => self.transcript.remove(&row),
+            // The flag did not flip, so the row already in the log is the one a
+            // reader is watching. Rebuilding it here would restart the spinner
+            // on every streamed delta, and a turn that streams for a minute
+            // would look like a turn that keeps starting over.
+            _ => {}
         }
     }
 
@@ -4637,6 +4642,71 @@ pub(super) fn verify_chat_scroll_navigation() {
         Err("Sign in before deciding approvals.".to_owned())
     );
     window.close();
+}
+
+/// The log's running-status child, if it has one. GTK wraps an appended widget
+/// in a `ListBoxRow`, so the marker name lives one level below the list's own
+/// child -- looking only at the top level is how a repaint appends a second
+/// spinner instead of finding the first.
+fn pending_child(transcript: &gtk4::ListBox) -> Option<gtk4::Widget> {
+    let mut child = transcript.first_child();
+    while let Some(widget) = child {
+        if let Some(row) = widget.downcast_ref::<gtk4::ListBoxRow>()
+            && let Some(inner) = row.child()
+            && inner.widget_name().as_str() == super::chat_view::PENDING_WIDGET
+        {
+            return Some(widget);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// The running-status row keeps its widget identity while a send is in flight.
+/// `render` runs for every streamed delta, and rebuilding the row there would
+/// restart its spinner, so a minute-long turn would look like a turn that keeps
+/// starting over. Only the flag flipping may add or remove the row.
+///
+/// Asserted inside the display-driven Quick Chat check
+/// (`native_quick_chat_sends_once_and_follows_the_stream`), which already owns
+/// a display and a built chat surface, rather than as a check of its own.
+#[cfg(test)]
+pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>) {
+    // Whatever the surrounding check left in flight, the idle composer is the
+    // starting point: no send, and no replying row left behind by one.
+    chat.composer.borrow_mut().finish_send();
+    chat.render();
+    assert!(
+        pending_child(&chat.transcript).is_none(),
+        "an idle composer shows no replying row"
+    );
+    chat.composer
+        .borrow_mut()
+        .set_text("a message worth waiting for");
+    assert!(
+        chat.composer.borrow_mut().begin_send().is_some(),
+        "a draft with words begins a send"
+    );
+
+    chat.render();
+    let first = pending_child(&chat.transcript).expect("a send in flight paints the replying row");
+
+    // A second render is what a streamed delta does: same history, same
+    // fingerprint, no rebuild. The row must be the very same widget.
+    chat.render();
+    let second = pending_child(&chat.transcript).expect("the row is still in the log");
+    assert!(
+        first == second,
+        "the replying row was rebuilt between renders, restarting its spinner"
+    );
+
+    // The flag going down is the one thing that removes it.
+    chat.composer.borrow_mut().finish_send();
+    chat.render();
+    assert!(
+        pending_child(&chat.transcript).is_none(),
+        "a landed send leaves no replying row"
+    );
 }
 
 #[cfg(test)]

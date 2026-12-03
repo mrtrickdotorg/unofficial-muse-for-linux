@@ -14070,6 +14070,9 @@ pub(crate) mod tests {
         // The chat panel's draft is the reader's own: Quick Chat never wrote
         // another surface's words into it.
         assert_eq!(chat.draft_text(), "");
+        // The same surface and display drive the running-status row: a send in
+        // flight, two renders, and one spinner that keeps its identity.
+        crate::app::replying_row_identity_assertions(&chat);
 
         // The reply line follows the transcript the app streams: the same
         // held rows the chat page reads, growing delta by delta.
