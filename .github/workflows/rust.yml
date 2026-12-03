@@ -78,6 +78,51 @@ jobs:
         TMPDIR: ${{ runner.temp }}
       run: dbus-run-session -- xvfb-run -a ./scripts/settings-update-shell.py --timeout 150
 
+  browser-proof:
+    # Drive the in-app browser on the real window: rail Browser, an address,
+    # Open, then Back / Forward / Reload, with screenshots.
+    #
+    # The window is Tauri 2 on wry, and wry's Linux backend is GTK 3 +
+    # WebKitGTK 4.1: that is the bundle's engine on every host, not only on a
+    # seat without GTK 4. `apps/muse-window/Cargo.toml` records why GTK 4 is
+    # absent on purpose (GTK aborts a process that loads both), so a job that
+    # built this window against GTK 4 + WebKitGTK 6.0 cannot exist until the
+    # window is ported off wry -- the app's state layer is the GTK 4 + 6.0
+    # surface. This job proves the harness here, on the engine it drives.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install the GTK 3 / WebKitGTK 4.1 stack and the proof's tools
+      # x11-xkb-utils is xkbcomp, which Xorg looks for at /usr/bin; the proof's
+      # own Xvfb fallback (an overlay in a user namespace) is for hosts
+      # without it, and an image with the package needs none of that.
+      # python3-xlib is what the driver's typing and window raising use, and
+      # dbus-run-session supplies the accessibility bus the driver reads.
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
+        sudo apt-get install --yes xvfb x11-utils x11-xkb-utils dbus-x11
+        sudo apt-get install --yes python3 python3-gi gir1.2-atspi-2.0 at-spi2-core python3-xlib
+    - name: Build the shell window
+      run: cargo build --manifest-path apps/muse-window/Cargo.toml --locked
+    - name: Run the in-app browser proof
+      # No xvfb-run: the proof starts its own Xvfb (at 1400x950, the size its
+      # window opens on), waits for it, and stops only that server, so the
+      # exit status is the driver's rather than a wrapper's. It is the same
+      # path `run.sh` takes on a dev seat with no display.
+      run: dbus-run-session -- ./scripts/browser-proof/run.sh
+    - name: Keep the screenshots and the logs
+      # On failure these are the evidence: the steps' screenshots stop where
+      # the run did, and run.log names the step it was on.
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: browser-proof
+        path: target/browser-proof/
+        if-no-files-found: warn
+
   window-spike:
     # `apps/muse-window` is the app's own window, and it is excluded from the
     # workspace: it is GTK 3 + WebKitGTK 4.1, and the app must not carry that
