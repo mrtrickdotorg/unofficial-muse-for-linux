@@ -13,6 +13,8 @@ import tasksIcon from "../../assets/icons/tasks.svg?raw";
 import upcomingIcon from "../../assets/icons/upcoming.svg?raw";
 import { call, channelAvailable } from "./api";
 import { Activity } from "./Activity";
+import { Browser } from "./Browser";
+import { Computer } from "./Computer";
 import { Calendar } from "./Calendar";
 import { Connectors } from "./Connectors";
 import { QuickChat } from "./QuickChat";
@@ -44,6 +46,8 @@ const COMPONENTS: Record<string, ComponentType> = {
   upcoming: Upcoming,
   library: Library,
   feed: Feed,
+  browser: Browser,
+  computer: Computer,
   search: Search,
   memory: Memory,
   calendar: Calendar,
@@ -67,6 +71,8 @@ const ICONS: Record<string, string> = {
   upcoming: upcomingIcon,
   library: shapesIcon,
   feed: libraryIcon,
+  browser: shapesIcon,
+  computer: monitorIcon,
   search: searchIcon,
   memory: libraryIcon,
   calendar: tasksIcon,

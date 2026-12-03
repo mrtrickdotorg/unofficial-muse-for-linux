@@ -21,6 +21,7 @@ muse-contacts = { path = "../../crates/muse-contacts" }
 muse-notes = { path = "../../crates/muse-notes" }
 muse-mail = { path = "../../crates/muse-mail" }
 muse-local-link = { path = "../../crates/muse-local-link" }
+muse-desktop = { path = "../../crates/muse-desktop" }
 muse-local-tools = { path = "../../crates/muse-local-tools" }
 muse-tasks = { path = "../../crates/muse-tasks" }
 serde = { version = "1", features = ["derive"] }

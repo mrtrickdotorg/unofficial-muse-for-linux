@@ -2015,6 +2015,45 @@ pub(crate) fn handle_command_with(
         .unwrap_or("")
         .to_owned();
     let answer = match command.as_str() {
+        // Computer control: one portal-granted session, held by the app. Every
+        // command answers with the whole held state, so the page repaints what
+        // the portal actually granted rather than what it asked for.
+        "desktop.snapshot" => Answer::Now(crate::desktop::snapshot()),
+        "desktop.start" => Answer::Now(crate::desktop::start()),
+        "desktop.pointer" => {
+            let dx = request
+                .get("dx")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0);
+            let dy = request
+                .get("dy")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0);
+            Answer::Now(crate::desktop::pointer(dx, dy))
+        }
+        "desktop.button" => {
+            let button = request
+                .get("button")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(1)
+                .clamp(1, 9) as i32;
+            let state = request
+                .get("state")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0)
+                .min(1) as u32;
+            Answer::Now(crate::desktop::button(button, state))
+        }
+        "desktop.key" => {
+            let keysym = request
+                .get("keysym")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0)
+                .clamp(0, i64::from(i32::MAX)) as i32;
+            Answer::Now(crate::desktop::key(keysym))
+        }
+        "desktop.screenshot" => Answer::Now(crate::desktop::screenshot()),
+        "desktop.stop" => Answer::Now(crate::desktop::stop()),
         "library.snapshot" => {
             let (artifacts, total) = crate::pages::library_snapshot();
             Answer::Now(serde_json::json!({

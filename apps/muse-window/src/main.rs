@@ -577,7 +577,7 @@ fn adopt_boot(reply: serde_json::Value, app: &AppHandle) {
 /// routes its own windows use, so this is not a second implementation. The
 /// answer arrives on stdin and reaches the page through `window.museReply`.
 #[tauri::command]
-fn muse(body: String) -> Result<(), String> {
+fn muse(body: String, app: AppHandle) -> Result<(), String> {
     // The page hands over an already-serialised JSON string (`api.ts` stringifies
     // before `postMessage`), so it crosses untouched.
     let parsed: serde_json::Value =
@@ -590,7 +590,120 @@ fn muse(body: String) -> Result<(), String> {
     if !FIRST_COMMAND.swap(true, Ordering::Relaxed) {
         eprintln!("muse-window: first command {command} at {}ms", elapsed_ms());
     }
+    // `browser.*` is the window's own: it owns the in-app browser window, so
+    // the address bar, the history buttons and the close are answered here and
+    // never reach the app. Every other command is the app's, untouched.
+    if let Some(answer) = browser_answer(&app, &parsed) {
+        let id = parsed.get("id").cloned().unwrap_or(json!(0));
+        if let Some(shell) = app.get_webview_window("shell")
+            && let Err(error) = shell.eval(reply_script(&id, &answer))
+        {
+            eprintln!("muse-window: cannot answer a browser command: {error}");
+        }
+        return Ok(());
+    }
     send(&parsed).map_err(|error| format!("muse-window: cannot reach the app: {error}"))
+}
+
+/// The label of the in-app browser window. One at a time: opening another
+/// address navigates the window that is already open.
+const BROWSER_LABEL: &str = "browser";
+
+/// The one address rule: http and https, parsed. Everything else -- `file:`,
+/// `javascript:`, `data:`, a bare word -- is refused before a window exists.
+fn browser_url(raw: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(raw.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+/// The page's `browser.*` commands, or `None` when the command is not one.
+/// Each answer is the whole browser state, so the page repaints from what the
+/// window did rather than from what it asked.
+fn browser_answer(app: &AppHandle, request: &serde_json::Value) -> Option<serde_json::Value> {
+    let command = request.get("cmd")?.as_str()?;
+    let open = app.get_webview_window(BROWSER_LABEL);
+    let state = |window: Option<&WebviewWindow>| match window {
+        Some(window) => json!({
+            "ok": true,
+            "open": true,
+            "url": window.url().map(|url| url.to_string()).unwrap_or_default(),
+        }),
+        None => json!({ "ok": true, "open": false, "url": "" }),
+    };
+    match command {
+        "browser.open" => {
+            let raw = request
+                .get("url")
+                .and_then(|url| url.as_str())
+                .unwrap_or("");
+            let Some(url) = browser_url(raw) else {
+                return Some(json!({
+                    "ok": false,
+                    "error": "The in-app browser opens http and https addresses only.",
+                }));
+            };
+            if let Some(window) = open {
+                return Some(match window.navigate(url) {
+                    Ok(()) => state(Some(&window)),
+                    Err(error) => json!({
+                        "ok": false,
+                        "error": format!("That address could not be opened: {error}"),
+                    }),
+                });
+            }
+            let created =
+                WebviewWindowBuilder::new(app, BROWSER_LABEL, WebviewUrl::External(url.clone()))
+                    .title("Muse — Browser")
+                    .inner_size(1100.0, 800.0)
+                    .build();
+            Some(match created {
+                Ok(window) => {
+                    let _ = window.set_focus();
+                    state(Some(&window))
+                }
+                Err(error) => json!({
+                    "ok": false,
+                    "error": format!("The browser window could not open: {error}"),
+                }),
+            })
+        }
+        "browser.state" => Some(state(open.as_ref())),
+        "browser.back" | "browser.forward" | "browser.reload" => {
+            let Some(window) = open else {
+                return Some(json!({ "ok": true, "open": false, "url": "" }));
+            };
+            let script = match command {
+                "browser.back" => "history.back()",
+                "browser.forward" => "history.forward()",
+                _ => "location.reload()",
+            };
+            Some(match window.eval(script) {
+                // The page's own history moves asynchronously; the address
+                // reported is the one the window holds now, which is what the
+                // bar should show until the page answers again.
+                Ok(()) => state(Some(&window)),
+                Err(error) => json!({
+                    "ok": false,
+                    "error": format!("The browser window did not answer: {error}"),
+                }),
+            })
+        }
+        "browser.close" => {
+            if let Some(window) = open
+                && let Err(error) = window.close()
+            {
+                return Some(json!({
+                    "ok": false,
+                    "error": format!("The browser window did not close: {error}"),
+                }));
+            }
+            Some(json!({ "ok": true, "open": false, "url": "" }))
+        }
+        _ => Some(json!({
+            "ok": false,
+            "error": format!("unknown browser command: {command}"),
+        })),
+    }
 }
 
 /// The page's protocol, unchanged: it still talks to `webkit.messageHandlers`,
@@ -608,10 +721,26 @@ const SHIM: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::{
-        FromApp, boot_empty, boot_with_page, nudge_script, page_from_env, parse, read_boot,
-        reply_script,
+        FromApp, boot_empty, boot_with_page, browser_url, nudge_script, page_from_env, parse,
+        read_boot, reply_script,
     };
     use serde_json::json;
+
+    /// The in-app browser opens http and https and nothing else: a scheme that
+    /// can read the disk or run script is refused before a window exists.
+    #[test]
+    fn browser_addresses_are_http_and_https_only() {
+        assert!(browser_url("https://example.com").is_some());
+        assert_eq!(
+            browser_url(" http://example.com/a?b=1 ").map(|url| url.scheme().to_string()),
+            Some("http".into())
+        );
+        assert!(browser_url("file:///etc/passwd").is_none());
+        assert!(browser_url("javascript:alert(1)").is_none());
+        assert!(browser_url("data:text/html,<b>x</b>").is_none());
+        assert!(browser_url("example.com").is_none());
+        assert!(browser_url("").is_none());
+    }
 
     /// A raise is the app's control line, not one of a page's answers: it is
     /// acted on even when it arrives with a ticket of its own.

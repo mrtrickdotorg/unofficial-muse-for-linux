@@ -1037,6 +1037,7 @@ dependencies = [
  "muse-account",
  "muse-calendar",
  "muse-contacts",
+ "muse-desktop",
  "muse-local-link",
  "muse-local-tools",
  "muse-mail",
