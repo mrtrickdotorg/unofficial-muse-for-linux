@@ -79,6 +79,40 @@ pub fn row_widget(
     }
 }
 
+/// The widget name of the running-status row, so a repaint can find and drop
+/// the one it painted instead of tearing the whole log down.
+pub const PENDING_WIDGET: &str = "chat-pending";
+
+/// The running status while a send is in flight: one Muse bubble in the place
+/// the reply will land, with the toolkit's spinner. Built beside the message
+/// rows so it shares their shape -- a reader sees work in progress in the
+/// conversation, not a thread that stopped after the question.
+pub fn pending_row() -> gtk4::Widget {
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    column.set_halign(gtk4::Align::Start);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let avatar = gtk4::Label::new(Some("✦"));
+    avatar.add_css_class("muse-avatar-small");
+    let name = gtk4::Label::new(Some("Muse"));
+    name.add_css_class("dim-label");
+    head.append(&avatar);
+    head.append(&name);
+    let bubble = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    bubble.add_css_class("muse-assistant-text");
+    let spinner = gtk4::Spinner::new();
+    spinner.set_spinning(true);
+    spinner.set_valign(gtk4::Align::Center);
+    let words = gtk4::Label::new(Some("Muse is replying…"));
+    live_region(&words);
+    bubble.append(&spinner);
+    bubble.append(&words);
+    column.append(&head);
+    column.append(&bubble);
+    column.upcast()
+}
+
 /// What one message row needs to paint: the row's own fields plus
 /// whether it opens an assistant turn. A struct, not nine
 /// parameters.

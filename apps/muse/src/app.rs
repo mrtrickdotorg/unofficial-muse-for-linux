@@ -1303,6 +1303,7 @@ impl Chat {
                         .set_text(&buffer.text(&start, &end, false));
                     chat.composer_row.sync_placeholder();
                     chat.composer_row.refresh(&chat.composer.borrow());
+                    chat.paint_pending();
                     // The page shows this same draft, so a keystroke here is a
                     // change there: one draft, whichever surface typed it.
                     chat.publish_composer();
@@ -1386,6 +1387,7 @@ impl Chat {
                 chat.composer.borrow_mut().unstage(&name);
                 chat.paint_chips();
                 chat.composer_row.refresh(&chat.composer.borrow());
+                chat.paint_pending();
                 chat.cache_web_chat();
             }
         });
@@ -1400,6 +1402,7 @@ impl Chat {
                 chat.composer.borrow_mut().clear_reply();
                 chat.paint_reply();
                 chat.composer_row.refresh(&chat.composer.borrow());
+                chat.paint_pending();
             }
         });
         let weak = Rc::downgrade(self);
@@ -2290,6 +2293,26 @@ impl Chat {
                 .append(&panel_row("system-run-symbolic", &line));
         }
     }
+    /// The running status: while a send is in flight the log ends with one
+    /// Muse bubble saying so, in the place the reply will land. Painted from
+    /// the composer's own flag -- here on every render, and after every press
+    /// that flips it -- so a stale "replying" cannot outlive its send.
+    fn paint_pending(self: &Rc<Self>) {
+        let mut child = self.transcript.first_child();
+        while let Some(widget) = child {
+            let next = widget.next_sibling();
+            if widget.widget_name().as_str() == super::chat_view::PENDING_WIDGET {
+                self.transcript.remove(&widget);
+            }
+            child = next;
+        }
+        if self.composer.borrow().sending() {
+            let row = super::chat_view::pending_row();
+            row.set_widget_name(super::chat_view::PENDING_WIDGET);
+            self.transcript.append(&row);
+        }
+    }
+
     /// True when the transcript shows its newest row: a repaint may
     /// follow to the bottom. Otherwise the reader is back-reading and
     /// the repaint holds still instead of yanking them down.
@@ -2404,6 +2427,7 @@ impl Chat {
         self.refresh_notice();
         self.refresh_title();
         self.refresh_delete_arm();
+        self.paint_pending();
         if follow {
             self.defer_scroll_to_bottom();
         }
@@ -3046,6 +3070,11 @@ impl Chat {
         self.paint_chips();
         self.paint_reply();
         self.composer_row.refresh(&self.composer.borrow());
+        // The running status starts with the press, in both windows: the native
+        // log paints its bubble, and the shell window is told at once instead of
+        // waiting out its poll tick for a send it caused.
+        self.paint_pending();
+        self.cache_web_chat();
         let _ = self.send_text(
             dispatch.text,
             dispatch.images,
@@ -3166,6 +3195,7 @@ impl Chat {
                             chat.composer.borrow_mut().set_text(&joined);
                             chat.composer_row.set_input_text(&joined);
                             chat.composer_row.refresh(&chat.composer.borrow());
+                            chat.paint_pending();
                             // The dictation's words are the draft both
                             // surfaces show: the page's box fills with them.
                             chat.publish_composer();
@@ -3586,6 +3616,7 @@ impl Chat {
                 }
                 let next = chat.composer.borrow_mut().finish_send();
                 chat.composer_row.refresh(&chat.composer.borrow());
+                chat.paint_pending();
                 if answer.is_err() {
                     chat.restore_quote(reply);
                 }
@@ -3651,6 +3682,7 @@ impl Chat {
                             chat.recover_failed_words(&draft);
                         }
                         chat.composer_row.refresh(&chat.composer.borrow());
+                        chat.paint_pending();
                         chat.say_send_note(&format!(
                             "Send failed ({:?}{}).",
                             error.code,
@@ -3688,6 +3720,7 @@ impl Chat {
                 chat.session.borrow_mut().accept(&ticket);
                 let next = chat.composer.borrow_mut().finish_send();
                 chat.composer_row.refresh(&chat.composer.borrow());
+                chat.paint_pending();
                 chat.say_send_note(
                     "The send stopped unexpectedly. The thread was re-read -- \
                      if your message is not in it, it did not go out.",
@@ -4338,6 +4371,7 @@ impl Chat {
         }
         let next = self.composer.borrow_mut().finish_send();
         self.composer_row.refresh(&self.composer.borrow());
+        self.paint_pending();
         if let Some(next) = next {
             let _ = self.send_text_scoped(
                 next.text,

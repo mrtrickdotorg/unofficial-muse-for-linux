@@ -821,6 +821,30 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
               ),
             )
           )}
+          {/* The running status, where the reply will land: one Muse bubble
+              with the web's three dots. The app's own `sending` flag drives
+              it, so it appears with the press and leaves with the turn -- a
+              long agent run reads as work in progress, not a dead thread. */}
+          {data?.sending && (
+            <div className="chat-row assistant chat-pending">
+              <div className="chat-head">
+                <span className="chat-avatar" aria-hidden="true">
+                  ✦
+                </span>
+                <span className="chat-who">Muse</span>
+              </div>
+              <div className="chat-bubble assistant chat-typing">
+                <span className="chat-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span role="status" aria-live="polite">
+                  Muse is replying…
+                </span>
+              </div>
+            </div>
+          )}
           </div>
 
           {quote && (

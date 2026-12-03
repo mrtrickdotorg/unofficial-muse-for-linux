@@ -1060,6 +1060,35 @@ describe("the Chat web page", () => {
     );
   });
 
+  // The composer is not the only place the running state shows: the web puts
+  // a bubble with dots where the reply will land, and the app's own `sending`
+  // flag drives it, so it leaves when the turn lands.
+  it("shows a replying bubble while the app has a send in flight", async () => {
+    const boot = snapshot([message({ id: "m-1", role: "user", text: "hi" })], {
+      sending: true,
+    });
+    window.__MUSE_BOOT__ = boot;
+    let current = boot;
+    installChannel(() => ({ ok: true, ...current }));
+
+    render(<Chat pollMs={10_000} />);
+
+    expect(await screen.findByText("Muse is replying…")).toBeInTheDocument();
+    expect(document.querySelectorAll(".chat-pending")).toHaveLength(1);
+
+    // The turn lands and the app lowers its flag: the bubble goes with it.
+    current = snapshot([...boot.rows, message({ id: "m-2", text: "hello back" })], {
+      sending: false,
+    });
+    await act(async () => {
+      (window as unknown as { museChatReady?: () => void }).museChatReady?.();
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("Muse is replying…")).not.toBeInTheDocument(),
+    );
+    expect(document.querySelectorAll(".chat-pending")).toHaveLength(0);
+  });
+
   // The Freebuff handoff lives beside the model pill, because switching to
   // Freebuff happens at the composer: one press sends one `freebuff.open`, the
   // page paints the app's own sentence, and the Muse model is left alone.
