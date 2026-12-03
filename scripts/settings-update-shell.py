@@ -118,10 +118,15 @@ def nodes(app_name="muse-window"):
     return []
 
 
+BUTTON_ROLES = {"push button", "button"}
+
+
 def buttons(name, prefix=False):
     found = []
     for _, role, label, node in nodes():
-        if role != "push button":
+        # WebKit's accessibility bridge names a plain button "button" on some
+        # versions and "push button" on others; both are the same control.
+        if role not in BUTTON_ROLES:
             continue
         if (label.startswith(name) if prefix else label == name):
             found.append(node)
@@ -450,7 +455,7 @@ def press_pane(name, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for _, role, label, node in nodes():
-            if role == "toggle button" and label == name:
+            if role in {"toggle button", "button", "push button"} and label == name:
                 press(node)
                 return
         time.sleep(0.2)
