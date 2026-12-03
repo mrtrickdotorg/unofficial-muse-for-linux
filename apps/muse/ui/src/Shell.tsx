@@ -85,6 +85,23 @@ const ICONS: Record<string, string> = {
   localhost: monitorIcon,
 };
 
+/// Pages the rail leaves to the drawer's page list. The rail is the app's own
+/// destinations; the provider and utility surfaces the port adds -- and the
+/// pages that are already one press away in the drawer -- are listed there and
+/// still reachable, so eighteen icons do not stack down the side of the window.
+const DRAWER_ONLY = new Set([
+  "threads",
+  "search",
+  "memory",
+  "activity",
+  "connectors",
+  "calendar",
+  "mail",
+  "contacts",
+  "notes",
+  "localhost",
+]);
+
 function sentence(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
@@ -217,8 +234,10 @@ export function Shell() {
     openingRef.current = id;
     try {
       await call("history.open", 15_000, { thread: id });
-    } catch {
-      // A refused launch read leaves the drawer's own rows standing.
+    } catch (failure) {
+      // A refused launch read leaves the drawer's own rows standing, and says
+      // why: the same note a failed History read writes.
+      setHistoryNote(sentence(failure));
     } finally {
       openingRef.current = null;
     }
@@ -226,10 +245,22 @@ export function Shell() {
   const landedRef = useRef(false);
   useEffect(() => {
     if (landedRef.current) return;
-    if (!history) return; // no read yet: the launch waits for the first one
-    landedRef.current = true; // read once, decided once -- even an empty one
+    // No read yet: the launch waits for the first one.
+    if (!history) return;
     const master = history.find((row) => row.primary) ?? history[0];
-    if (master) void landOpen(master.id);
+    // A listing read before the account's own threads arrive is empty, and
+    // deciding on that read left the transcript blank for good: the drawer
+    // filled in and nothing was ever opened. The launch lands when there is a
+    // thread to land on; the one decision is made then, and a listing that
+    // already names an open thread (the panel's restored one, or a press the
+    // reader made) is left alone rather than stepped on.
+    if (!master) return;
+    if (history.some((row) => row.current)) {
+      landedRef.current = true;
+      return;
+    }
+    landedRef.current = true;
+    void landOpen(master.id);
   }, [history, landOpen]);
 
   // The app's keyboard map, on the window so a press lands wherever focus is:
@@ -304,7 +335,9 @@ export function Shell() {
   return (
     <div className="shell">
       <nav ref={rail} className="shell-rail" aria-label="Pages" tabIndex={-1}>
-        {pages.map((page) => (
+        {pages
+          .filter((page) => !DRAWER_ONLY.has(page.name))
+          .map((page) => (
           <button
             key={page.name}
             type="button"

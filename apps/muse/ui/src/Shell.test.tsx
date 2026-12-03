@@ -119,7 +119,9 @@ describe("the web shell", () => {
 
     render(<Shell />);
 
-    expect(within(rail()).getAllByRole("button")).toHaveLength(3);
+    // The rail carries the app's own destinations; the pages it leaves to the
+    // page list (Search here) are still listed, one press away.
+    expect(within(rail()).getAllByRole("button")).toHaveLength(2);
     expect(within(pageList()).getAllByRole("button")).toHaveLength(3);
     expect(within(rail()).getByRole("button", { name: "Chat" })).toHaveAttribute(
       "aria-current",
@@ -286,11 +288,44 @@ describe("the web shell", () => {
   it("opens nothing at launch for an account with no conversations", async () => {
     window.__MUSE_BOOT__ = shell({ history: [] });
     const seen: Record<string, unknown>[] = [];
-    installChannel(answer, (request) => seen.push(request));
+    const emptyAnswer = (command: string) =>
+      command === "history.snapshot" ? { ok: true, rows: [] } : answer(command);
+    installChannel(emptyAnswer, (request) => seen.push(request));
 
     render(<Shell />);
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(seen.filter((request) => request.cmd === "history.open")).toHaveLength(0);
+  });
+
+  // The window opens before the app has named the account, so its first listing
+  // is empty. That read is not the account's answer: when the threads arrive,
+  // the launch opens one instead of leaving the transcript blank forever.
+  it("lands on the listing the account's own read fills in after an empty paint", async () => {
+    window.__MUSE_BOOT__ = shell({
+      account: "",
+      history: [],
+    });
+    const seen: Record<string, unknown>[] = [];
+    // The listing the app reads once the account is named: rows, none of them
+    // open yet.
+    const lateAnswer = (command: string) =>
+      command === "history.snapshot"
+        ? {
+            ok: true,
+            rows: [
+              { id: "s-1", text: "📌 A calmer inbox (2 unread)", current: false, primary: false },
+            ],
+          }
+        : answer(command);
+    installChannel(lateAnswer, (request) => seen.push(request));
+
+    render(<Shell />);
+    await waitFor(() =>
+      expect(seen.find((request) => request.cmd === "history.open")).toMatchObject({
+        thread: "s-1",
+      }),
+    );
+    expect(seen.filter((request) => request.cmd === "history.open")).toHaveLength(1);
   });
 
   it("hands the drawer's words to the Search page without reading them", async () => {
