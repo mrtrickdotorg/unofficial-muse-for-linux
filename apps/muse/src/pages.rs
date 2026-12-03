@@ -12598,7 +12598,7 @@ pub(crate) mod tests {
         let mut command =
             std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
         command
-            .args([NAME, "--exact", "--nocapture"])
+            .args([NAME, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1");
         set(&mut command);
         Ok(command.status()?.success())
@@ -12972,7 +12972,7 @@ pub(crate) mod tests {
         let mut command =
             std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
         command
-            .args([NAME, "--exact", "--nocapture"])
+            .args([NAME, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1")
             // A display this process may not use must not print a failed
             // result into the parent's log: the parent is the check, and
@@ -13676,7 +13676,7 @@ pub(crate) mod tests {
         let mut command =
             std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
         command
-            .args([NAME, "--exact", "--nocapture"])
+            .args([NAME, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -13922,7 +13922,7 @@ pub(crate) mod tests {
         let mut command =
             std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
         command
-            .args([NAME, "--exact", "--nocapture"])
+            .args([NAME, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1");
         set(&mut command);
         let status = command.status()?;
@@ -14137,7 +14137,7 @@ pub(crate) mod tests {
         let mut command =
             std::process::Command::new(std::env::current_exe().map_err(std::io::Error::other)?);
         command
-            .args([NAME, "--exact", "--nocapture"])
+            .args([NAME, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1");
         set(&mut command);
         Ok(command.status()?.success())

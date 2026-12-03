@@ -51,24 +51,27 @@ Append-only record of gaps closed during the Muse 14.1 parity mission (the evalu
 
 ## How the workspace suite gets a display
 
-`cargo test --workspace --locked` runs the native Feed widget check
-(`pages::tests::native_feed_unit_detail_is_hidden_until_a_read_and_reachable_from_cards`)
-without anyone exporting a display by hand. The test first uses whatever GTK
-display the shell already has (a desktop session's X/Wayland display, or the
-`DISPLAY` that CI's `xvfb-run` exports). When GTK cannot start, it re-runs
-itself in a child process whose `DISPLAY`/`WAYLAND_DISPLAY` points at the first
-X socket under `/tmp/.X11-unix` or Wayland socket under `XDG_RUNTIME_DIR` this
-machine owns -- the child runs the real widget assertions, so the parent's
-environment is never mutated (the workspace's `env_guard` test forbids that).
-If no display can be brought up the check fails with every attempt named
-rather than skipping; this sandbox has no usable Xvfb/Xwayland of its own, so
-CI relies on `xvfb-run` and a desktop session relies on its own compositor.
+The native GTK widget checks -- the Feed unit-detail path, the Library/Settings and
+Connectors writes, Quick Chat, and the Settings voice smoke -- drive a real widget
+tree, so they need a display. They are `#[ignore]`d in the plain suite, which has
+none: `cargo test --workspace --locked` runs everything else and reports them
+ignored. CI runs them in its `xvfb-run` step (`cargo test -p muse --locked --
+--ignored --test-threads=1`), where one process hosts every check, so each one
+re-runs itself in a child process -- with the shell's own display variables when
+it has them, otherwise with `DISPLAY`/`WAYLAND_DISPLAY` pointed at the first X
+socket under `/tmp/.X11-unix` or Wayland socket under `XDG_RUNTIME_DIR` this
+machine owns, and the child runs the real assertions. GTK initializes once per
+process, from a single thread, which is why none of them initializes it in the
+parent. If no display can be brought up the check fails with every attempt named
+rather than skipping; the parent's environment is never mutated (the workspace's
+`env_guard` test forbids that).
 
 Developer command:
 
 ```sh
 . "$HOME/.local/share/muse-toolbox/env.sh"   # GTK4 libs/pkg-config, TMPDIR
-cargo test --workspace --locked
+cargo test --workspace --locked                             # everything but the display checks
+cargo test -p muse --locked -- --ignored --test-threads=1   # the display checks
 ```
 
 ## Which window the app opens, and what the web shell is
