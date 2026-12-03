@@ -572,6 +572,29 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   const [modelOpen, setModelOpen] = useState(false);
   const [picking, setPicking] = useState<string | null>(null);
   const [modelNote, setModelNote] = useState<string | null>(null);
+  // The Freebuff handoff, beside the model pill: the press is the same
+  // `freebuff.open` the Settings card sends, and the sentence this page paints
+  // is the app's own -- switching to Freebuff happens at the composer, so the
+  // action belongs here rather than behind Settings.
+  const [freebuffBusy, setFreebuffBusy] = useState(false);
+  const [freebuffNote, setFreebuffNote] = useState<string | null>(null);
+
+  const openFreebuff = async () => {
+    if (freebuffBusy) return;
+    setFreebuffBusy(true);
+    setFreebuffNote(null);
+    try {
+      const answer = await call<{ ok: boolean; where: string; sentence: string }>(
+        "freebuff.open",
+      );
+      setFreebuffNote(answer.sentence);
+    } catch (failure) {
+      setFreebuffNote(sentence(failure));
+    } finally {
+      setFreebuffBusy(false);
+    }
+  };
+
   const pickModel = async (id: string) => {
     if (picking) return;
     setPicking(id);
@@ -909,6 +932,21 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
                   ▾
                 </span>
               </button>
+              <button
+                className="chat-model-pill chat-freebuff"
+                type="button"
+                aria-label="Open Freebuff"
+                title="Freebuff runs in its own product; this opens it"
+                disabled={freebuffBusy}
+                onClick={() => void openFreebuff()}
+              >
+                Freebuff
+              </button>
+              {freebuffNote && (
+                <span className="chat-freebuff-note" role="status">
+                  {freebuffNote}
+                </span>
+              )}
               {modelOpen && (
                 <div
                   className="chat-model-pop"

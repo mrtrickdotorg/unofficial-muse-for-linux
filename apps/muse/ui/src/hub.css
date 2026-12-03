@@ -903,6 +903,15 @@ button.search-row:focus-visible { border-color: var(--accent-border); }
   position: relative;
   display: flex;
   align-items: center;
+  gap: 6px;
+}
+
+/* The Freebuff handoff beside the model pill: the same pill face, and the
+   app's own sentence beside it once the press answers. */
+.chat-freebuff-note {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .chat-model-pill {

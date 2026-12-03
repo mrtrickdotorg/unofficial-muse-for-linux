@@ -5573,15 +5573,20 @@ mod tests {
         };
         assert_eq!(reply["ok"], serde_json::json!(true));
         assert!(
-            matches!(reply["where"].as_str(), Some("desktop") | Some("browser")),
+            matches!(
+                reply["where"].as_str(),
+                Some("desktop") | Some("appimage") | Some("browser")
+            ),
             "the answer names the product it opened, got {reply}"
         );
-        // The sentence names the product it opened: the Desktop app by name, or
-        // the address when the reader's browser took it.
+        // The sentence names the product it opened: the Desktop app by name, an
+        // AppImage it found, or the address when the reader's browser took it.
         assert!(
-            reply["sentence"].as_str().is_some_and(
-                |line| line.contains("Freebuff Desktop") || line.contains("freebuff.com/chat")
-            ),
+            reply["sentence"]
+                .as_str()
+                .is_some_and(|line| line.contains("Freebuff Desktop")
+                    || line.contains("AppImage")
+                    || line.contains("freebuff.com/chat")),
             "the answer carries a sentence the page can paint, got {reply}"
         );
     }

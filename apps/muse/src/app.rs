@@ -1357,6 +1357,20 @@ impl Chat {
                 chat.say_send_note("The clipboard holds no picture to stage.");
             }
         });
+        // Freebuff sits beside the model pill: the same handoff the Settings
+        // card makes, through the same route, and the answer is the app's own
+        // sentence in the composer's status line -- this window words nothing.
+        let weak = Rc::downgrade(self);
+        self.composer_row.freebuff.connect_clicked(move |_| {
+            if let Some(chat) = weak.upgrade() {
+                let answer = crate::freebuff::open();
+                let line = answer
+                    .get("sentence")
+                    .and_then(|sentence| sentence.as_str())
+                    .unwrap_or("");
+                chat.say_send_note(line);
+            }
+        });
         // The mic pill starts and stops a dictation take; the second
         // press sends the take to the service for transcription.
         let weak = Rc::downgrade(self);

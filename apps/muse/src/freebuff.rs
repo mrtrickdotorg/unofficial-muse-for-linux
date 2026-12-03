@@ -5,8 +5,10 @@
 //! refuses such a client outright. So nothing here sends a Muse turn to
 //! Freebuff, reads a Freebuff page, or touches a Freebuff credential. The app
 //! opens Freebuff's own surface -- the installed Freebuff Desktop when the
-//! desktop environment knows it, and `freebuff.com/chat` in the reader's own
-//! browser otherwise -- and says which one it opened.
+//! desktop environment knows it, then an AppImage the reader already has on
+//! disk (Freebuff's Linux download registers no desktop entry, so this is the
+//! usual case), and `freebuff.com/chat` in the reader's own browser otherwise
+//! -- and says which one it opened.
 //!
 //! The in-app browser window is deliberately not used: it would be a second
 //! browser profile with its own sign-in, and Google refuses OAuth in an
@@ -14,6 +16,7 @@
 
 use gtk4::gio;
 use gtk4::gio::prelude::AppInfoExt;
+use std::path::{Path, PathBuf};
 
 /// Freebuff's own free chat surface.
 pub(crate) const CHAT_URL: &str = "https://freebuff.com/chat";
@@ -21,7 +24,7 @@ pub(crate) const CHAT_URL: &str = "https://freebuff.com/chat";
 /// The card's words live here, beside the answer they describe, so the native
 /// page and the shell print one string rather than two that can drift.
 pub(crate) const CARD_TITLE: &str = "Freebuff";
-pub(crate) const CARD_NOTE: &str = "Freebuff's free tier runs inside Freebuff's own product, so this card opens it rather than routing Muse turns to it. The conversation stays in Freebuff, and Muse's model picker above stays Muse-only.";
+pub(crate) const CARD_NOTE: &str = "Freebuff's free tier runs inside Freebuff's own product, so this card opens it rather than routing Muse turns to it: Freebuff Desktop when your desktop knows it, a Freebuff AppImage it finds on disk, or freebuff.com/chat. The conversation stays in Freebuff, and Muse's model picker above stays Muse-only.";
 pub(crate) const BUTTON_LABEL: &str = "Open Freebuff chat";
 
 /// One application the desktop environment offers, as the choice needs it.
@@ -37,6 +40,9 @@ pub(crate) enum Target {
     /// The installed Freebuff Desktop, named by the desktop entry that carries
     /// it: the press launches that entry, never a guessed executable path.
     Desktop(String),
+    /// An AppImage the reader downloaded but never integrated: the file is its
+    /// own launcher, run by the path the search found.
+    AppImage(PathBuf),
     /// `freebuff.com/chat` in the reader's own browser.
     Browser,
 }
@@ -46,19 +52,22 @@ impl Target {
     pub(crate) fn at(&self) -> &'static str {
         match self {
             Self::Desktop(_) => "desktop",
+            Self::AppImage(_) => "appimage",
             Self::Browser => "browser",
         }
     }
 }
 
-/// The installed Freebuff Desktop's entry, or the browser.
+/// The installed Freebuff Desktop, then an AppImage on disk, then the browser.
 ///
-/// The rule is the desktop entry's own identity: an id or name that carries
-/// `freebuff` in the shape its installer writes (`@codebuff/freebuff-desktop`
-/// and the name `Freebuff`), sorted so two installs answer the same way every
-/// time. This app's own entry, and anything merely mentioning a model, is never
-/// a candidate.
-pub(crate) fn choose(candidates: &[Candidate]) -> Target {
+/// The first rule is the desktop entry's own identity: an id or name that
+/// carries `freebuff` in the shape its installer writes
+/// (`@codebuff/freebuff-desktop` and the name `Freebuff`), sorted so two
+/// installs answer the same way every time. This app's own entry, and anything
+/// merely mentioning a model, is never a candidate. Only when no entry exists
+/// is an unintegrated AppImage taken -- Freebuff ships on Linux as one, and a
+/// downloaded file registers no entry at all.
+pub(crate) fn choose(candidates: &[Candidate], appimage: Option<&Path>) -> Target {
     let mut matches: Vec<&Candidate> = candidates
         .iter()
         .filter(|candidate| candidate.desktop_id.ends_with(".desktop"))
@@ -72,8 +81,11 @@ pub(crate) fn choose(candidates: &[Candidate]) -> Target {
         })
         .collect();
     matches.sort_by(|left, right| left.desktop_id.cmp(&right.desktop_id));
-    match matches.first() {
-        Some(candidate) => Target::Desktop(candidate.desktop_id.clone()),
+    if let Some(candidate) = matches.first() {
+        return Target::Desktop(candidate.desktop_id.clone());
+    }
+    match appimage {
+        Some(path) => Target::AppImage(path.to_path_buf()),
         None => Target::Browser,
     }
 }
@@ -85,7 +97,7 @@ pub(crate) fn choose(candidates: &[Candidate]) -> Target {
 /// Under `cfg(test)` the press records its choice and launches nothing: a test
 /// round must never open a browser on the seat running it.
 pub(crate) fn open() -> serde_json::Value {
-    let target = choose(&candidates());
+    let target = choose(&candidates(), find_appimage().as_deref());
     let (target, opened) = if cfg!(test) {
         (target, true)
     } else {
@@ -110,8 +122,118 @@ fn candidates() -> Vec<Candidate> {
         .collect()
 }
 
-/// Open the chosen product; a Desktop entry that will not launch falls back to
-/// the browser rather than leaving the press with nothing.
+/// Freebuff's Linux download is an AppImage, and running one from the browser's
+/// download folder registers no entry anywhere -- so the search looks where a
+/// download actually lands. `$FREEBUFF_APPIMAGE` answers first when the reader
+/// keeps theirs somewhere else.
+fn find_appimage() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("FREEBUFF_APPIMAGE") {
+        let named = PathBuf::from(named);
+        if is_appimage(&named) {
+            return Some(named);
+        }
+    }
+    let mut found = Vec::new();
+    for dir in appimage_dirs() {
+        scan_dir(&dir, 2, &mut found);
+    }
+    pick_appimage(found)
+}
+
+/// The folders a download lands in, roughly in the order a reader would think
+/// of them, plus `/opt` for a system-wide unpack.
+fn appimage_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        for name in [
+            "Applications",
+            "AppImages",
+            "bin",
+            ".local/bin",
+            "Downloads",
+            "Desktop",
+        ] {
+            dirs.push(home.join(name));
+        }
+    }
+    dirs.push(PathBuf::from("/opt"));
+    dirs
+}
+
+/// Collect the Freebuff AppImages in `dir` and one folder below it (a download
+/// that arrived as its own folder, or `/opt/freebuff/…`). Depth is bounded so a
+/// home directory is never walked.
+fn scan_dir(dir: &Path, depth: usize, found: &mut Vec<(PathBuf, std::time::SystemTime)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            if depth > 1 {
+                scan_dir(&path, depth - 1, found);
+            }
+            continue;
+        }
+        // The same rule the named path gets: named like Freebuff's AppImage,
+        // a regular file, and executable. A file without its executable bit is
+        // not a launcher, however it is named.
+        if !is_appimage(&path) {
+            continue;
+        }
+        let Ok(seen) = meta.modified() else {
+            continue;
+        };
+        found.push((path, seen));
+    }
+}
+
+/// A file name an unintegrated Freebuff Desktop ships under: an AppImage whose
+/// name carries the product, case aside.
+fn looks_like_freebuff_appimage(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".appimage") && lower.contains("freebuff")
+}
+
+/// A file the press can actually run: named like Freebuff's AppImage, a regular
+/// file, and executable.
+fn is_appimage(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !looks_like_freebuff_appimage(name) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// The newest AppImage found, with the path as the tie-break so two files
+/// stamped in the same second still answer the same way every time.
+fn pick_appimage(mut found: Vec<(PathBuf, std::time::SystemTime)>) -> Option<PathBuf> {
+    found.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    found.into_iter().next().map(|(path, _)| path)
+}
+
+/// Open the chosen product; a Desktop entry or AppImage that will not launch
+/// falls back to the browser rather than leaving the press with nothing.
 fn launch(target: Target) -> (Target, bool) {
     if let Target::Desktop(id) = &target {
         let entry = gio::AppInfo::all()
@@ -120,6 +242,29 @@ fn launch(target: Target) -> (Target, bool) {
         if let Some(entry) = entry
             && entry.launch(&[], None::<&gio::AppLaunchContext>).is_ok()
         {
+            return (target, true);
+        }
+    }
+    if let Target::AppImage(path) = &target {
+        // The AppImage file is its own launcher: FUSE mounts it and runs the
+        // app inside. It is spawned by path, never through a command string --
+        // a name with a space is one path here, not two words -- with null
+        // stdio so the child never inherits this process's pipes. The AppImage
+        // variables are cleared for the same reason the updater clears them: a
+        // child started from inside this bundle would otherwise load this
+        // mount's libraries and die on startup. A copy with no FUSE, or one
+        // that lost its executable bit after a copy, simply fails here and
+        // falls through to the browser below.
+        let started = std::process::Command::new(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .env_remove("LD_LIBRARY_PATH")
+            .spawn()
+            .is_ok();
+        if started {
             return (target, true);
         }
     }
@@ -145,6 +290,10 @@ fn sentence(target: &Target, opened: bool) -> &'static str {
         (Target::Desktop(_), false) => {
             "Freebuff Desktop would not open; freebuff.com/chat is in your browser."
         }
+        (Target::AppImage(_), true) => "Opened the Freebuff Desktop AppImage.",
+        (Target::AppImage(_), false) => {
+            "The Freebuff AppImage would not open; freebuff.com/chat is in your browser."
+        }
         (Target::Browser, true) => "Opened freebuff.com/chat in your browser.",
         (Target::Browser, false) => "No browser would open; freebuff.com/chat is the address.",
     }
@@ -169,19 +318,19 @@ mod tests {
             candidate("org.gnome.Nautilus.desktop", "Files"),
         ];
         assert_eq!(
-            choose(&entries),
+            choose(&entries, None),
             Target::Desktop("@codebuff/freebuff-desktop.desktop".into())
         );
     }
 
     #[test]
     fn falls_back_to_the_browser_without_an_entry() {
-        assert_eq!(choose(&[]), Target::Browser);
+        assert_eq!(choose(&[], None), Target::Browser);
         let entries = [
             candidate("firefox.desktop", "Firefox"),
             candidate("chromium.desktop", "Chromium"),
         ];
-        assert_eq!(choose(&entries), Target::Browser);
+        assert_eq!(choose(&entries, None), Target::Browser);
     }
 
     #[test]
@@ -190,7 +339,116 @@ mod tests {
             candidate("org.kythos.MuseLinux.desktop", "Freebuff Muse"),
             candidate("freebuff", "Freebuff"),
         ];
-        assert_eq!(choose(&entries), Target::Browser);
+        assert_eq!(choose(&entries, None), Target::Browser);
+    }
+
+    /// The rule the download path needs: an AppImage with no desktop entry is
+    /// still Freebuff Desktop, and the entry -- when there is one -- outranks it.
+    #[test]
+    fn an_unintegrated_appimage_is_taken_after_the_desktop_entry() {
+        let image = Path::new("/home/reader/Downloads/Freebuff-Desktop-0.9.4.AppImage");
+        assert_eq!(
+            choose(&[], Some(image)),
+            Target::AppImage(image.to_path_buf())
+        );
+        let entries = [candidate("@codebuff/freebuff-desktop.desktop", "Freebuff")];
+        assert_eq!(
+            choose(&entries, Some(image)),
+            Target::Desktop("@codebuff/freebuff-desktop.desktop".into())
+        );
+        // The press names the product it opened, and the AppImage has a word.
+        assert_eq!(Target::AppImage(image.to_path_buf()).at(), "appimage");
+        assert!(sentence(&Target::AppImage(image.to_path_buf()), true).contains("AppImage"));
+        assert!(
+            sentence(&Target::AppImage(image.to_path_buf()), false).contains("freebuff.com/chat")
+        );
+    }
+
+    #[test]
+    fn only_the_product_s_own_appimage_name_counts() {
+        assert!(looks_like_freebuff_appimage(
+            "Freebuff-Desktop-0.9.4.AppImage"
+        ));
+        assert!(looks_like_freebuff_appimage("freebuff.appimage"));
+        assert!(!looks_like_freebuff_appimage(
+            "unofficial-muse-for-linux-x86_64.AppImage"
+        ));
+        assert!(!looks_like_freebuff_appimage("Freebuff.desktop"));
+        assert!(!looks_like_freebuff_appimage("Freebuff.AppImage.part"));
+        assert!(!looks_like_freebuff_appimage("freebuff-notes.txt"));
+    }
+
+    #[test]
+    fn the_newest_appimage_wins_and_ties_answer_the_same_way() {
+        let old = (
+            PathBuf::from("/home/reader/Downloads/Freebuff-0.8.AppImage"),
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+        );
+        let new = (
+            PathBuf::from("/home/reader/Applications/Freebuff-0.9.AppImage"),
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+        );
+        assert_eq!(
+            pick_appimage(vec![old.clone(), new.clone()]),
+            Some(new.0.clone())
+        );
+        let b = (
+            PathBuf::from("/home/reader/Downloads/b-Freebuff.AppImage"),
+            std::time::SystemTime::UNIX_EPOCH,
+        );
+        let a = (
+            PathBuf::from("/home/reader/Downloads/a-Freebuff.AppImage"),
+            std::time::SystemTime::UNIX_EPOCH,
+        );
+        assert_eq!(pick_appimage(vec![b, a.clone()]), Some(a.0.clone()));
+        assert_eq!(pick_appimage(vec![]), None);
+    }
+
+    /// The scan applies the same rule as the named path: a file without its
+    /// executable bit is not a launcher, and a name with a space is still one
+    /// file.
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_skips_an_appimage_that_is_not_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("muse-freebuff-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temp dir to scan");
+        let image = dir.join("Freebuff Desktop.AppImage");
+        std::fs::write(&image, b"not really an appimage").expect("a file to judge");
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(!is_appimage(&image), "a plain file is not a launcher");
+        let mut found = Vec::new();
+        scan_dir(&dir, 2, &mut found);
+        assert!(
+            found.is_empty(),
+            "the scan took a file with no executable bit: {found:?}"
+        );
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(is_appimage(&image));
+        let mut found = Vec::new();
+        scan_dir(&dir, 2, &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, image);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder list is the contract the README documents, so it is checked
+    /// rather than left to a stray edit.
+    #[test]
+    fn the_search_cover_the_folders_a_download_lands_in() {
+        let dirs = appimage_dirs();
+        let named: Vec<String> = dirs
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect();
+        for expected in ["Applications", "Downloads", "Desktop", ".local/bin"] {
+            assert!(
+                named.iter().any(|dir| dir.ends_with(expected)),
+                "no {expected} in {named:?}"
+            );
+        }
+        assert!(named.iter().any(|dir| dir == "/opt"));
     }
 
     #[test]
@@ -207,15 +465,20 @@ mod tests {
         let reply = open();
         assert_eq!(reply["ok"], serde_json::json!(true));
         assert!(
-            matches!(reply["where"].as_str(), Some("desktop") | Some("browser")),
+            matches!(
+                reply["where"].as_str(),
+                Some("desktop") | Some("appimage") | Some("browser")
+            ),
             "the answer names the product, got {reply}"
         );
         // The sentence names the product it opened: the Desktop app by name,
-        // or the address when the reader's browser took it.
+        // an AppImage, or the address when the reader's browser took it.
         assert!(
-            reply["sentence"].as_str().is_some_and(
-                |line| line.contains("Freebuff Desktop") || line.contains("freebuff.com/chat")
-            ),
+            reply["sentence"]
+                .as_str()
+                .is_some_and(|line| line.contains("Freebuff Desktop")
+                    || line.contains("AppImage")
+                    || line.contains("freebuff.com/chat")),
             "the answer carries the app's own sentence, got {reply}"
         );
         // A test round must never have launched anything: `open` records under

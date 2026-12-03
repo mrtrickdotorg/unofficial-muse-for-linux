@@ -393,6 +393,9 @@ pub struct ComposerRow {
     pub send: gtk4::Button,
     pub stop: gtk4::Button,
     pub thinking: gtk4::ComboBoxText,
+    /// The handoff to Freebuff's own product, beside the model pill: the
+    /// same `freebuff.open` the Settings card sends, never a model choice.
+    pub freebuff: gtk4::Button,
     pub mic: gtk4::Button,
     reply_bar: gtk4::Box,
     reply_label: gtk4::Label,
@@ -513,6 +516,17 @@ impl ComposerRow {
         thinking.set_valign(gtk4::Align::End);
         thinking.add_css_class("muse-pill");
         describe(&thinking, "Thinking mode");
+        // Freebuff's free tier runs inside Freebuff's own product, so this is
+        // a handoff and not a second model provider: the press opens the
+        // installed Freebuff Desktop or freebuff.com/chat, and the app's own
+        // sentence lands in the composer's status line. Reachable here because
+        // switching to Freebuff happens at the composer, not in Settings.
+        let freebuff = gtk4::Button::with_label(crate::freebuff::CARD_TITLE);
+        freebuff.set_valign(gtk4::Align::End);
+        freebuff.add_css_class("muse-pill");
+        freebuff.set_widget_name("composer-freebuff");
+        freebuff.set_tooltip_text(Some(crate::freebuff::BUTTON_LABEL));
+        describe(&freebuff, "Freebuff");
         // Voice dictation: records the microphone, then asks the
         // service what it heard. The pill is real on both legs.
         let mic = glyph_button("🎤", "Dictate");
@@ -521,6 +535,7 @@ impl ComposerRow {
         card.append(&attach);
         card.append(&overlay);
         card.append(&thinking);
+        card.append(&freebuff);
         card.append(&mic);
         card.append(&stop);
         card.append(&send);
@@ -550,6 +565,7 @@ impl ComposerRow {
             send,
             stop,
             thinking,
+            freebuff,
             mic,
             reply_bar,
             reply_label,

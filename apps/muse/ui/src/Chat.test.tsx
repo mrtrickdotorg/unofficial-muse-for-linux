@@ -1060,6 +1060,32 @@ describe("the Chat web page", () => {
     );
   });
 
+  // The Freebuff handoff lives beside the model pill, because switching to
+  // Freebuff happens at the composer: one press sends one `freebuff.open`, the
+  // page paints the app's own sentence, and the Muse model is left alone.
+  it("hands the Freebuff pill to the app and paints its sentence", async () => {
+    const boot = snapshot([message({ id: "m-1", text: "hello" })]);
+    window.__MUSE_BOOT__ = boot;
+    const commands = installChannel((command) =>
+      command === "freebuff.open"
+        ? { ok: true, where: "browser", sentence: "Opened freebuff.com/chat in your browser." }
+        : { ok: true, ...boot },
+    );
+
+    render(<Chat pollMs={10_000} />);
+
+    // Beside the model pill, not inside its listing: the picker is still
+    // there and is the Muse picker.
+    expect(screen.getByRole("button", { name: "Thinking mode" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Freebuff" }));
+
+    expect(
+      await screen.findByText("Opened freebuff.com/chat in your browser."),
+    ).toBeInTheDocument();
+    expect(commands.filter((seen) => seen === "freebuff.open")).toHaveLength(1);
+    expect(commands).not.toContain("chat.model");
+  });
+
   it("reports a failed snapshot and keeps the rows already on screen", async () => {
     window.__MUSE_BOOT__ = snapshot([message({ id: "m-1", text: "held" })]);
     installChannel(() => ({ ok: false, error: "no account link in this app" }));
