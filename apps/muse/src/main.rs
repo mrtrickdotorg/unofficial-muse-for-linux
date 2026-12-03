@@ -16,7 +16,6 @@ mod connectors;
 mod images;
 mod local_host;
 mod login;
-mod notify;
 mod pages;
 mod scheduler;
 mod session;

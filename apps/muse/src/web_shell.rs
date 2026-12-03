@@ -271,16 +271,6 @@ pub(crate) fn page_changed(page: &'static str) {
     write(&serde_json::json!({ "nudge": page }));
 }
 
-/// Paint one page in the shell window from the app's own payload, the same
-/// route a press in the rail takes. A notification click uses it to open the
-/// page whose change the reader was told about.
-pub(crate) fn show_page(payload: serde_json::Value) {
-    if !payload.is_object() {
-        return;
-    }
-    write(&serde_json::json!({ "show": payload }));
-}
-
 /// The link was saved: hand the window the shell document over the same pipe.
 /// The payload is the app's own `shell.snapshot` after `show_main` installed the
 /// routes, so the window reloads into a shell that already has answers. No mode
