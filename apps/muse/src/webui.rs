@@ -83,15 +83,6 @@ fn tasks_payload(held: &HeldTasks) -> serde_json::Value {
     })
 }
 
-/// The Tasks page as the shell window paints it from a `show` line: the held
-/// rows and the page's own name, with no document around them. A notification
-/// click opens this page through [`crate::web_shell::show_page`].
-pub(crate) fn tasks_boot() -> serde_json::Value {
-    let mut boot = tasks_payload(&crate::pages::tasks_snapshot());
-    boot["page"] = serde_json::json!("tasks");
-    boot
-}
-
 fn tasks_document(held: &HeldTasks) -> String {
     let mut boot = tasks_payload(held);
     boot["page"] = serde_json::json!("tasks");
