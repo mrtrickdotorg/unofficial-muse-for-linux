@@ -107,7 +107,11 @@ describe("the Connectors web page", () => {
     render(<Connectors />);
     await waitFor(() => expect(screen.getByText("The account names no connectors.")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    // The button is labelled "Reading…" and disabled while a read is in flight,
+    // and the boot payload can paint the empty state before the page's first
+    // snapshot has landed, so finding it by name straight after that text races
+    // the label. Wait for the control the press is meant for.
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
 
     await waitFor(() => expect(screen.getByText("After refresh")).toBeInTheDocument());
     expect(commands.filter((command) => command === "connectors.refresh")).toHaveLength(1);
