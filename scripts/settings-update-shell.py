@@ -187,7 +187,7 @@ def xwininfo(args, env):
 def window_id(env):
     tree = xwininfo(["-root", "-tree"], env)
     for line in tree.splitlines():
-        if '"Muse": ("muse-window" "Muse-window")' in line:
+        if '("muse-window" "Muse-window")' in line:
             window = line.split()[0]
             if "Map State: IsViewable" in xwininfo(["-id", window], env):
                 return window
@@ -360,6 +360,9 @@ def write_feed(asset, feed_path):
                 "name": STAGED_ASSET,
                 "browser_download_url": asset.as_uri(),
                 "size": len(body),
+                # The app refuses a download the feed did not publish a
+                # checksum for, so the harness feed must carry one.
+                "digest": f"sha256:{sha256(asset)}",
             }
         ],
     }
@@ -442,9 +445,23 @@ def stop(process):
         process.kill()
 
 
+def press_pane(name, timeout):
+    """A Settings pane's tab: a toggle button, not a push button."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for _, role, label, node in nodes():
+            if role == "toggle button" and label == name:
+                press(node)
+                return
+        time.sleep(0.2)
+    fail(f"the Settings pane {name!r} did not appear within {timeout:.0f}s")
+
+
 def open_settings(timeout):
     wait_button("Settings", timeout)
     press(buttons("Settings")[0])
+    # The app's own update and policy cards live in Settings' General pane.
+    press_pane("General", timeout)
     wait_button(CHECK_LABEL, timeout)
 
 
