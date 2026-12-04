@@ -32,6 +32,9 @@ pub(crate) mod widget;
 mod window_state;
 
 const APP_ID: &str = "org.kythos.MuseLinux";
+/// How often a worker's answer is looked at: the same cadence the shell
+/// window and the WebUI use, so no wait on startup spins a core.
+const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// Register the bundled icon set. Called once at startup; tests call
 /// it too, since resources register per process, not per call site.
 pub(crate) fn register_icons() {
@@ -333,7 +336,9 @@ fn show_first_run(parent: &gtk4::ApplicationWindow) {
     if crate::webui::available() && crate::webui::open_first_run_window() {
         // A page that is the only surface open reads the answer here, not from
         // a paint it does not have.
-        gtk4::glib::idle_add_local(move || {
+        // The step is looked at on the windows' cadence, not on every idle:
+        // an idle source that keeps asking would spin a core for the setup.
+        gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             use std::sync::mpsc::TryRecvError;
             match done_rx.try_recv() {
                 Ok(()) => {
@@ -393,7 +398,9 @@ fn show_first_run(parent: &gtk4::ApplicationWindow) {
         let _ = done_tx.send(());
     });
     let dialog_weak = dialog.downgrade();
-    gtk4::glib::idle_add_local(move || {
+    // The step is looked at on the windows' cadence, not on every idle:
+    // an idle source that keeps asking would spin a core for the setup.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         use std::sync::mpsc::TryRecvError;
         match done_rx.try_recv() {
             Ok(()) => {

@@ -2212,8 +2212,10 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             models_pane.append(&local_label);
             {
                 // The probe runs off the main thread and only its line crosses
-                // back: a widget is not `Send`, so the idle source that paints
-                // it is created here, the way the chat's own dispatch does.
+                // back: a widget is not `Send`, so the poll that paints it is
+                // created here, the way the chat's own dispatch does. Its
+                // answer is looked at on the windows' cadence, not every idle.
+
                 let (tx, rx) = std::sync::mpsc::channel::<String>();
                 std::thread::spawn(move || {
                     // The harness owns the providers, so it owns the probe: the
@@ -2221,7 +2223,7 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                     // second copy of the ports lives here.
                     let _ = tx.send(muse_agent_runtime::local_providers::servers_line());
                 });
-                gtk4::glib::idle_add_local(move || match rx.try_recv() {
+                gtk4::glib::timeout_add_local(ANSWER_POLL, move || match rx.try_recv() {
                     Ok(line) => {
                         local_label.set_text(&line);
                         gtk4::glib::ControlFlow::Break
@@ -7507,6 +7509,9 @@ const CHECK_REFUSAL: &str = "An update check is already running.";
 const CHECK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 const CHECK_TIMEOUT_STATUS: &str =
     "Update check failed: the feed did not answer within 45 seconds.";
+/// How often a worker's answer is looked at: the same cadence the shell
+/// window and the WebUI use, so a page's wait never spins a core.
+const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 pub(crate) const SIGNIN_TITLE: &str = "Sign in to Muse";
 pub(crate) const SIGNIN_HINT: &str = "The app finds your Python automatically; pick a private session folder. The app's own folder already qualifies.";
 pub(crate) const SIGNIN_CONSENT: &str =
@@ -10129,7 +10134,9 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    gtk4::glib::idle_add_local(move || {
+    // The check is looked at on the windows' cadence, not on every idle:
+    // an idle source that keeps asking would spin a core for the wait.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         if started.elapsed() > CHECK_DEADLINE {
             {
                 let mut state = ctx.updates.borrow_mut();
@@ -10252,7 +10259,9 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
         });
         let ctx = ctx.clone();
         let page_owned = page.cloned();
-        gtk4::glib::idle_add_local(move || {
+        // The answer is looked at on the windows' cadence, not on every
+        // idle: an idle source that keeps asking would spin a core.
+        gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             let answer = match done_rx.try_recv() {
                 Ok(answer) => answer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -10298,7 +10307,9 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    gtk4::glib::idle_add_local(move || {
+    // The answer is looked at on the windows' cadence, not on every idle:
+    // an idle source that keeps asking would spin a core.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
