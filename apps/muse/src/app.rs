@@ -56,7 +56,9 @@ where
     let weak = Rc::downgrade(chat);
     let mut done = Some(done);
     let mut on_dead = Some(on_dead);
-    gtk4::glib::idle_add_local(move || {
+    // The answer is looked at on the windows' cadence, not on every idle:
+    // an idle source that keeps asking would spin a core for the wait.
+    gtk4::glib::timeout_add_local(PROVIDER_POLL, move || {
         let answer = match rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -371,6 +373,10 @@ pub struct Chat {
     painted: RefCell<Option<super::session::HistoryFingerprint>>,
     follow_after_render: RefCell<bool>,
     thread: RefCell<Option<String>>,
+    /// The conversation's own harness session: the thread it belongs to, and
+    /// the provider turns it holds. It travels to a worker and back, so a
+    /// follow-up remembers the turns before it.
+    provider_turn: super::providers::TurnSession,
     /// Last-known transcripts per thread, so a switch back paints at once
     /// ahead of the fresh read (see `pages::TranscriptMemo`).
     thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
@@ -448,6 +454,11 @@ pub(crate) enum SendHome {
     Composer,
     QuickChat,
 }
+
+/// How often a worker's answer is looked at, provider turn or dispatched
+/// read: the same cadence the shell window and the WebUI use, so no wait
+/// on this window ever spins a core.
+const PROVIDER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Chat {
     pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
@@ -693,6 +704,7 @@ impl Chat {
             follow_after_render: RefCell::new(false),
             thread: RefCell::new(None),
             thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
+            provider_turn: RefCell::new(None),
             model_combo,
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
@@ -2895,6 +2907,10 @@ impl Chat {
             }
         }
         *self.thread.borrow_mut() = thread;
+        // The provider conversation belongs to this transcript: leaving it
+        // resets the harness, so a new chat never starts with another
+        // chat's turns.
+        super::providers::forget_turn(&self.provider_turn);
         *self.follow_after_render.borrow_mut() = true;
         // The read in flight was for the transcript being left: its answer must
         // find no hold, or it would paint the old thread's rows under the new
@@ -3385,14 +3401,16 @@ impl Chat {
 
     /// One turn through a provider the Models pane lists beside the account's
     /// model: the config (with the key the sheet holds, in process memory
-    /// only) is read on this thread, the harness runs on a worker thread, and
-    /// its answer is appended to the held history the transcript renders
-    /// from. An unconfigured provider is reported and nothing is attempted.
+    /// only) is read on this thread, the harness runs on a worker thread
+    /// with this conversation's own session, and its answer is appended to
+    /// the held history the transcript renders from. An unconfigured provider
+    /// is reported and nothing is attempted.
     fn send_via_provider(
         self: &Rc<Self>,
         provider: &'static str,
         draft: String,
         home: SendHome,
+        scope: Option<String>,
     ) -> SendStart {
         let config = match super::providers::config_for(provider) {
             Ok(config) => config,
@@ -3410,14 +3428,25 @@ impl Chat {
             self.composer.borrow_mut().mark_sending();
             self.composer_row.refresh(&self.composer.borrow());
         }
+        let session = super::providers::take_turn(&self.provider_turn, &scope);
         let sent = prompt.clone();
         let (sender, answers) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(super::providers::one_turn(&config, &sent));
+            let (session, answer) = super::providers::one_turn(session, &config, &sent);
+            let _ = sender.send((session, answer));
         });
         let this = Rc::clone(self);
-        gtk4::glib::idle_add_local(move || match answers.try_recv() {
-            Ok(Ok(words)) => {
+        // The answer is looked at on the windows' cadence, not on every idle:
+        // an idle source that keeps asking would spin a core for the wait.
+        gtk4::glib::timeout_add_local(PROVIDER_POLL, move || match answers.try_recv() {
+            // The answer belongs to the transcript the window has left:
+            // it is dropped, never painted into the one shown now.
+            Ok((_, _)) if !super::providers::still_shows(&scope, this.thread.borrow().as_ref()) => {
+                this.composer.borrow_mut().cancel_send();
+                gtk4::glib::ControlFlow::Break
+            }
+            Ok((session, Ok(words))) => {
+                super::providers::keep_turn(&this.provider_turn, &scope, session);
                 // The turn joins the history both surfaces render from, so the
                 // native list and the page paint the same rows.
                 this.session
@@ -3428,7 +3457,8 @@ impl Chat {
                 this.render();
                 gtk4::glib::ControlFlow::Break
             }
-            Ok(Err(reason)) => {
+            Ok((session, Err(reason))) => {
+                super::providers::keep_turn(&this.provider_turn, &scope, session);
                 this.composer.borrow_mut().cancel_send();
                 this.say_send_note(&reason);
                 this.composer_row.refresh(&this.composer.borrow());
@@ -3477,7 +3507,7 @@ impl Chat {
         // the harness instead: the account's own send path, its session slot
         // and its history reads are untouched by that turn.
         if let Some(provider) = super::providers::selected() {
-            return self.send_via_provider(provider, draft, home);
+            return self.send_via_provider(provider, draft, home, scope);
         }
         let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
             Some(ticket) => ticket,
@@ -3506,12 +3536,11 @@ impl Chat {
                         return SendStart::Queued;
                     }
                     Err(dispatch) => {
-                        // The line is already taken: this press is
-                        // refused, and its words go back into the
-                        // entry whole, so "kept" is literal. The line
-                        // itself is not this press's to touch -- the
-                        // dispatch waiting in it still goes out when
-                        // the holder lands.
+                        // The line is already taken: this press is refused,
+                        // and its words go back into the entry whole, so
+                        // "kept" is literal. The line itself is not this
+                        // press's to touch -- the dispatch waiting in it
+                        // still goes out when the holder lands.
                         self.composer.borrow_mut().restore(dispatch.images);
                         self.restore_words(&dispatch.text);
                         self.paint_chips();

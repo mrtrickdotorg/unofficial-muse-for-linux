@@ -262,19 +262,61 @@ pub(crate) fn config_for(id: &str) -> Result<ProviderConfig, String> {
     KEYS.with(|keys| keys.borrow().config(id))
 }
 
-/// One whole turn on this thread: the provider's own client and the harness's
-/// session. The app calls this from a worker thread, so a slow provider never
-/// holds a paint; a test calls it directly against a loopback mock.
-pub(crate) fn one_turn(config: &ProviderConfig, prompt: &str) -> Result<String, String> {
-    let client = ModelClient::new(config.clone()).map_err(|error| error.to_string())?;
-    let mut session = AgentSession::new();
+/// One whole turn with the conversation's own session: the provider's client
+/// and the harness's session, carried in and handed back so the next turn
+/// remembers this one. The app calls this from a worker thread, so a slow
+/// provider never holds a paint; a test calls it against a loopback mock.
+pub(crate) fn one_turn(
+    mut session: AgentSession,
+    config: &ProviderConfig,
+    prompt: &str,
+) -> (AgentSession, Result<String, String>) {
+    let client = match ModelClient::new(config.clone()) {
+        Ok(client) => client,
+        Err(error) => return (session, Err(error.to_string())),
+    };
     let answer = session
         .run_turn(&client, prompt, None, ToolPolicy::default(), |_| {})
-        .map_err(|error| error.to_string())?;
-    let words = answer.text;
-    (!words.trim().is_empty())
-        .then_some(words)
-        .ok_or_else(|| "The model returned no words.".to_owned())
+        .map_err(|error| error.to_string())
+        .and_then(|answer| {
+            (!answer.text.trim().is_empty())
+                .then_some(answer.text)
+                .ok_or_else(|| "The model returned no words.".to_owned())
+        });
+    (session, answer)
+}
+
+/// The provider turn's session, held with the thread it belongs to: it
+/// travels to the worker and back so a follow-up remembers the turns
+/// before it, and it is handed out only to the thread whose transcript
+/// the window shows.
+pub(crate) type TurnSession = RefCell<Option<(Option<String>, AgentSession)>>;
+
+/// The session for a turn on `scope`: the one the last turn on that thread
+/// handed back, or a fresh one. The held session is moved out, so only the
+/// worker owns it until the answer comes back.
+pub(crate) fn take_turn(held: &TurnSession, scope: &Option<String>) -> AgentSession {
+    match held.borrow_mut().take() {
+        Some((thread, session)) if thread == *scope => session,
+        _ => AgentSession::new(),
+    }
+}
+
+/// Hand the session back with the thread it belongs to.
+pub(crate) fn keep_turn(held: &TurnSession, scope: &Option<String>, session: AgentSession) {
+    *held.borrow_mut() = Some((scope.clone(), session));
+}
+
+/// Leave the held session behind: the window no longer shows that thread,
+/// so the next turn, whichever thread it is on, starts with nothing.
+pub(crate) fn forget_turn(held: &TurnSession) {
+    *held.borrow_mut() = None;
+}
+
+/// Whether a turn that began on `scope` may still paint into the window:
+/// only while the transcript it shows is the thread the turn began on.
+pub(crate) fn still_shows(scope: &Option<String>, shown: Option<&String>) -> bool {
+    shown == scope.as_ref()
 }
 
 static NEXT_ROW: AtomicU64 = AtomicU64::new(0);
@@ -310,7 +352,7 @@ pub(crate) fn turn_rows(prompt: &str, answer: &str) -> Vec<HistoryMessage> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keys, one_turn, provider, select, selected, view_from};
+    use super::{AgentSession, Keys, one_turn, provider, select, selected, view_from};
     use muse_meta_api::{ProviderConfig, ProviderKind};
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -320,43 +362,47 @@ mod tests {
     /// A loopback Chat Completions server: one answer, with the request it saw
     /// sent back through the channel. `Connection: close`, so the client hangs
     /// up after it.
-    fn chat_server(answer: String) -> (u16, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+    fn chat_server(
+        answers: Vec<String>,
+    ) -> (u16, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (request_sender, request_receiver) = mpsc::channel();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut headers = String::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" || line.is_empty() {
-                    break;
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    headers.push_str(&line);
                 }
-                headers.push_str(&line);
-            }
-            let length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or(0);
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            request_sender
-                .send(format!("{headers}\n{}", String::from_utf8(body).unwrap()))
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                request_sender
+                    .send(format!("{headers}\n{}", String::from_utf8(body).unwrap()))
+                    .unwrap();
+                let mut stream = reader.into_inner();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    answer.len(),
+                    answer
+                )
                 .unwrap();
-            let mut stream = reader.into_inner();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                answer.len(),
-                answer
-            )
-            .unwrap();
+            }
         });
         (port, request_receiver, server)
     }
@@ -411,17 +457,43 @@ mod tests {
         assert!(keys.config("cloudflare_workers_ai").is_ok());
     }
 
+    /// The JSON body one request carried.
+    fn request_body(request: &str) -> Value {
+        serde_json::from_str(request.split("\n\n").nth(1).unwrap()).unwrap()
+    }
+
+    /// The user turns one request carried, in order.
+    fn user_turns(body: &Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .map(|message| message["content"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Whether a request carried any assistant turn at all.
+    fn carries_an_answer(body: &Value) -> bool {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "assistant")
+    }
+
     #[test]
     fn a_chosen_provider_runs_one_turn_and_its_answer_reaches_the_rows() {
         let answer = json!({
             "choices": [{"message": {"role": "assistant", "content": "The notes are in the folder."}}]
         })
         .to_string();
-        let (port, requests, server) = chat_server(answer);
+        let (port, requests, server) = chat_server(vec![answer]);
         // The provider is a Chat-dialect one, pointed at the loopback mock the
         // same way `local` builds a real local server's endpoint.
         let config = ProviderConfig::local("Mock", port, "mock-model", ProviderKind::Chat);
-        let words = one_turn(&config, "Find my meeting notes.").unwrap();
+        let (_, words) = one_turn(AgentSession::new(), &config, "Find my meeting notes.");
+        let words = words.unwrap();
         let request = requests.recv().unwrap();
         server.join().unwrap();
         assert_eq!(words, "The notes are in the folder.");
@@ -452,6 +524,120 @@ mod tests {
         assert_eq!(last.text, words);
         assert_eq!(rows[rows.len() - 2].role, "user");
         assert_eq!(rows[rows.len() - 2].text, "Find my meeting notes.");
+    }
+
+    #[test]
+    fn a_follow_up_turn_carries_the_conversation_into_its_request() {
+        let first = json!({
+            "choices": [{"message": {"role": "assistant", "content": "The notes are in the folder."}}]
+        })
+        .to_string();
+        let second = json!({
+            "choices": [{"message": {"role": "assistant", "content": "The folder is Documents."}}]
+        })
+        .to_string();
+        let (port, requests, server) = chat_server(vec![first, second]);
+        let config = ProviderConfig::local("Mock", port, "mock-model", ProviderKind::Chat);
+
+        let (session, words) = one_turn(AgentSession::new(), &config, "Find my meeting notes.");
+        assert_eq!(words.unwrap(), "The notes are in the folder.");
+        let first_request = requests.recv().unwrap();
+        let first_body = request_body(&first_request);
+        let first_messages = first_body["messages"].as_array().unwrap();
+        // The first turn starts with nothing before it: no answer of its own
+        // is in the request it sends.
+        assert_eq!(
+            first_messages
+                .iter()
+                .filter(|message| message["role"] == "assistant")
+                .count(),
+            0,
+            "{first_body}"
+        );
+        assert!(
+            first_messages
+                .iter()
+                .any(|message| message["role"] == "user"
+                    && message["content"] == "Find my meeting notes."),
+            "{first_body}"
+        );
+
+        // The follow-up carries the first exchange: the harness remembers
+        // the turns before this one, in the same request shape both windows
+        // render from.
+        let (_, words) = one_turn(session, &config, "Which folder?");
+        assert_eq!(words.unwrap(), "The folder is Documents.");
+        let second_request = requests.recv().unwrap();
+        server.join().unwrap();
+        let second_body = request_body(&second_request);
+        let second_messages = second_body["messages"].as_array().unwrap();
+        let assistant: Vec<&Value> = second_messages
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .collect();
+        assert_eq!(assistant.len(), 1);
+        assert_eq!(assistant[0]["content"], "The notes are in the folder.");
+        assert!(
+            second_messages
+                .iter()
+                .any(|message| message["role"] == "user"
+                    && message["content"] == "Find my meeting notes."),
+            "{second_body}"
+        );
+        assert!(
+            second_messages
+                .iter()
+                .any(|message| message["role"] == "user" && message["content"] == "Which folder?"),
+            "{second_body}"
+        );
+    }
+
+    #[test]
+    fn the_session_never_carries_across_threads() {
+        let answer = json!({
+            "choices": [{"message": {"role": "assistant", "content": "The notes are in the folder."}}]
+        })
+        .to_string();
+        let (port, requests, server) = chat_server(vec![answer.clone(), answer.clone(), answer]);
+        let config = ProviderConfig::local("Mock", port, "mock-model", ProviderKind::Chat);
+        let held = super::TurnSession::default();
+
+        let session = super::take_turn(&held, &Some("first".to_owned()));
+        let (session, _) = one_turn(session, &config, "Find my meeting notes.");
+        super::keep_turn(&held, &Some("first".to_owned()), session);
+        let first_request = requests.recv().unwrap();
+
+        // A turn on another thread is handed a fresh session: the one the
+        // first thread's turn handed back is not carried over.
+        let session = super::take_turn(&held, &Some("second".to_owned()));
+        let (session, _) = one_turn(session, &config, "Which folder?");
+        super::keep_turn(&held, &Some("second".to_owned()), session);
+        let second_request = requests.recv().unwrap();
+
+        // Leaving the thread forgets its session: coming back starts fresh.
+        super::forget_turn(&held);
+        let session = super::take_turn(&held, &Some("first".to_owned()));
+        let (_, _) = one_turn(session, &config, "Any other folder?");
+        let third_request = requests.recv().unwrap();
+        server.join().unwrap();
+
+        assert!(!carries_an_answer(&request_body(&first_request)));
+        let second = request_body(&second_request);
+        assert!(!carries_an_answer(&second), "{second}");
+        assert_eq!(user_turns(&second), vec!["Which folder?".to_owned()]);
+        let third = request_body(&third_request);
+        assert!(!carries_an_answer(&third), "{third}");
+        assert_eq!(user_turns(&third), vec!["Any other folder?".to_owned()]);
+    }
+
+    #[test]
+    fn an_answer_lands_only_while_its_thread_is_the_one_shown() {
+        let begun = Some("first".to_owned());
+        let same = Some("first".to_owned());
+        assert!(super::still_shows(&begun, same.as_ref()));
+        let other = Some("second".to_owned());
+        assert!(!super::still_shows(&begun, other.as_ref()));
+        assert!(!super::still_shows(&begun, None));
     }
 
     #[test]
