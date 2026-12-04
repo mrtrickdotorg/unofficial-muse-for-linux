@@ -3423,6 +3423,13 @@ impl Chat {
                 return SendStart::Refused("That provider is not configured; nothing was sent.");
             }
         };
+        // A provider turn holds the same send slot as the account's: two
+        // quick presses must not take and keep the conversation's session
+        // from two workers, with the last answer winning.
+        let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
+            Some(ticket) => ticket,
+            None => return self.queue_blocked_send(draft, Vec::new(), None, home, &scope),
+        };
         let prompt = draft;
         if home == SendHome::Composer {
             self.composer.borrow_mut().mark_sending();
@@ -3441,11 +3448,16 @@ impl Chat {
         gtk4::glib::timeout_add_local(PROVIDER_POLL, move || match answers.try_recv() {
             // The answer belongs to the transcript the window has left:
             // it is dropped, never painted into the one shown now.
-            Ok((_, _)) if !super::providers::still_shows(&scope, this.thread.borrow().as_ref()) => {
+            Ok(_) if !super::providers::still_shows(&scope, this.thread.borrow().as_ref()) => {
+                this.session.borrow_mut().accept(&ticket);
                 this.composer.borrow_mut().cancel_send();
+                this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
             Ok((session, Ok(words))) => {
+                // The slot is released whatever the answer says, so a press
+                // that waited in the composer's line goes out next.
+                this.session.borrow_mut().accept(&ticket);
                 super::providers::keep_turn(&this.provider_turn, &scope, session);
                 // The turn joins the history both surfaces render from, so the
                 // native list and the page paint the same rows.
@@ -3455,19 +3467,24 @@ impl Chat {
                     .extend(super::providers::turn_rows(&prompt, &words));
                 this.composer.borrow_mut().cancel_send();
                 this.render();
+                this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
             Ok((session, Err(reason))) => {
+                this.session.borrow_mut().accept(&ticket);
                 super::providers::keep_turn(&this.provider_turn, &scope, session);
                 this.composer.borrow_mut().cancel_send();
                 this.say_send_note(&reason);
                 this.composer_row.refresh(&this.composer.borrow());
+                this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                this.session.borrow_mut().accept(&ticket);
                 this.composer.borrow_mut().cancel_send();
                 this.composer_row.refresh(&this.composer.borrow());
+                this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
         });
@@ -3491,6 +3508,55 @@ impl Chat {
         self.send_text_scoped(draft, images, reply, home, scope)
     }
 
+    /// The press that arrives while the send slot is held: it waits in the
+    /// composer's line behind the send in flight, or is refused where
+    /// queueing cannot work -- Quick Chat's own surface, whose words must
+    /// never land in the composer's line.
+    fn queue_blocked_send(
+        self: &Rc<Self>,
+        draft: String,
+        images: Vec<StagedImage>,
+        reply: Option<super::composer::ReplyQuote>,
+        home: SendHome,
+        scope: &Option<String>,
+    ) -> SendStart {
+        if home == SendHome::QuickChat {
+            return SendStart::Refused("Still working — send again in a moment.");
+        }
+        let dispatch = super::composer::Dispatch {
+            text: draft,
+            images,
+            reply,
+            scope: scope.clone(),
+        };
+        match self.composer.borrow_mut().queue(dispatch) {
+            Ok(()) => {
+                self.composer.borrow_mut().mark_sending();
+                self.paint_chips();
+                self.composer_row.refresh(&self.composer.borrow());
+                eprintln!("muse: send pressed while the session slot is held; message queued");
+                self.say_send_note("Queued — it sends as soon as this one lands.");
+                SendStart::Queued
+            }
+            Err(dispatch) => {
+                // The line is already taken: this press is refused, and its
+                // words go back into the entry whole, so "kept" is literal.
+                // The dispatch waiting in the line still goes out when the
+                // holder lands; this press never spends it.
+                self.composer.borrow_mut().restore(dispatch.images);
+                self.restore_words(&dispatch.text);
+                self.paint_chips();
+                self.restore_quote(dispatch.reply.clone());
+                self.composer_row.refresh(&self.composer.borrow());
+                // A held slot is never silent: the reader sees the message
+                // is kept and the log names the contention.
+                eprintln!("muse: send pressed while the session slot is held; message kept");
+                self.say_send_note("Still working — your message is kept; send again in a moment.");
+                SendStart::Refused("Still working — your message is kept; send again in a moment.")
+            }
+        }
+    }
+
     /// `send_text` with the scope named by the caller: a press that
     /// waited in line carries the scope stamped when it queued, so it
     /// goes out to the conversation it was written in even if the
@@ -3504,62 +3570,14 @@ impl Chat {
         scope: Option<String>,
     ) -> SendStart {
         // A provider chosen beside the account's picker runs the turn through
-        // the harness instead: the account's own send path, its session slot
-        // and its history reads are untouched by that turn.
+        // the harness instead of the account; it takes the same send slot, so
+        // two quick presses still queue in the composer's line.
         if let Some(provider) = super::providers::selected() {
             return self.send_via_provider(provider, draft, home, scope);
         }
         let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
             Some(ticket) => ticket,
-            None => {
-                // A quick press that arrives while the slot is held is refused
-                // in its own surface: queueing it would put another surface's
-                // words into the composer's line.
-                if home == SendHome::QuickChat {
-                    return SendStart::Refused("Still working — send again in a moment.");
-                }
-                let dispatch = super::composer::Dispatch {
-                    text: draft,
-                    images,
-                    reply,
-                    scope: scope.clone(),
-                };
-                match self.composer.borrow_mut().queue(dispatch) {
-                    Ok(()) => {
-                        self.composer.borrow_mut().mark_sending();
-                        self.paint_chips();
-                        self.composer_row.refresh(&self.composer.borrow());
-                        eprintln!(
-                            "muse: send pressed while the session slot is held; message queued"
-                        );
-                        self.say_send_note("Queued — it sends as soon as this one lands.");
-                        return SendStart::Queued;
-                    }
-                    Err(dispatch) => {
-                        // The line is already taken: this press is refused,
-                        // and its words go back into the entry whole, so
-                        // "kept" is literal. The line itself is not this
-                        // press's to touch -- the dispatch waiting in it
-                        // still goes out when the holder lands.
-                        self.composer.borrow_mut().restore(dispatch.images);
-                        self.restore_words(&dispatch.text);
-                        self.paint_chips();
-                        self.restore_quote(dispatch.reply.clone());
-                        self.composer_row.refresh(&self.composer.borrow());
-                        // A held slot is never silent: the reader sees the
-                        // message is kept and the log names the contention.
-                        eprintln!(
-                            "muse: send pressed while the session slot is held; message kept"
-                        );
-                        self.say_send_note(
-                            "Still working — your message is kept; send again in a moment.",
-                        );
-                        return SendStart::Refused(
-                            "Still working — your message is kept; send again in a moment.",
-                        );
-                    }
-                }
-            }
+            None => return self.queue_blocked_send(draft, images, reply, home, &scope),
         };
         // The dispatch owns the composer's in-flight flag from here:
         // a press that began it set the flag already, and a press
