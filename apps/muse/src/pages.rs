@@ -2199,6 +2199,39 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 |client| client.model_get(),
                 settings_models_line,
             );
+            // A local model server is the additive second source beside the
+            // account's own picker: probed once on a worker thread when the
+            // pane opens, painted as its own line, and never touching the
+            // account's selection. The probe proves a listening port, never a
+            // loaded model.
+            let local_label = gtk4::Label::new(Some("Checking local model servers…"));
+            local_label.set_widget_name("settings-local-servers");
+            local_label.set_wrap(true);
+            local_label.set_xalign(0.0);
+            local_label.add_css_class("dim-label");
+            models_pane.append(&local_label);
+            {
+                // The probe runs off the main thread and only its line crosses
+                // back: a widget is not `Send`, so the idle source that paints
+                // it is created here, the way the chat's own dispatch does.
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                std::thread::spawn(move || {
+                    // The harness owns the providers, so it owns the probe: the
+                    // app asks it for the line on a worker thread and no
+                    // second copy of the ports lives here.
+                    let _ = tx.send(muse_agent_runtime::local_providers::servers_line());
+                });
+                gtk4::glib::idle_add_local(move || match rx.try_recv() {
+                    Ok(line) => {
+                        local_label.set_text(&line);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        gtk4::glib::ControlFlow::Break
+                    }
+                });
+            }
             connect_account_read(
                 &spaces_tab,
                 ctx,

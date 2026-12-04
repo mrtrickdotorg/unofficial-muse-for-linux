@@ -1,5 +1,7 @@
+pub mod local_providers;
+
 use muse_linux_core::filesystem::{FilesystemGrant, MAX_SEARCH_RESULTS};
-use muse_meta_api::{AssistantTurn, MetaModelClient, ModelApiError, ToolCall};
+use muse_meta_api::{AssistantTurn, ModelApiError, ModelClient, ToolCall};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fmt;
@@ -20,16 +22,23 @@ pub trait ModelProvider {
         tools: &[Value],
         instructions: &str,
     ) -> Result<AssistantTurn, ModelApiError>;
+
+    /// The name a picker or a status line prints for this provider.
+    fn display_name(&self) -> &str;
 }
 
-impl ModelProvider for MetaModelClient {
+impl ModelProvider for ModelClient {
     fn complete(
         &self,
         input: &[Value],
         tools: &[Value],
         instructions: &str,
     ) -> Result<AssistantTurn, ModelApiError> {
-        MetaModelClient::complete(self, input, tools, instructions)
+        ModelClient::complete(self, input, tools, instructions)
+    }
+
+    fn display_name(&self) -> &str {
+        self.config().display_name()
     }
 }
 
@@ -363,9 +372,11 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::fs;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, mpsc};
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -406,6 +417,10 @@ mod tests {
     }
 
     impl ModelProvider for FakeProvider {
+        fn display_name(&self) -> &str {
+            "Fake"
+        }
+
         fn complete(
             &self,
             messages: &[Value],
@@ -587,5 +602,165 @@ mod tests {
         assert!(!next_request.contains("sensitive data"));
         assert!(!next_request.contains("Read the file."));
         assert!(next_request.contains("Continue without file access."));
+    }
+
+    #[test]
+    fn a_provider_names_itself_for_a_picker_or_a_status_line() {
+        let client =
+            muse_meta_api::ModelClient::new(muse_meta_api::ProviderConfig::ollama()).unwrap();
+        assert_eq!(ModelProvider::display_name(&client), "Ollama");
+        assert_eq!(
+            ModelProvider::display_name(&FakeProvider::new(Vec::new())),
+            "Fake"
+        );
+    }
+
+    /// A loopback Chat Completions server: one answer per connection, in the
+    /// order given, with every request it saw sent back through the channel.
+    /// Each answer carries `Connection: close`, so the client opens a fresh
+    /// connection for its next request instead of reusing this one.
+    fn chat_server(
+        responses: Vec<String>,
+    ) -> (u16, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (request_sender, request_receiver) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for response in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                request_sender
+                    .send(format!("{headers}\n{}", String::from_utf8(body).unwrap()))
+                    .unwrap();
+                let mut stream = reader.into_inner();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+        });
+        (port, request_receiver, server)
+    }
+
+    /// The runtime's tool loop against the real client on its Chat dialect,
+    /// not a fake provider: a `function_call`'s `call_id` has to survive the
+    /// translation into `function_call_output` and back out as the chat
+    /// request's `tool_call_id`, or a provider that only speaks Chat could
+    /// never complete a tool round.
+    #[test]
+    fn a_chat_providers_tool_call_id_round_trips_through_the_tool_loop() {
+        let tool_turn = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_search",
+                        "type": "function",
+                        "function": {
+                            "name": "search_files",
+                            "arguments": json!({"query": "meeting"}).to_string()
+                        }
+                    }]
+                }
+            }]
+        })
+        .to_string();
+        let final_turn = json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "I found the meeting notes."}
+            }]
+        })
+        .to_string();
+        let (port, requests, server) = chat_server(vec![tool_turn, final_turn]);
+        // The real client, on the loopback endpoint `local` builds, which is
+        // the one shape the endpoint policy allows in the clear.
+        let provider = muse_meta_api::ModelClient::new(muse_meta_api::ProviderConfig::local(
+            "Test chat",
+            port,
+            "chat-model",
+            muse_meta_api::ProviderKind::Chat,
+        ))
+        .unwrap();
+        let root = TempDir::new();
+        fs::write(root.path().join("meeting-notes.txt"), "local note").unwrap();
+        let grant = FilesystemGrant::new(root.path()).unwrap();
+        let mut session = AgentSession::new();
+
+        let response = session
+            .run_turn(
+                &provider,
+                "Find my meeting notes.",
+                Some(&grant),
+                ToolPolicy {
+                    search_names: true,
+                    read_file_contents: false,
+                },
+                |_| {},
+            )
+            .unwrap();
+        let first = requests.recv().unwrap();
+        let second = requests.recv().unwrap();
+        server.join().unwrap();
+
+        assert_eq!(response.text, "I found the meeting notes.");
+        assert!(first.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        let first_body: Value = serde_json::from_str(first.split("\n\n").nth(1).unwrap()).unwrap();
+        assert_eq!(first_body["messages"][0]["role"], "system");
+        assert!(
+            !first_body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["role"] == "tool")
+        );
+
+        let second_body: Value =
+            serde_json::from_str(second.split("\n\n").nth(1).unwrap()).unwrap();
+        let messages = second_body["messages"].as_array().unwrap();
+        let assistant = messages
+            .iter()
+            .find(|message| message["role"] == "assistant" && message.get("tool_calls").is_some())
+            .unwrap();
+        assert_eq!(assistant["tool_calls"][0]["id"], "call_search");
+        assert_eq!(
+            assistant["tool_calls"][0]["function"]["name"],
+            "search_files"
+        );
+        let tool = messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
+        assert_eq!(tool["tool_call_id"], "call_search");
+        assert!(
+            tool["content"]
+                .as_str()
+                .unwrap()
+                .contains("meeting-notes.txt"),
+            "{}",
+            tool["content"]
+        );
     }
 }

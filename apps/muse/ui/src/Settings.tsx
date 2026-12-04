@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { call, channelAvailable } from "./api";
 import type {
   BillingAnswer,
+  ProvidersAnswer,
+  ProvidersView,
   SettingsPaneAnswer,
   SettingsSnapshot,
   SettingsUpdates,
@@ -130,6 +132,24 @@ export function Settings() {
   const [paneLines, setPaneLines] = useState<Record<string, string>>({});
   const [paneBusy, setPaneBusy] = useState<string | null>(null);
   const [paneRefusal, setPaneRefusal] = useState<string | null>(null);
+  // The Models pane's second, additive line: the app probes three loopback
+  // ports on a worker thread. It is read apart from the account's own model
+  // route, so a refusal of one never blanks the other.
+  const [localServers, setLocalServers] = useState<string | null>(null);
+  const [localServersRefusal, setLocalServersRefusal] = useState<
+    string | null
+  >(null);
+  // The providers beside the account's picker: the local servers and the
+  // keyed free tiers. A key is typed on this page and held in the app's
+  // process only -- the box is cleared on the answer and no row ever paints
+  // a key back -- so nothing here persists one.
+  const [providers, setProviders] = useState<ProvidersView | null>(null);
+  const [providerForm, setProviderForm] = useState("groq");
+  const [providerKey, setProviderKey] = useState("");
+  const [providerAccount, setProviderAccount] = useState("");
+  const [providerBusy, setProviderBusy] = useState<string | null>(null);
+  const [providerRefusal, setProviderRefusal] = useState<string | null>(null);
+  const [providerNotice, setProviderNotice] = useState<string | null>(null);
 
   // The voice pane's read answers the whole settings surface plus the pane's
   // own line, so the pane press and the Refresh press paint it the same way --
@@ -291,9 +311,66 @@ export function Settings() {
     }
   };
 
+  // The local servers' line is its own read: no account route and no key, so
+  // the shell's Models pane paints it on a press even in a window with no
+  // link, and a refusal leaves the account's model line where it is.
+  const readLocalServers = async () => {
+    setLocalServersRefusal(null);
+    try {
+      const answer = await call<SettingsPaneAnswer>(
+        "settings.local_servers",
+        20_000,
+      );
+      setLocalServers(answer.line);
+    } catch (failure) {
+      setLocalServers(null);
+      setLocalServersRefusal(sentence(failure));
+    }
+  };
+
+  const readProviders = async () => {
+    setProviderRefusal(null);
+    try {
+      const answer = await call<ProvidersAnswer>("providers.snapshot");
+      setProviders(answer.providers);
+    } catch (failure) {
+      setProviderRefusal(sentence(failure));
+    }
+  };
+
+  // One press on the providers' form: one command, and its answer is the
+  // whole sheet's state again. The key goes to the app and is never painted
+  // back: the box clears on the answer, and a refusal is the app's own words
+  // without the key in them.
+  const providerPress = async (
+    command: string,
+    extra: Record<string, unknown>,
+    notice: string,
+  ) => {
+    if (providerBusy) return;
+    setProviderBusy(command);
+    setProviderRefusal(null);
+    setProviderNotice(null);
+    try {
+      const answer = await call<ProvidersAnswer>(command, 20_000, extra);
+      setProviders(answer.providers);
+      setProviderKey("");
+      setProviderNotice(notice);
+    } catch (failure) {
+      setProviderRefusal(sentence(failure));
+    } finally {
+      setProviderBusy(null);
+    }
+  };
+
+  const providerLabel =
+    providers?.providers.find((row) => row.id === providerForm)?.label ??
+    providerForm;
+
   // One pane's read: the press that opens a route-backed pane asks its route
   // once. Voice re-reads the inventory it paints; the other four paint the one
-  // line the app projected.
+  // line the app projected, and Models asks its second line and the
+  // providers' sheet after the first.
   const readPane = async (target: Pane) => {
     if (!target.command || paneBusy) return;
     setPaneBusy(target.slug);
@@ -309,6 +386,14 @@ export function Settings() {
       setPaneRefusal(sentence(failure));
     } finally {
       setPaneBusy(null);
+    }
+    // The account's model line lands first, then the probe's: the native pane
+    // paints them in that order. The probe is its own read, so it does not
+    // hold the panel's one ticket: another pane's press is not refused while
+    // three loopback ports are being tried.
+    if (target.slug === "models") {
+      await readLocalServers();
+      await readProviders();
     }
   };
 
@@ -546,6 +631,152 @@ export function Settings() {
       {pane === "models" && (
         <div className="settings-pane">
           <PaneLine line={paneLines.models} />
+          {/* The app's second, additive line, in its own words: a local
+              server named beside the account's picker, never a choice made
+              here, so the account's selection is untouched. */}
+          {localServers && (
+            <p className="note pane-line local-servers">{localServers}</p>
+          )}
+          {localServersRefusal && (
+            <p className="note write-refusal">{localServersRefusal}</p>
+          )}
+
+          {/* The providers beside the account's picker: a third model source,
+              added to the pane rather than replacing the account's choice. A
+              key typed here lives in the app's process only, so no row ever
+              paints one back. */}
+          <h2 className="section">Providers</h2>
+          {providerRefusal && (
+            <p className="note write-refusal">{providerRefusal}</p>
+          )}
+          {providerNotice && <p className="note">{providerNotice}</p>}
+          {providers ? (
+            <>
+              <div className="settings-row provider-choice">
+                <label className="settings-label" htmlFor="provider-choice">
+                  Use
+                </label>
+                <span className="settings-value">
+                  <select
+                    id="provider-choice"
+                    value={providers.selected ?? "none"}
+                    disabled={providerBusy !== null}
+                    onChange={(event) =>
+                      void providerPress(
+                        "providers.select",
+                        { provider: event.target.value },
+                        "The next turn uses the provider shown here.",
+                      )
+                    }
+                  >
+                    <option value="none">The account&apos;s own model</option>
+                    {providers.providers.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {row.label}
+                        {row.keyed && !row.configured ? " (no key)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </div>
+              <p className="note provider-configured">
+                {providers.providers.some((row) => row.keyed && row.configured)
+                  ? `A key is held in this process for: ${providers.providers
+                      .filter((row) => row.keyed && row.configured)
+                      .map((row) => row.label)
+                      .join(", ")}.`
+                  : "No provider key is held in this process yet."}
+              </p>
+              <div className="settings-row provider-form">
+                <label className="settings-label" htmlFor="provider-form">
+                  Provider
+                </label>
+                <span className="settings-value">
+                  <select
+                    id="provider-form"
+                    value={providerForm}
+                    onChange={(event) => setProviderForm(event.target.value)}
+                  >
+                    {providers.providers
+                      .filter((row) => row.keyed)
+                      .map((row) => (
+                        <option key={row.id} value={row.id}>
+                          {row.label}
+                        </option>
+                      ))}
+                  </select>
+                </span>
+              </div>
+              <div className="settings-row provider-key">
+                <label className="settings-label" htmlFor="provider-key">
+                  Key
+                </label>
+                <span className="settings-value">
+                  <input
+                    id="provider-key"
+                    type="password"
+                    value={providerKey}
+                    placeholder="Held in this process only"
+                    onChange={(event) => setProviderKey(event.target.value)}
+                  />
+                </span>
+              </div>
+              {providerForm === "cloudflare_workers_ai" && (
+                <div className="settings-row provider-account">
+                  <label className="settings-label" htmlFor="provider-account">
+                    Account id
+                  </label>
+                  <span className="settings-value">
+                    <input
+                      id="provider-account"
+                      value={providerAccount}
+                      onChange={(event) => setProviderAccount(event.target.value)}
+                    />
+                  </span>
+                </div>
+              )}
+              <div className="host-actions">
+                <button
+                  type="button"
+                  className="inline-button"
+                  disabled={providerBusy !== null}
+                  onClick={() =>
+                    void providerPress(
+                      "providers.key",
+                      {
+                        provider: providerForm,
+                        key: providerKey,
+                        account: providerAccount,
+                      },
+                      `${providerLabel} holds its key in this process only.`,
+                    )
+                  }
+                >
+                  {providerBusy === "providers.key" ? "Holding…" : "Hold key"}
+                </button>
+                <button
+                  type="button"
+                  className="inline-button danger"
+                  disabled={providerBusy !== null}
+                  onClick={() =>
+                    void providerPress(
+                      "providers.clear",
+                      { provider: providerForm },
+                      `${providerLabel} no longer holds a key.`,
+                    )
+                  }
+                >
+                  {providerBusy === "providers.clear" ? "Clearing…" : "Clear key"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="note">
+              {providerRefusal
+                ? "The app has not read its providers yet."
+                : "The providers' sheet is not available in this window."}
+            </p>
+          )}
         </div>
       )}
 

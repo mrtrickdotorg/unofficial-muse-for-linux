@@ -21,6 +21,24 @@ cargo run -p muse
 
 CI installs the same pinned external runtime for tests and retains formatting, locked workspace build/test, explicit native GUI smoke tests, and warning-denying Clippy checks. Unit tests do not establish live browser sign-in, service compatibility, packaged GUI behavior, or actual device registration.
 
+## Live model-server smoke test
+
+The provider adapter's wire shape is proven offline by a loopback mock. On a
+machine running Ollama with any non-embedding chat model pulled, one test also
+makes a real turn; it prints the reply, or why it skipped, and is a check to run
+by hand rather than a gate:
+
+```sh
+cargo test -p muse-meta-api --test ollama_live --locked -- --nocapture
+```
+
+It reads Ollama's model list (`/api/tags`) and asks the first chat model already
+pulled, and prints `skipped: ...` instead of failing when nothing answers on
+`127.0.0.1:11434` or no chat model is pulled, so a machine with no local model
+server stays green.
+A server that answers but does not serve the app's `llama3.2` is skipped too,
+with the `ollama pull` that makes the test run.
+
 ## Driving the state layer's widget tests locally
 
 CI runs the display-dependent GUI tests under `xvfb-run`. A workstation without

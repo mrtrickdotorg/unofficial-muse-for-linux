@@ -24,6 +24,13 @@ muse-local-link = { path = "../../crates/muse-local-link" }
 muse-desktop = { path = "../../crates/muse-desktop" }
 muse-local-tools = { path = "../../crates/muse-local-tools" }
 muse-tasks = { path = "../../crates/muse-tasks" }
+# The harness's own local-server probe: the Models pane calls it on a worker
+# thread, so the window and the runtime name one set of local servers rather
+# than each carrying its own port list.
+muse-agent-runtime = { path = "../../crates/muse-agent-runtime" }
+# The providers' own configs: the keyless local servers and the keyed free
+# tiers a turn can be sent to beside the account's picker.
+muse-meta-api = { path = "../../crates/muse-meta-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Already the app's through GTK: its checksum is the SHA-256 the

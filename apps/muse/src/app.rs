@@ -3383,6 +3383,67 @@ impl Chat {
         self.send_text(text, Vec::new(), None, SendHome::QuickChat)
     }
 
+    /// One turn through a provider the Models pane lists beside the account's
+    /// model: the config (with the key the sheet holds, in process memory
+    /// only) is read on this thread, the harness runs on a worker thread, and
+    /// its answer is appended to the held history the transcript renders
+    /// from. An unconfigured provider is reported and nothing is attempted.
+    fn send_via_provider(
+        self: &Rc<Self>,
+        provider: &'static str,
+        draft: String,
+        home: SendHome,
+    ) -> SendStart {
+        let config = match super::providers::config_for(provider) {
+            Ok(config) => config,
+            Err(reason) => {
+                if home == SendHome::Composer {
+                    self.restore_words(&draft);
+                    self.composer_row.refresh(&self.composer.borrow());
+                }
+                self.say_send_note(&reason);
+                return SendStart::Refused("That provider is not configured; nothing was sent.");
+            }
+        };
+        let prompt = draft;
+        if home == SendHome::Composer {
+            self.composer.borrow_mut().mark_sending();
+            self.composer_row.refresh(&self.composer.borrow());
+        }
+        let sent = prompt.clone();
+        let (sender, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(super::providers::one_turn(&config, &sent));
+        });
+        let this = Rc::clone(self);
+        gtk4::glib::idle_add_local(move || match answers.try_recv() {
+            Ok(Ok(words)) => {
+                // The turn joins the history both surfaces render from, so the
+                // native list and the page paint the same rows.
+                this.session
+                    .borrow_mut()
+                    .history
+                    .extend(super::providers::turn_rows(&prompt, &words));
+                this.composer.borrow_mut().cancel_send();
+                this.render();
+                gtk4::glib::ControlFlow::Break
+            }
+            Ok(Err(reason)) => {
+                this.composer.borrow_mut().cancel_send();
+                this.say_send_note(&reason);
+                this.composer_row.refresh(&this.composer.borrow());
+                gtk4::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                this.composer.borrow_mut().cancel_send();
+                this.composer_row.refresh(&this.composer.borrow());
+                gtk4::glib::ControlFlow::Break
+            }
+        });
+        SendStart::Dispatched
+    }
+
     /// Dispatch one message: the composer's draft, an option button's
     /// text, staged pictures, or text with pictures. One press
     /// dispatches once; a press while the slot is held by the one
@@ -3412,6 +3473,12 @@ impl Chat {
         home: SendHome,
         scope: Option<String>,
     ) -> SendStart {
+        // A provider chosen beside the account's picker runs the turn through
+        // the harness instead: the account's own send path, its session slot
+        // and its history reads are untouched by that turn.
+        if let Some(provider) = super::providers::selected() {
+            return self.send_via_provider(provider, draft, home);
+        }
         let ticket = match self.session.borrow_mut().try_begin(Op::Send) {
             Some(ticket) => ticket,
             None => {

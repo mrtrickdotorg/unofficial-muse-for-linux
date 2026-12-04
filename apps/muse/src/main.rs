@@ -18,6 +18,7 @@ mod images;
 mod local_host;
 mod login;
 mod pages;
+mod providers;
 mod scheduler;
 mod session;
 mod signin;

@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it } from "vitest";
 import { Settings } from "./Settings";
 import { installChannel } from "./testChannel";
-import type { SettingsSnapshot, SettingsVoices } from "./types";
+import type { ProvidersView, SettingsSnapshot, SettingsVoices } from "./types";
 
 const bootPayload = (
   overrides: Partial<SettingsSnapshot> = {},
@@ -65,6 +65,36 @@ const bootPayload = (
     note: null,
   },
   ...overrides,
+});
+
+// The providers' sheet: the three local servers and the five keyed tiers,
+// with `configured` naming the ones that hold a key in the app's process.
+// No row has a field for the key itself.
+const providersView = (
+  configured: Record<string, boolean> = {},
+  selected: string | null = null,
+): ProvidersView => ({
+  providers: [
+    { id: "ollama", label: "Ollama", keyed: false, configured: true },
+    { id: "llama_cpp", label: "llama.cpp", keyed: false, configured: true },
+    { id: "lm_studio", label: "LM Studio", keyed: false, configured: true },
+    { id: "groq", label: "Groq", keyed: true, configured: Boolean(configured.groq) },
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      keyed: true,
+      configured: Boolean(configured.openrouter),
+    },
+    {
+      id: "cloudflare_workers_ai",
+      label: "Cloudflare Workers AI",
+      keyed: true,
+      configured: Boolean(configured.cloudflare_workers_ai),
+    },
+    { id: "gemini", label: "Gemini", keyed: true, configured: Boolean(configured.gemini) },
+    { id: "cohere", label: "Cohere", keyed: true, configured: Boolean(configured.cohere) },
+  ],
+  selected,
 });
 
 const policyRows = () => document.querySelectorAll(".policy-row").length;
@@ -630,10 +660,14 @@ describe("the Settings web page", () => {
   it("says a route-backed pane has not read yet until its answer lands", async () => {
     window.__MUSE_BOOT__ = bootPayload();
     const commands = installChannel(
-      (command) =>
-        command === "settings.snapshot"
-          ? { ok: true, ...bootPayload() }
-          : { ok: true, line: "read settings.models" },
+      (command) => {
+        if (command === "settings.snapshot") return { ok: true, ...bootPayload() };
+        // The probe's line is its own answer, never the account line's: the
+        // two strings would otherwise land on the same page twice.
+        if (command === "settings.local_servers")
+          return { ok: true, line: "read settings.local_servers" };
+        return { ok: true, line: "read settings.models" };
+      },
       undefined,
       (command) => (command === "settings.models" ? 40 : 0),
     );
@@ -648,6 +682,116 @@ describe("the Settings web page", () => {
     expect(await screen.findByText("read settings.models")).toBeInTheDocument();
     expect(screen.queryByText("Not read yet.")).not.toBeInTheDocument();
     expect(commands.filter((seen) => seen === "settings.models")).toHaveLength(1);
+  });
+
+  // The Models pane paints the app's second, additive line too: the loopback
+  // probe's sentence comes from its own read, so the shell names a local model
+  // server exactly as the native pane does, and the account's own picker is
+  // neither re-read nor changed.
+  it("paints the local model server line under the account's model line", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const commands = installChannel((command) => {
+      if (command === "settings.snapshot") return { ok: true, ...bootPayload() };
+      if (command === "settings.local_servers")
+        return {
+          ok: true,
+          line: "Local model server(s) listening: Ollama (11434)",
+        };
+      return { ok: true, line: "Selected Auto (auto/auto); 1 listed" };
+    });
+
+    render(<Settings />);
+    await waitFor(() => expect(commands).toEqual(["settings.snapshot"]));
+    openPane("Models");
+    expect(
+      await screen.findByText("Selected Auto (auto/auto); 1 listed"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "Local model server(s) listening: Ollama (11434)",
+      ),
+    ).toBeInTheDocument();
+    expect(commands.filter((seen) => seen === "settings.models")).toHaveLength(1);
+    expect(
+      commands.filter((seen) => seen === "settings.local_servers"),
+    ).toHaveLength(1);
+  });
+
+  // The providers' sheet: a key typed here goes to the app, is held in its
+  // process only, and is never painted back -- the box is cleared on the
+  // answer and the row names the provider, never the secret.
+  it("holds a typed provider key without painting it back", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) => {
+        if (command === "settings.snapshot") return { ok: true, ...bootPayload() };
+        if (command === "settings.local_servers")
+          return { ok: true, line: "No local model server is listening" };
+        if (command === "settings.models")
+          return { ok: true, line: "Selected Auto (auto/auto); 1 listed" };
+        if (command === "providers.snapshot") return { ok: true, providers: providersView() };
+        if (command === "providers.key")
+          return { ok: true, providers: providersView({ groq: true }) };
+        if (command === "providers.clear")
+          return { ok: true, providers: providersView() };
+        return { ok: true, line: "not read" };
+      },
+      (request) => seen.push(request),
+    );
+
+    render(<Settings />);
+    await waitFor(() => expect(commands).toEqual(["settings.snapshot"]));
+    openPane("Models");
+    expect(
+      await screen.findByText("No provider key is held in this process yet."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Key"), {
+      target: { value: "gsk_page_secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Hold key" }));
+    expect(
+      await screen.findByText("A key is held in this process for: Groq."),
+    ).toBeInTheDocument();
+    expect(
+      seen.find((request) => request.cmd === "providers.key"),
+    ).toMatchObject({ provider: "groq", key: "gsk_page_secret" });
+    // The box is cleared on the answer, so nothing on the page shows it.
+    expect(screen.queryByDisplayValue("gsk_page_secret")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("gsk_page_secret");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear key" }));
+    expect(
+      await screen.findByText("No provider key is held in this process yet."),
+    ).toBeInTheDocument();
+  });
+
+  // A provider is a third model source beside the account's own picker: the
+  // choice sends one command of its own, and the account's `model.set` path is
+  // never touched by it.
+  it("chooses a provider beside the account's model", async () => {
+    window.__MUSE_BOOT__ = bootPayload();
+    const commands = installChannel((command) => {
+      if (command === "settings.snapshot") return { ok: true, ...bootPayload() };
+      if (command === "settings.local_servers")
+        return { ok: true, line: "No local model server is listening" };
+      if (command === "settings.models")
+        return { ok: true, line: "Selected Auto (auto/auto); 1 listed" };
+      if (command === "providers.snapshot") return { ok: true, providers: providersView() };
+      if (command === "providers.select")
+        return { ok: true, providers: providersView({}, "ollama") };
+      return { ok: true, line: "not read" };
+    });
+
+    render(<Settings />);
+    openPane("Models");
+    fireEvent.change(await screen.findByLabelText("Use"), {
+      target: { value: "ollama" },
+    });
+    await waitFor(() => expect(commands).toContain("providers.select"));
+    // The account's own picker stays exactly as it was.
+    expect(commands).not.toContain("model.set");
   });
 
   // Muse 14.1's Settings is ten panes. Each one is reachable here; the six

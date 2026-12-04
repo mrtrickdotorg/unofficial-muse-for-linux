@@ -614,6 +614,30 @@ export type BillingAnswer = {
   sentence: string;
 };
 
+// One model provider beside the account's picker: the id a press names, the
+// label both surfaces print, whether it needs a key and whether one is held.
+// There is no field a key could travel in.
+export type ProviderRow = {
+  id: string;
+  label: string;
+  keyed: boolean;
+  configured: boolean;
+};
+
+// The providers' state as the Models pane reads it: the rows above and the
+// provider a turn would use (`null` for the account's own model).
+export type ProvidersView = {
+  providers: ProviderRow[];
+  selected: string | null;
+};
+
+// The answer to a providers command: the sheet's whole state again, so one
+// press re-paints every row without a second read.
+export type ProvidersAnswer = {
+  ok: boolean;
+  providers: ProvidersView;
+};
+
 // The Settings surface as this window opens it: four things the page cannot
 // read on its own.
 /// One Settings pane's read: the app projects the route to this one line, so
