@@ -50,6 +50,24 @@ needs no root and installs nothing:
 cargo build -p muse --locked
 ```
 
+Where neither the system packages nor that toolbox prefix exist -- a fresh
+container without root, say -- `scripts/gtk-prefix.sh` downloads the same
+Ubuntu noble development and runtime packages as the invoking user, unpacks
+them under `/tmp`, and runs cargo against them, the app tests included:
+
+```sh
+./scripts/gtk-prefix.sh                          # cargo test -p muse --locked
+./scripts/gtk-prefix.sh -- cargo clippy -p muse --all-targets --locked -- -D warnings
+```
+
+A completed unpack leaves a marker, so a later run skips the download;
+`--refresh` re-downloads. Nothing is installed into `/usr`, no lock is taken,
+and the tree disappears with `/tmp`. Packages come over HTTPS and apt verifies
+the archive's signature against the host's Ubuntu keyring
+(`GTK_PREFIX_KEYRINGS`, default `/etc/apt/trusted.gpg.d`); a host where that
+check cannot work warns and uses the script's documented HTTPS fallback without
+signature checks.
+
 The `#[ignore]`d tests then drive the real widgets in-process: they construct the
 same `AccountPage` CI smokes, click and type through the widget API, and assert on
 what the widgets say. That needs a display but no compositor, accessibility bus or
