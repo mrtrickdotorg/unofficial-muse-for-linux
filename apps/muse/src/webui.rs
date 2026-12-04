@@ -37,7 +37,9 @@ use crate::pages::{
 /// do -- would spin a core for the whole wait.
 const ANSWER_POLL: Duration = Duration::from_millis(100);
 
-/// Whether a WebView can be constructed at all (helpers staged and loading).
+/// Whether a WebView can be constructed now: the staged helpers the probe
+/// says load, or the system's own outside the bundle (see
+/// `widget::widget_available`).
 pub(crate) fn available() -> bool {
     crate::widget::widget_available()
 }
@@ -1527,7 +1529,7 @@ fn fresh_feed(client: Option<AccountClient>) -> Receiver<Fetched> {
                     Fetched::Feed(crate::pages::held_feed_from(
                         &listing,
                         now,
-                        crate::widget::widget_available(),
+                        crate::widget::helpers_expected(),
                     ))
                 }
                 Err(error) => Fetched::Failed(error.to_string()),
