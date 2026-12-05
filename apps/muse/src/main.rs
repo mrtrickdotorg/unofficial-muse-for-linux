@@ -1185,8 +1185,8 @@ fn signin_in_shell(split: &adw::OverlaySplitView) {
 /// and the page cannot say different words.
 fn signin_state() -> crate::pages::HeldSignin {
     let mut held = crate::pages::HeldSignin::opening();
-    if let Some(folder) = session::unsafe_saved_folder() {
-        held.error = session::unsafe_saved_link_sentence(&folder);
+    if let Some(sentence) = session::unsafe_saved_sentence() {
+        held.error = sentence;
     }
     held
 }
@@ -1240,8 +1240,8 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
             show_main(&split);
         }
     });
-    if let Some(folder) = session::unsafe_saved_folder() {
-        form.show_error(&session::unsafe_saved_link_sentence(&folder));
+    if let Some(sentence) = session::unsafe_saved_sentence() {
+        form.show_error(&sentence);
     }
     split.set_content(Some(form.widget()));
     false

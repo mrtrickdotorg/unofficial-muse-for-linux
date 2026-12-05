@@ -166,10 +166,29 @@ pub fn folder_is_private(path: &Path) -> bool {
     metadata.uid() == uid && metadata.mode() & 0o077 == 0
 }
 
+/// True when the saved link's cookie jar in `dir` is private or absent, on
+/// the bridge's own rule for the jar it reads: an owner-owned regular file
+/// with no group/other bits and no symlinks. A jar a fresh install has not
+/// written yet is fine -- the bridge restores it from the keychain, or asks
+/// for sign-in -- so only a jar that exists and is not private is refused.
+#[cfg(unix)]
+pub fn cookie_jar_is_private(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(metadata) = std::fs::symlink_metadata(dir.join("cookies.txt")) else {
+        return true;
+    };
+    metadata.is_file() && metadata.uid() == libc_geteuid() && metadata.mode() & 0o077 == 0
+}
+
 /// A non-Unix host has no owner or mode bits to check; the account bridge
 /// runs on Linux only, so a saved folder is accepted here.
 #[cfg(not(unix))]
 pub fn folder_is_private(_path: &Path) -> bool {
+    true
+}
+
+#[cfg(not(unix))]
+pub fn cookie_jar_is_private(_dir: &Path) -> bool {
     true
 }
 
@@ -576,10 +595,11 @@ pub fn note_first_run_done() {
 }
 
 /// The saved link as a launch uses it: repair the app's own folder first,
-/// then use the link only when its folder is private. A custom folder is
-/// never repaired; one that is not private is refused here, so the drawer
-/// cannot say "Sign in" over a session that can never load. The refused
-/// folder is remembered for sign-in, which names it to fix.
+/// then use the link only when its folder and cookie jar are private. A
+/// custom folder is never repaired; one whose folder or jar is not private
+/// is refused here, so the drawer cannot say "Sign in" over a session that
+/// can never load. The refused part is remembered for sign-in, which names
+/// it to fix.
 pub fn load_saved_link() -> Option<SavedConnection> {
     launch_saved_link_in(&account_dir()?)
 }
@@ -592,17 +612,29 @@ pub(crate) fn launch_saved_link_in(dir: &Path) -> Option<SavedConnection> {
 pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
     let link = load_saved_connection_in(dir);
     match link {
-        Some(link) if folder_is_private(&link.config_dir) => {
-            note_unsafe_saved_link(None);
-            Some(link)
-        }
-        Some(link) => {
+        Some(link) if !folder_is_private(&link.config_dir) => {
             eprintln!(
                 "muse: the saved session folder {} is not private; treating the link as unusable",
                 link.config_dir.display()
             );
-            note_unsafe_saved_link(Some(&link.config_dir));
+            note_unsafe_saved_link(Some(UnsafeSavedLink::Folder(link.config_dir)));
             None
+        }
+        Some(link) if !cookie_jar_is_private(&link.config_dir) => {
+            // A private custom folder can still hold a jar the bridge
+            // refuses at connect, so the launch refuses the link here
+            // rather than loading it and failing later.
+            let jar = link.config_dir.join("cookies.txt");
+            eprintln!(
+                "muse: the saved session's cookie jar {} is not private; treating the link as unusable",
+                jar.display()
+            );
+            note_unsafe_saved_link(Some(UnsafeSavedLink::CookieJar(jar)));
+            None
+        }
+        Some(link) => {
+            note_unsafe_saved_link(None);
+            Some(link)
         }
         None => {
             note_unsafe_saved_link(None);
@@ -611,38 +643,68 @@ pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
     }
 }
 
+/// A part of a saved link the launch skipped because it is not private: the
+/// session folder itself, or the cookie jar inside it. Both are remembered
+/// the same way, so neither can leave the app on a "Sign in" drawer.
+enum UnsafeSavedLink {
+    Folder(PathBuf),
+    CookieJar(PathBuf),
+}
+
 thread_local! {
-    static UNSAFE_SAVED_LINK: std::cell::RefCell<Option<PathBuf>> =
+    static UNSAFE_SAVED_LINK: std::cell::RefCell<Option<UnsafeSavedLink>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn note_unsafe_saved_link(path: Option<&Path>) {
-    UNSAFE_SAVED_LINK.with(|slot| *slot.borrow_mut() = path.map(Path::to_path_buf));
+fn note_unsafe_saved_link(part: Option<UnsafeSavedLink>) {
+    UNSAFE_SAVED_LINK.with(|slot| *slot.borrow_mut() = part);
 }
 
 /// The folder of the saved link the launch skipped because it is not private.
-/// Sign-in names it, so the sentence says which folder to fix rather than
-/// leaving a bare form.
+/// None when the launch skipped the link over its cookie jar instead.
 pub fn unsafe_saved_folder() -> Option<PathBuf> {
-    UNSAFE_SAVED_LINK.with(|slot| slot.borrow().clone())
+    UNSAFE_SAVED_LINK.with(|slot| match slot.borrow().as_ref() {
+        Some(UnsafeSavedLink::Folder(folder)) => Some(folder.clone()),
+        _ => None,
+    })
+}
+
+/// The cookie jar of the saved link the launch skipped because it is not
+/// private, named the way the bridge names the file it refused to read. None
+/// when the launch skipped the link over its folder instead.
+pub fn unsafe_saved_jar() -> Option<PathBuf> {
+    UNSAFE_SAVED_LINK.with(|slot| match slot.borrow().as_ref() {
+        Some(UnsafeSavedLink::CookieJar(jar)) => Some(jar.clone()),
+        _ => None,
+    })
 }
 
 /// Forget a skipped link: after sign-out, or after a link is saved, there is
-/// no unusable folder left to name.
+/// no unusable part left to name.
 pub fn clear_unsafe_saved_link() {
     note_unsafe_saved_link(None);
 }
 
 /// One sentence for both sign-in surfaces, so the native form and the page
-/// cannot say different words: the folder the launch skipped, and the two
-/// ways to make it usable.
-pub fn unsafe_saved_link_sentence(folder: &Path) -> String {
-    format!(
-        "The saved session folder {} is not private, so the app opened sign-in instead: \
+/// cannot say different words: the part the launch skipped, and how to make
+/// it usable. None when the launch used the saved link.
+pub fn unsafe_saved_sentence() -> Option<String> {
+    UNSAFE_SAVED_LINK.with(|slot| {
+        slot.borrow().as_ref().map(|part| match part {
+            UnsafeSavedLink::Folder(folder) => format!(
+                "The saved session folder {} is not private, so the app opened sign-in instead: \
 make that folder owner-only (0700, no group or other access, and no symlinks) and \
 restart, or sign in again to use the app's own folder.",
-        folder.display()
-    )
+                folder.display()
+            ),
+            UnsafeSavedLink::CookieJar(jar) => format!(
+                "The saved session's cookie jar {} is not private, so the app opened sign-in \
+instead: make that file owner-only (0600, no group or other access, and no symlinks) \
+and restart, or sign in again to use the app's own folder.",
+                jar.display()
+            ),
+        })
+    })
 }
 
 /// The transcript the last session left open, kept beside the account so a
@@ -1209,10 +1271,56 @@ mod tests {
         );
         assert_eq!(unsafe_saved_folder(), Some(custom.clone()));
         assert!(
-            unsafe_saved_link_sentence(&custom).contains(&custom.display().to_string()),
+            unsafe_saved_sentence()
+                .expect("the launch names the folder")
+                .contains(&custom.display().to_string()),
             "the sentence names the folder to fix"
         );
         clear_unsafe_saved_link();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_launch_refuses_a_saved_links_custom_folder_whose_cookie_jar_is_not_private() {
+        use std::os::unix::fs::PermissionsExt;
+        // A private custom folder at 0700 whose jar is at 0644: the bridge
+        // refuses that jar at connect, so the launch must refuse the link
+        // first and name the jar, not the folder.
+        let root = unique_root("launch-custom-jar");
+        let custom = root.join("session");
+        std::fs::create_dir_all(&custom).expect("custom folder");
+        std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o700))
+            .expect("custom mode");
+        let jar = custom.join("cookies.txt");
+        std::fs::write(&jar, "jar").expect("jar");
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o644)).expect("jar mode");
+        let link = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: custom.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &link).expect("save");
+        assert!(
+            launch_saved_link_in(&root).is_none(),
+            "the launch refuses the link"
+        );
+        assert_eq!(unsafe_saved_jar(), Some(jar.clone()));
+        assert_eq!(
+            unsafe_saved_folder(),
+            None,
+            "the folder itself is private, so the jar is the part to name"
+        );
+        assert!(
+            unsafe_saved_sentence()
+                .expect("the launch names the jar")
+                .contains(&jar.display().to_string()),
+            "the sentence names the jar to fix"
+        );
+        // The launch never repairs a custom folder's jar; once the person
+        // makes it private, the same link loads.
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o600)).expect("jar mode");
+        assert!(launch_saved_link_in(&root).is_some(), "the link loads");
+        assert_eq!(unsafe_saved_sentence(), None);
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1235,7 +1343,9 @@ mod tests {
         assert!(load_saved_link_in(&root).is_none());
         assert_eq!(unsafe_saved_folder(), Some(folder.clone()));
         assert!(
-            unsafe_saved_link_sentence(&folder).contains(&folder.display().to_string()),
+            unsafe_saved_sentence()
+                .expect("the launch names the folder")
+                .contains(&folder.display().to_string()),
             "the sentence names the folder to fix"
         );
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
