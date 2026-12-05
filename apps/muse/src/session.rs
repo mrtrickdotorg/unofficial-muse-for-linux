@@ -575,14 +575,18 @@ pub fn note_first_run_done() {
     }
 }
 
-/// The saved link, when one exists and its folder is private. A link to a
-/// folder the bridge would refuse is treated as absent on launch: the drawer
-/// would otherwise say "Sign in" over a session that can never load. The
-/// app's own folder is repaired first (see `secure_account_dir`), so this
-/// only turns away a folder that is not private after that repair. The
-/// refused folder is remembered for sign-in, which names it to fix.
+/// The saved link as a launch uses it: repair the app's own folder first,
+/// then use the link only when its folder is private. A custom folder is
+/// never repaired; one that is not private is refused here, so the drawer
+/// cannot say "Sign in" over a session that can never load. The refused
+/// folder is remembered for sign-in, which names it to fix.
 pub fn load_saved_link() -> Option<SavedConnection> {
-    load_saved_link_in(&account_dir()?)
+    launch_saved_link_in(&account_dir()?)
+}
+
+pub(crate) fn launch_saved_link_in(dir: &Path) -> Option<SavedConnection> {
+    secure_account_dir_in(dir);
+    load_saved_link_in(dir)
 }
 
 pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
@@ -1138,6 +1142,78 @@ mod tests {
             session.connect_error.as_deref(),
             Some("The account bridge exceeded its time limit.")
         );
+    }
+
+    #[test]
+    fn a_launch_repairs_a_saved_links_own_folder_or_cookie_jar_and_refuses_a_custom_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+
+        // The app's own folder at 0755: the launch repairs it before it
+        // reads the link, then uses it.
+        let root = unique_root("launch-folder");
+        let own = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: root.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &own).expect("save");
+        std::fs::write(root.join("cookies.txt"), "jar").expect("jar");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("folder");
+        let launched = launch_saved_link_in(&root).expect("the launch repairs its own folder");
+        assert_eq!(launched.config_dir, root);
+        assert_eq!(mode(&root), 0o700, "the launch repairs the folder");
+        std::fs::remove_dir_all(&root).ok();
+
+        // The app's own cookie jar at 0644, with its folder already private:
+        // the launch repairs the jar before it reads the link, then uses it.
+        let root = unique_root("launch-jar");
+        let own = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: root.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &own).expect("save");
+        std::fs::write(root.join("cookies.txt"), "jar").expect("jar");
+        std::fs::set_permissions(
+            root.join("cookies.txt"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("jar");
+        let launched = launch_saved_link_in(&root).expect("the launch repairs its own jar");
+        assert_eq!(launched.config_dir, root);
+        assert_eq!(
+            mode(&root.join("cookies.txt")),
+            0o600,
+            "the launch repairs the cookie jar"
+        );
+        std::fs::remove_dir_all(&root).ok();
+
+        // A custom folder the app did not create at 0755: the launch refuses
+        // the link before any account read, and sign-in can name the folder.
+        let root = unique_root("launch-custom");
+        let custom = root.join("session");
+        std::fs::create_dir_all(&custom).expect("custom folder");
+        std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755))
+            .expect("custom mode");
+        let link = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: custom.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &link).expect("save");
+        assert!(
+            launch_saved_link_in(&root).is_none(),
+            "the launch refuses it"
+        );
+        assert_eq!(unsafe_saved_folder(), Some(custom.clone()));
+        assert!(
+            unsafe_saved_link_sentence(&custom).contains(&custom.display().to_string()),
+            "the sentence names the folder to fix"
+        );
+        clear_unsafe_saved_link();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
