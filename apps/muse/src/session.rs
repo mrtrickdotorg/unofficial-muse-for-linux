@@ -242,6 +242,7 @@ pub fn save_saved_connection_in(dir: &Path, connection: &SavedConnection) -> Res
     }
     std::fs::rename(&temporary, dir.join("account-connection.json"))
         .map_err(|_| "could not install persistent config file")?;
+    clear_unsafe_saved_link();
     Ok(())
 }
 
@@ -565,9 +566,70 @@ pub fn note_first_run_done() {
     }
 }
 
-/// The saved link, when one exists and passes the permission checks.
+/// The saved link, when one exists and its folder is private. A link to a
+/// folder the bridge would refuse is treated as absent on launch: the drawer
+/// would otherwise say "Sign in" over a session that can never load. The
+/// app's own folder is repaired first (see `secure_account_dir`), so this
+/// only turns away a folder that is not private after that repair. The
+/// refused folder is remembered for sign-in, which names it to fix.
 pub fn load_saved_link() -> Option<SavedConnection> {
-    load_saved_connection_in(&account_dir()?)
+    load_saved_link_in(&account_dir()?)
+}
+
+pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
+    let link = load_saved_connection_in(dir);
+    match link {
+        Some(link) if folder_is_private(&link.config_dir) => {
+            note_unsafe_saved_link(None);
+            Some(link)
+        }
+        Some(link) => {
+            eprintln!(
+                "muse: the saved session folder {} is not private; treating the link as unusable",
+                link.config_dir.display()
+            );
+            note_unsafe_saved_link(Some(&link.config_dir));
+            None
+        }
+        None => {
+            note_unsafe_saved_link(None);
+            None
+        }
+    }
+}
+
+thread_local! {
+    static UNSAFE_SAVED_LINK: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn note_unsafe_saved_link(path: Option<&Path>) {
+    UNSAFE_SAVED_LINK.with(|slot| *slot.borrow_mut() = path.map(Path::to_path_buf));
+}
+
+/// The folder of the saved link the launch skipped because it is not private.
+/// Sign-in names it, so the sentence says which folder to fix rather than
+/// leaving a bare form.
+pub fn unsafe_saved_folder() -> Option<PathBuf> {
+    UNSAFE_SAVED_LINK.with(|slot| slot.borrow().clone())
+}
+
+/// Forget a skipped link: after sign-out, or after a link is saved, there is
+/// no unusable folder left to name.
+pub fn clear_unsafe_saved_link() {
+    note_unsafe_saved_link(None);
+}
+
+/// One sentence for both sign-in surfaces, so the native form and the page
+/// cannot say different words: the folder the launch skipped, and the two
+/// ways to make it usable.
+pub fn unsafe_saved_link_sentence(folder: &Path) -> String {
+    format!(
+        "The saved session folder {} is not private, so the app opened sign-in instead: \
+make that folder owner-only (0700, no group or other access, and no symlinks) and \
+restart, or sign in again to use the app's own folder.",
+        folder.display()
+    )
 }
 
 /// The transcript the last session left open, kept beside the account so a
@@ -1050,6 +1112,35 @@ mod tests {
         save_saved_connection_in(&root, &connection).expect("save");
         let back = load_saved_connection_in(&root).expect("load");
         assert_eq!(back, connection);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_saved_link_in_a_folder_that_is_not_private_is_unusable_and_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique_root("unsafe-link");
+        let folder = root.join("session");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let link = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: folder.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &link).expect("save");
+        assert!(load_saved_link_in(&root).is_some());
+        assert_eq!(unsafe_saved_folder(), None);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert!(load_saved_link_in(&root).is_none());
+        assert_eq!(unsafe_saved_folder(), Some(folder.clone()));
+        assert!(
+            unsafe_saved_link_sentence(&folder).contains(&folder.display().to_string()),
+            "the sentence names the folder to fix"
+        );
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        assert!(load_saved_link_in(&root).is_some());
+        assert_eq!(unsafe_saved_folder(), None);
+        clear_unsafe_saved_link();
         std::fs::remove_dir_all(&root).ok();
     }
 

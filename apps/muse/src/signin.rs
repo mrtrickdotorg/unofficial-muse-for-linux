@@ -297,6 +297,13 @@ impl SignIn {
     pub fn widget(&self) -> &gtk4::Box {
         &self.page
     }
+
+    /// The sentence the form opens with, when a saved link's folder was
+    /// skipped because it is not private: the same sentence the page paints,
+    /// set once the labels exist rather than in the constructor.
+    pub fn show_error(&self, message: &str) {
+        self.error.set_text(message);
+    }
 }
 
 #[cfg(test)]

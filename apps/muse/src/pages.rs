@@ -7640,10 +7640,12 @@ fn sign_out_in(dir: &std::path::Path) -> Result<(), String> {
     let path = dir.join("account-connection.json");
     match std::fs::remove_file(&path) {
         Ok(()) => {
+            super::session::clear_unsafe_saved_link();
             eprintln!("muse: signed out; cleared {}", path.display());
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            super::session::clear_unsafe_saved_link();
             eprintln!("muse: signed out; {} was already clear", path.display());
             Ok(())
         }

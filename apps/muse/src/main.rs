@@ -1167,7 +1167,7 @@ fn sign_out_route(
 /// waits behind a dialog for it. A link that lands builds the app exactly as
 /// the native sign-in surface does, then hands the window the shell document.
 fn signin_in_shell(split: &adw::OverlaySplitView) {
-    crate::pages::signin_cache(crate::pages::HeldSignin::opening());
+    crate::pages::signin_cache(signin_state());
     let split_for_link = split.clone();
     let press = web_signin::routes(move || {
         let split = split_for_link.clone();
@@ -1177,6 +1177,18 @@ fn signin_in_shell(split: &adw::OverlaySplitView) {
         });
     });
     web_shell::install(None, crate::webui::signin_surface(press));
+}
+
+/// The sign-in form's starting state: the app's own defaults, plus the
+/// sentence naming a saved link's folder the launch skipped because it is not
+/// private. Both sign-in surfaces read this one state, so the native form
+/// and the page cannot say different words.
+fn signin_state() -> crate::pages::HeldSignin {
+    let mut held = crate::pages::HeldSignin::opening();
+    if let Some(folder) = session::unsafe_saved_folder() {
+        held.error = session::unsafe_saved_link_sentence(&folder);
+    }
+    held
 }
 
 /// The sign-in surface, shown with no usable saved link and after an explicit
@@ -1194,8 +1206,9 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
     // without a WebView keeps the GTK form below.
     if crate::webui::available() {
         // The page opens on the app's own starting state, not on the last
-        // window's leftovers: the same defaults the native form detects.
-        crate::pages::signin_cache(crate::pages::HeldSignin::opening());
+        // window's leftovers: the same defaults the native form detects, plus
+        // the sentence naming a saved link's folder the launch skipped.
+        crate::pages::signin_cache(signin_state());
         let split_for_link = split.clone();
         // A saved link finishes the surface, it does not add one: the page
         // window closes and the app window takes over. Both happen on the next
@@ -1227,6 +1240,9 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
             show_main(&split);
         }
     });
+    if let Some(folder) = session::unsafe_saved_folder() {
+        form.show_error(&session::unsafe_saved_link_sentence(&folder));
+    }
     split.set_content(Some(form.widget()));
     false
 }
