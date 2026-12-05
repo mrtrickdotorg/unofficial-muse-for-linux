@@ -8201,7 +8201,7 @@ fn cache_feed_for_web(listing: &muse_account::ServiceListing) {
     feed_cache(held_feed_from(
         listing,
         now,
-        super::widget::widget_available(),
+        super::widget::helpers_expected(),
     ));
 }
 
@@ -10582,10 +10582,11 @@ fn hero_picture(path: &std::path::Path) -> gtk4::Picture {
 
 /// One feed card: the web's shape — source icon, bold title, relative
 /// time, linkified body, hero picture, and the unit's widget graphic.
-/// Live graphics mount only where `widget_available` proved the
-/// helpers load; anywhere else the service's extracted text carries
-/// the card, and no press can construct a crashing frame. Pictures
-/// never block or fail the card: no bytes, no picture.
+/// A graphic mounts only where `helpers_expected` allows one: the probe
+/// has not said the helpers are broken, and `widget_frame` paints the
+/// service's extracted text while the answer is still out and rebuilds
+/// the frame once it lands, so no press can construct a crashing frame.
+/// Pictures never block or fail the card: no bytes, no picture.
 /// Which second button a feed row carries: the service's action
 /// label on actionable units, Discuss on everything else.
 pub fn feed_row_cta(item: &ListingItem) -> Option<String> {
@@ -11025,10 +11026,11 @@ fn paint_feed_now(
                 .and_then(super::images::fetch_hero_cached)
         })
         .collect();
-    // Widget frames need working helpers: probe once per fill
-    // (the result caches per process) so a broken bundle
-    // paints text instead of aborting on a frame.
-    let graphics = super::widget::widget_available();
+    // Widget frames need working helpers: the probe starts at launch
+    // (the result caches per process) so a broken bundle paints text
+    // instead of aborting on a frame; a card painted while it runs is
+    // rebuilt in place (see `widget_frame`).
+    let graphics = super::widget::helpers_expected();
     let mut live = 0;
     for (index, (item, hero)) in listing.items.iter().zip(heroes.iter()).enumerate() {
         // The first two graphics render live, and only where
