@@ -34,8 +34,8 @@ mod window_state;
 const APP_ID: &str = "org.kythos.MuseLinux";
 /// How often a worker's answer is looked at: one cadence for every surface
 /// that waits on a worker (the shell window, the WebUI, the sign-in forms,
-/// the pages, and the helper probe), so no wait on startup spins a core and
-/// no two surfaces can drift apart.
+/// the pages, the provider turns, and the helper probe), so no wait on
+/// startup spins a core and no two surfaces can drift apart.
 pub(crate) const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// Register the bundled icon set. Called once at startup; tests call
 /// it too, since resources register per process, not per call site.
@@ -102,7 +102,7 @@ fn main() {
     // no-op everywhere except inside the bundle.
     stage_webkit_helpers();
     // The helper probe starts once the helpers are staged, before any
-    // surface is built: its answer is read on the 100 ms `ANSWER_POLL`
+    // surface is built: its answer is read on the shared `ANSWER_POLL`
     // cadence, and a frame that still beats it is rebuilt in place.
     crate::widget::probe_helpers();
     // A staged update takes over as its own instance: the old copy is

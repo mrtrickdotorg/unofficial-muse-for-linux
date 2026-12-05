@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::widget::{describe, live_region};
+use crate::ANSWER_POLL;
 use adw::prelude::*;
 use muse_account::AccountClient;
 
@@ -58,7 +59,7 @@ where
     let mut on_dead = Some(on_dead);
     // The answer is looked at on the windows' cadence, not on every idle:
     // an idle source that keeps asking would spin a core for the wait.
-    gtk4::glib::timeout_add_local(PROVIDER_POLL, move || {
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -454,12 +455,6 @@ pub(crate) enum SendHome {
     Composer,
     QuickChat,
 }
-
-/// How often a worker's answer is looked at, provider turn or dispatched
-/// read: the same cadence the shell window and the WebUI use, so no wait
-/// on this window ever spins a core.
-const PROVIDER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
-
 impl Chat {
     pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
         let scrolled = gtk4::ScrolledWindow::new();
@@ -3445,7 +3440,7 @@ impl Chat {
         let this = Rc::clone(self);
         // The answer is looked at on the windows' cadence, not on every idle:
         // an idle source that keeps asking would spin a core for the wait.
-        gtk4::glib::timeout_add_local(PROVIDER_POLL, move || match answers.try_recv() {
+        gtk4::glib::timeout_add_local(ANSWER_POLL, move || match answers.try_recv() {
             // The answer belongs to the transcript the window has left:
             // it is dropped, never painted into the one shown now.
             Ok(_) if !super::providers::still_shows(&scope, this.thread.borrow().as_ref()) => {
