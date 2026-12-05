@@ -367,7 +367,8 @@ fn build_ui_now(
                 }
             }
         });
-        if !web_shell::launch(quit, fallback) {
+        let started_shell = web_shell::launch(quit, fallback);
+        if !started_shell {
             eprintln!("muse: the shell window could not start; showing the native window");
             if linked {
                 window.present();
@@ -376,6 +377,10 @@ fn build_ui_now(
                 // built into, instead of leaving the reader with nothing.
                 window.present();
             }
+        } else if !linked {
+            // The window that started is the sign-in surface: it was handed
+            // the sign-in page before it launched.
+            note_signin_surface("the shell window");
         }
     }
     eprintln!(
@@ -1197,6 +1202,14 @@ fn signin_state() -> crate::pages::HeldSignin {
     held
 }
 
+/// The sign-in surface this launch opened, in one line: the shell window, the
+/// page window, or the native form in the app window. A launch that shows no
+/// window is hard to diagnose, so the log says which path was taken -- and the
+/// last line wins when a shell window dies and a later surface replaces it.
+fn note_signin_surface(surface: &str) {
+    eprintln!("muse: sign-in surface: {surface}");
+}
+
 /// The sign-in surface, shown with no usable saved link and after an explicit
 /// sign-out. True when a page took it: the page is its own window, so the app
 /// window steps aside instead of standing black behind it, and a saved link
@@ -1237,6 +1250,7 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
             {
                 window.set_visible(false);
             }
+            note_signin_surface("the page window");
             return true;
         }
     }
@@ -1250,5 +1264,6 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
         form.show_error(&sentence);
     }
     split.set_content(Some(form.widget()));
+    note_signin_surface("the native form in the app window");
     false
 }
