@@ -13,8 +13,17 @@ use std::path::Path;
 use adw::prelude::*;
 
 use super::session::{
-    SavedConnection, account_dir, effective_config_dir, save_saved_connection_in,
+    SavedConnection, account_dir, effective_config_dir, folder_is_private, save_saved_connection_in,
 };
+
+/// A folder the bridge refuses as unsafe is refused here, before a link is
+/// saved: otherwise the link loads nothing, the drawer says "Sign in", and
+/// Settings shows only the bridge's own sentence. The app's own folder already
+/// qualifies, and the folder sheet makes a new one private.
+const UNSAFE_FOLDER: &str = "The session folder must be yours alone: owner-only \
+(no group or other access) and no symlinks. Pick a new empty folder -- the \
+app's own folder already qualifies -- or make this folder owner-only if it \
+holds nothing else.";
 use crate::ANSWER_POLL;
 
 /// Validate a link the reader typed. Returns the normalized link: the
@@ -44,9 +53,16 @@ pub fn validate_link(
     if !config_path.is_absolute() {
         return Err("The session folder path must be absolute.");
     }
+    let folder = effective_config_dir(python_path, config_path, true);
+    // The bridge's rule, asked before the link is saved. A folder the app's own
+    // sign-in created is already 0700, and the sheet's Create press makes a new
+    // one private; an existing folder a person picked must already qualify.
+    if folder.exists() && !folder_is_private(&folder) {
+        return Err(UNSAFE_FOLDER);
+    }
     Ok(SavedConnection {
         python: python_path.to_owned(),
-        config_dir: effective_config_dir(python_path, config_path, true),
+        config_dir: folder,
         consent: true,
     })
 }

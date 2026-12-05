@@ -189,6 +189,12 @@ fn stage_helpers(helpers: &std::path::Path, stage: &std::path::Path) {
 /// built on first visit, never up front -- eager construction of
 /// every surface is what made the old shell slow to first paint.
 fn build_ui(app: &adw::Application) {
+    // The app's own account folder has to pass the bridge's privacy rule
+    // before the saved link is read: an older install can leave it readable,
+    // and the bridge then refuses every account operation, so the drawer ends
+    // up saying "Sign in" over a session that is still saved. Only this app's
+    // own folder is repaired -- never an arbitrary folder a link names.
+    session::secure_account_dir();
     // Permanent cold-start probe: build timestamp vs first present, so
     // a startup-cost regression shows up in logs, not as a complaint.
     // The clock starts before the wait below, so a deferred window's cost

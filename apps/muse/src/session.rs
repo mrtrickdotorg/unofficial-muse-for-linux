@@ -125,6 +125,93 @@ fn libc_geteuid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// True when `path` passes the bridge's own privacy rule for a session
+/// folder: every component owned by this user (or root) and not group/other
+/// writable, no symlinks, and the final folder owner-only (0700 or tighter).
+/// The bridge refuses anything else with `insecure_config`, so the app asks the
+/// same question before it saves a link: a folder the app accepts is one the
+/// bridge will read, and one the bridge would refuse is refused here with the
+/// sentence that says what to fix rather than a link that loads nothing.
+#[cfg(unix)]
+pub fn folder_is_private(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if !path.is_absolute() {
+        return false;
+    }
+    let uid = libc_geteuid();
+    let mut current = std::path::PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            std::path::Component::RootDir => continue,
+            std::path::Component::Normal(name) => current.push(name),
+            _ => return false,
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+        if metadata.uid() != 0 && metadata.uid() != uid {
+            return false;
+        }
+        let sticky_root = metadata.uid() == 0 && metadata.mode() & 0o1000 != 0;
+        if metadata.mode() & 0o022 != 0 && !sticky_root {
+            return false;
+        }
+    }
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.uid() == uid && metadata.mode() & 0o077 == 0
+}
+
+/// A non-Unix host has no owner or mode bits to check; the account bridge
+/// runs on Linux only, so a saved folder is accepted here.
+#[cfg(not(unix))]
+pub fn folder_is_private(_path: &Path) -> bool {
+    true
+}
+
+/// Tighten the app's own account folder to the bridge's private modes: the
+/// folder owner-only (0700), the session jar and the held transcript private
+/// files (0600), and a nonsecret `config.json` not group/other writable
+/// (0644). Best-effort, and only for this app's own folder -- never an
+/// arbitrary folder a saved link names -- and never for a symlink or a file
+/// owned by someone else. An older install, or a sharing client, can leave the
+/// app's own folder readable, and the bridge reads such a folder as unsafe and
+/// refuses every account operation; the app repairs its own before it reads
+/// the link, so upgrading does not strand a working session.
+pub fn secure_account_dir() {
+    if let Some(dir) = account_dir() {
+        secure_account_dir_in(&dir);
+    }
+}
+
+pub(crate) fn secure_account_dir_in(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tighten = |path: &Path, mode: u32, directory: bool| {
+            let Ok(metadata) = std::fs::symlink_metadata(path) else {
+                return;
+            };
+            if metadata.uid() != libc_geteuid()
+                || metadata.file_type().is_symlink()
+                || metadata.is_dir() != directory
+            {
+                return;
+            }
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        };
+        tighten(dir, 0o700, true);
+        tighten(&dir.join("cookies.txt"), 0o600, false);
+        tighten(&dir.join("held-transcript.json"), 0o600, false);
+        tighten(&dir.join("config.json"), 0o644, false);
+    }
+}
+
 /// Persist the link atomically (temp file + rename, mode 0600) into `dir`,
 /// creating the directory private (0700) when missing.
 pub fn save_saved_connection_in(dir: &Path, connection: &SavedConnection) -> Result<(), String> {
@@ -459,6 +546,7 @@ pub fn first_run_setup() {
     if let Some(base) = config_base() {
         first_run_setup_in(&base);
     }
+    secure_account_dir();
     let _ = detect_python();
 }
 
@@ -1154,6 +1242,51 @@ mod tests {
         assert!(session.latest_quota.is_none());
         session.note_quota("limit reached".to_owned());
         assert_eq!(session.latest_quota.as_deref(), Some("limit reached"));
+    }
+
+    #[test]
+    fn the_bridge_privacy_rule_is_the_apps_own_question() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique_root("private-folder");
+        std::fs::create_dir_all(&root).expect("dir");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert!(!folder_is_private(&root), "a readable folder is refused");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        assert!(!folder_is_private(&root), "group access is refused");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        assert!(folder_is_private(&root));
+        assert!(!folder_is_private(&root.join("missing")));
+        // A symlinked folder is not private, even when its target is.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&root, &link).expect("symlink");
+        assert!(!folder_is_private(&link));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_apps_own_folder_is_repaired_to_the_bridge_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique_root("repair-folder");
+        std::fs::create_dir_all(&root).expect("dir");
+        std::fs::write(root.join("cookies.txt"), "jar").expect("jar");
+        std::fs::write(root.join("held-transcript.json"), "{}").expect("held");
+        std::fs::write(root.join("config.json"), "{}").expect("settings");
+        for (path, mode) in [
+            (root.clone(), 0o755),
+            (root.join("cookies.txt"), 0o644),
+            (root.join("held-transcript.json"), 0o644),
+            (root.join("config.json"), 0o664),
+        ] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        }
+        secure_account_dir_in(&root);
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join("cookies.txt")), 0o600);
+        assert_eq!(mode(&root.join("held-transcript.json")), 0o600);
+        assert_eq!(mode(&root.join("config.json")), 0o644);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
