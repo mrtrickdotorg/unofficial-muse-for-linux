@@ -3087,6 +3087,11 @@ impl Chat {
                 );
                 if let (true, Some(snapshot)) = (settled, snapshot) {
                     chat.land_account(snapshot, true);
+                } else if settled && failure.is_some() {
+                    // The native drawer was painted before this connect
+                    // finished: refill History now, so its failure sentence
+                    // is not left waiting for the next page visit.
+                    crate::pages::refresh_history();
                 }
             },
         );

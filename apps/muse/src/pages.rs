@@ -21,6 +21,13 @@ use super::session::Op;
 use crate::ANSWER_POLL;
 use muse_account::{ArtifactSummary, ListingItem, Schedule, ServiceListing, TaskRun};
 
+// The sidebar's own context, remembered while its page is shown. A connect
+// that fails after the launch painted History can then refill that section
+// at once, instead of leaving the empty drawer until the next page visit.
+thread_local! {
+    static HISTORY_CONTEXT: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) };
+}
+
 /// What a page needs: the chat for reads, the stack to navigate, and
 /// a way back to the sign-in screen when the link goes away.
 #[derive(Clone)]
@@ -234,6 +241,7 @@ pub fn show(ctx: &Ctx, name: &str) {
     let dispatched = fill(ctx, name);
     ctx.stack.set_visible_child_name(name);
     fill_history(ctx);
+    HISTORY_CONTEXT.with(|slot| *slot.borrow_mut() = Some(ctx.clone()));
     // The rail echoes the page beside the sidebar row.
     for (page, button) in &ctx.rail {
         if page == name {
@@ -9922,6 +9930,15 @@ pub fn open_thread(ctx: &Ctx, id: Option<String>) {
 /// new or renamed thread appears without a restart. A failed connect
 /// writes its own sentence instead of leaving an empty account, and
 /// the profile row names the linked identity beside it.
+pub(crate) fn refresh_history() {
+    HISTORY_CONTEXT.with(|slot| {
+        let ctx = slot.borrow().clone();
+        if let Some(ctx) = ctx.as_ref() {
+            fill_history(ctx);
+        }
+    });
+}
+
 fn fill_history(ctx: &Ctx) {
     while let Some(child) = ctx.history.first_child() {
         ctx.history.remove(&child);
