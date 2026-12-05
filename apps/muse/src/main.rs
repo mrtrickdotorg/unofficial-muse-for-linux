@@ -356,10 +356,14 @@ fn build_ui_now(
             move || {
                 if linked {
                     window.present();
-                } else {
-                    // No window and no link: the native sign-in is the surface
-                    // that can still carry one.
-                    show_signin(&split);
+                } else if !show_signin(&split) {
+                    // No window and no link: the native sign-in is the
+                    // surface that can still carry one, and it lives in this
+                    // window -- which the shell window's launch had kept
+                    // hidden. Without this the app would run with no window
+                    // at all when the shell window dies before WebKit is
+                    // known to work.
+                    window.present();
                 }
             }
         });
@@ -367,8 +371,10 @@ fn build_ui_now(
             eprintln!("muse: the shell window could not start; showing the native window");
             if linked {
                 window.present();
-            } else {
-                show_signin(&split);
+            } else if !show_signin(&split) {
+                // The native form is the surface: present the window it was
+                // built into, instead of leaving the reader with nothing.
+                window.present();
             }
         }
     }

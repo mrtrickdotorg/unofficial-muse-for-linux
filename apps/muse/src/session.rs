@@ -200,15 +200,91 @@ pub fn cookie_jar_is_private(_dir: &Path) -> bool {
 /// owned by someone else. An older install, or a sharing client, can leave the
 /// app's own folder readable, and the bridge reads such a folder as unsafe and
 /// refuses every account operation; the app repairs its own before it reads
-/// the link, so upgrading does not strand a working session.
+/// the link, so upgrading does not strand a working session. The folder
+/// above the account is this app's own too, and a chain this app creates
+/// is made 0700 from the start: a first run under umask 0002 used to leave
+/// `unofficial-muse-for-linux` at 0775, and both this app's own sign-in
+/// rule and the bridge refused the default folder.
 pub fn secure_account_dir() {
     if let Some(dir) = account_dir() {
+        // The folder above the account is this app's own too. A first run
+        // under a group-writable umask (0002) left it 0775, which this
+        // app's own sign-in rule and the bridge both refuse -- so sign-in
+        // failed on its own default folder. Repaired before the leaf is
+        // read, exactly like the leaf below.
+        if let Some(parent) = dir.parent() {
+            repair_account_parent(parent);
+        }
         secure_account_dir_in(&dir);
     }
 }
 
+/// Create `dir` and every missing folder above it owner-only (0700), so a
+/// new chain is never group-writable whatever the umask says.
+///
+/// `create_dir_all` applies the umask, and a seat with umask 0002 got
+/// `~/.config/unofficial-muse-for-linux` at 0775 -- a folder the bridge
+/// refuses -- because this app now creates the chain before sign-in runs;
+/// the login helper used to create it 0700 itself, so nothing noticed.
+/// `DirBuilder::mode` is masked by the umask too, but 0700 carries no
+/// group or other bits, so the folder made here is owner-only on every
+/// seat. A component that already exists is left exactly as it is.
+fn create_private_dir(dir: &Path) {
+    if !dir.is_absolute() {
+        return;
+    }
+    let mut path = std::path::PathBuf::new();
+    for component in dir.components() {
+        match component {
+            std::path::Component::RootDir => path.push(std::path::MAIN_SEPARATOR_STR),
+            std::path::Component::Normal(name) => {
+                path.push(name);
+                if path.is_dir() {
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = std::fs::DirBuilder::new();
+                    builder.mode(0o700);
+                    let _ = builder.create(&path);
+                }
+                #[cfg(not(unix))]
+                let _ = std::fs::create_dir(&path);
+            }
+            // A relative path or `..` is not a chain this app creates.
+            _ => return,
+        }
+    }
+}
+
+/// Repair the app's own folder above the account when it is group- or
+/// other-writable: under umask 0002 a new chain was group-writable, and
+/// the bridge refuses every operation in such a folder. Only a real folder
+/// this user owns is touched -- never a symlink, never someone else's
+/// folder, and never one that is already private.
+pub(crate) fn repair_account_parent(parent: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let Ok(metadata) = std::fs::symlink_metadata(parent) else {
+            return;
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != libc_geteuid()
+            || metadata.mode() & 0o022 == 0
+        {
+            return;
+        }
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = parent;
+}
+
 pub(crate) fn secure_account_dir_in(dir: &Path) {
-    let _ = std::fs::create_dir_all(dir);
+    create_private_dir(dir);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -232,9 +308,12 @@ pub(crate) fn secure_account_dir_in(dir: &Path) {
 }
 
 /// Persist the link atomically (temp file + rename, mode 0600) into `dir`,
-/// creating the directory private (0700) when missing.
+/// creating it and every missing folder above it private (0700).
 pub fn save_saved_connection_in(dir: &Path, connection: &SavedConnection) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|_| "could not create config directory")?;
+    create_private_dir(dir);
+    if !dir.is_dir() {
+        return Err("could not create config directory".to_owned());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1576,6 +1655,65 @@ mod tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&root, &link).expect("symlink");
         assert!(!folder_is_private(&link));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_apps_own_chain_is_created_private_and_its_parent_repaired() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+        // A missing chain is made private from the first folder down: a seat
+        // with umask 0002 must not get a folder the bridge refuses.
+        let root = unique_root("own-chain");
+        std::fs::create_dir_all(&root).expect("parent");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let dir = root.join("unofficial-muse-for-linux/account");
+        secure_account_dir_in(&dir);
+        assert!(dir.is_dir(), "the chain is created");
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(
+            mode(dir.parent().expect("parent")),
+            0o700,
+            "the folder above the account is private too"
+        );
+        assert!(
+            folder_is_private(&dir),
+            "the app's own folder passes the rule"
+        );
+        std::fs::remove_dir_all(&root).ok();
+
+        // A chain an older install left at 0775 under umask 0002: the app's
+        // own parent is repaired, so the default folder is usable again.
+        let root = unique_root("own-parent");
+        std::fs::create_dir_all(&root).expect("parent");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let parent = root.join("unofficial-muse-for-linux");
+        let dir = parent.join("account");
+        std::fs::create_dir_all(&dir).expect("chain");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).expect("mode");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        assert!(
+            !folder_is_private(&dir),
+            "a group-writable folder above the account is refused"
+        );
+        repair_account_parent(&parent);
+        assert_eq!(mode(&parent), 0o700);
+        assert!(
+            folder_is_private(&dir),
+            "the app's own folder passes the rule after the repair"
+        );
+        // A folder that is already private is left alone, and so is the one
+        // above it: only a group- or other-writable folder is repaired.
+        let above = root.join("repaired-parent");
+        std::fs::create_dir_all(&above).expect("parent");
+        std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        repair_account_parent(&above);
+        assert_eq!(
+            mode(&above),
+            0o755,
+            "an already-private folder is untouched"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
