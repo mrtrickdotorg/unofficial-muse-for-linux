@@ -134,36 +134,132 @@ fn libc_geteuid() -> u32 {
 /// sentence that says what to fix rather than a link that loads nothing.
 #[cfg(unix)]
 pub fn folder_is_private(path: &Path) -> bool {
+    unsafe_folder_part(path).is_none()
+}
+
+/// The first part of `path` the bridge's folder rule refuses, with the
+/// folder's own path and mode. None when every part passes.
+///
+/// The walk stops at the part that fails, because that is the folder
+/// somebody has to fix: a group-writable `~/.config` on the way is
+/// reported as itself, with its own mode, and never as the account folder
+/// inside it -- the app repairs its own folder and must not repair one
+/// above it. The reasons are the bridge's own `insecure_config` details,
+/// so this sentence and the bridge's line name the same fault.
+#[cfg(unix)]
+pub(crate) fn unsafe_folder_part(path: &Path) -> Option<UnsafeFolder> {
     use std::os::unix::fs::MetadataExt;
     if !path.is_absolute() {
-        return false;
+        return None;
     }
     let uid = libc_geteuid();
-    let mut current = std::path::PathBuf::from("/");
+    let mut names: Vec<&std::ffi::OsStr> = Vec::new();
     for component in path.components() {
         match component {
             std::path::Component::RootDir => continue,
-            std::path::Component::Normal(name) => current.push(name),
-            _ => return false,
-        }
-        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
-            return false;
-        };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return false;
-        }
-        if metadata.uid() != 0 && metadata.uid() != uid {
-            return false;
-        }
-        let sticky_root = metadata.uid() == 0 && metadata.mode() & 0o1000 != 0;
-        if metadata.mode() & 0o022 != 0 && !sticky_root {
-            return false;
+            std::path::Component::Normal(name) => names.push(name),
+            // A relative path or `..` is refused by the caller's own checks.
+            _ => return None,
         }
     }
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    metadata.uid() == uid && metadata.mode() & 0o077 == 0
+    let mut current = std::path::PathBuf::from("/");
+    for (index, name) in names.iter().enumerate() {
+        current.push(name);
+        let last = index + 1 == names.len();
+        let part = |mode: u32, reason: FolderRefusal| UnsafeFolder {
+            path: current.clone(),
+            mode: mode & 0o777,
+            last,
+            reason,
+        };
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return Some(part(0, FolderRefusal::Missing));
+        };
+        let mode = metadata.mode();
+        if metadata.file_type().is_symlink() {
+            return Some(part(mode, FolderRefusal::Symlink));
+        }
+        if !metadata.is_dir() {
+            return Some(part(mode, FolderRefusal::NotAFolder));
+        }
+        if last {
+            if metadata.uid() != uid {
+                return Some(part(mode, FolderRefusal::NotYours));
+            }
+            if mode & 0o077 != 0 {
+                return Some(part(mode, FolderRefusal::NotOwnerOnly));
+            }
+            continue;
+        }
+        if metadata.uid() != 0 && metadata.uid() != uid {
+            return Some(part(mode, FolderRefusal::Owner));
+        }
+        let sticky_root = metadata.uid() == 0 && mode & 0o1000 != 0;
+        if mode & 0o022 != 0 && !sticky_root {
+            return Some(part(mode, FolderRefusal::Writable));
+        }
+    }
+    None
+}
+
+/// One part of a session folder the bridge's rule refuses: where the walk
+/// stopped, that folder's mode, whether it is the session folder itself,
+/// and why.
+pub(crate) struct UnsafeFolder {
+    pub path: PathBuf,
+    pub mode: u32,
+    /// The session folder itself, rather than a folder above it. Only the
+    /// session folder can be replaced by choosing another one, so the
+    /// sentence's advice turns on this.
+    pub last: bool,
+    pub reason: FolderRefusal,
+}
+
+/// Why the rule refuses that part, in the bridge's own words.
+pub(crate) enum FolderRefusal {
+    /// Nothing at that path yet. Saving a link creates it privately, so
+    /// only a saved link treats this as a refusal.
+    Missing,
+    Symlink,
+    NotAFolder,
+    /// A folder above the session folder owned by another user.
+    Owner,
+    /// A folder above the session folder that others may write to.
+    Writable,
+    /// The session folder itself owned by another user.
+    NotYours,
+    /// The session folder itself readable or writable by others.
+    NotOwnerOnly,
+}
+
+impl UnsafeFolder {
+    /// The mode as the bridge prints it, or None when there is no folder to
+    /// read a mode from.
+    pub(crate) fn mode_text(&self) -> Option<String> {
+        (!matches!(self.reason, FolderRefusal::Missing)).then(|| format!("{:04o}", self.mode))
+    }
+
+    /// No folder at that path yet: sign-in creates it privately, so only a
+    /// saved link treats it as a refusal.
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self.reason, FolderRefusal::Missing)
+    }
+}
+
+impl FolderRefusal {
+    /// The bridge's own wording for this fault, so the app's sentence and
+    /// the bridge's `insecure_config` line name it the same way.
+    pub(crate) fn text(&self) -> &'static str {
+        match self {
+            FolderRefusal::Missing => "the folder is not there",
+            FolderRefusal::Symlink => "a symlink is refused here",
+            FolderRefusal::NotAFolder => "that is a file, not a folder",
+            FolderRefusal::Owner => "the folder must be owned by you or root",
+            FolderRefusal::Writable => "group or other write is refused",
+            FolderRefusal::NotYours => "the folder must be owned by you",
+            FolderRefusal::NotOwnerOnly => "owner-only 0700 is required",
+        }
+    }
 }
 
 /// True when the saved link's cookie jar in `dir` is private or absent, on
@@ -185,6 +281,11 @@ pub fn cookie_jar_is_private(dir: &Path) -> bool {
 #[cfg(not(unix))]
 pub fn folder_is_private(_path: &Path) -> bool {
     true
+}
+
+#[cfg(not(unix))]
+pub(crate) fn unsafe_folder_part(_path: &Path) -> Option<UnsafeFolder> {
+    None
 }
 
 #[cfg(not(unix))]
@@ -691,30 +792,40 @@ pub(crate) fn launch_saved_link_in(dir: &Path) -> Option<SavedConnection> {
 pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
     let link = load_saved_connection_in(dir);
     match link {
-        Some(link) if !folder_is_private(&link.config_dir) => {
-            eprintln!(
-                "muse: the saved session folder {} is not private; treating the link as unusable",
-                link.config_dir.display()
-            );
-            note_unsafe_saved_link(Some(UnsafeSavedLink::Folder(link.config_dir)));
-            None
-        }
-        Some(link) if !cookie_jar_is_private(&link.config_dir) => {
-            // A private custom folder can still hold a jar the bridge
-            // refuses at connect, so the launch refuses the link here
-            // rather than loading it and failing later.
-            let jar = link.config_dir.join("cookies.txt");
-            eprintln!(
-                "muse: the saved session's cookie jar {} is not private; treating the link as unusable",
-                jar.display()
-            );
-            note_unsafe_saved_link(Some(UnsafeSavedLink::CookieJar(jar)));
-            None
-        }
-        Some(link) => {
-            note_unsafe_saved_link(None);
-            Some(link)
-        }
+        // The log names the component the rule stopped at, with that
+        // folder's own path and mode: a group-writable `~/.config` on the
+        // way is that folder, not the account folder inside it -- which the
+        // launch repaired and a folder above it the app must not repair.
+        Some(link) => match unsafe_folder_part(&link.config_dir) {
+            Some(part) => {
+                eprintln!(
+                    "muse: the saved session folder is refused at {}: {}; treating the link as unusable",
+                    match part.mode_text() {
+                        Some(mode) => format!("{mode} {}", part.path.display()),
+                        None => part.path.display().to_string(),
+                    },
+                    part.reason.text()
+                );
+                note_unsafe_saved_link(Some(UnsafeSavedLink::Folder(part)));
+                None
+            }
+            None if !cookie_jar_is_private(&link.config_dir) => {
+                // A private custom folder can still hold a jar the bridge
+                // refuses at connect, so the launch refuses the link here
+                // rather than loading it and failing later.
+                let jar = link.config_dir.join("cookies.txt");
+                eprintln!(
+                    "muse: the saved session's cookie jar {} is not private; treating the link as unusable",
+                    jar.display()
+                );
+                note_unsafe_saved_link(Some(UnsafeSavedLink::CookieJar(jar)));
+                None
+            }
+            None => {
+                note_unsafe_saved_link(None);
+                Some(link)
+            }
+        },
         None => {
             note_unsafe_saved_link(None);
             None
@@ -726,7 +837,7 @@ pub(crate) fn load_saved_link_in(dir: &Path) -> Option<SavedConnection> {
 /// session folder itself, or the cookie jar inside it. Both are remembered
 /// the same way, so neither can leave the app on a "Sign in" drawer.
 enum UnsafeSavedLink {
-    Folder(PathBuf),
+    Folder(UnsafeFolder),
     CookieJar(PathBuf),
 }
 
@@ -739,11 +850,12 @@ fn note_unsafe_saved_link(part: Option<UnsafeSavedLink>) {
     UNSAFE_SAVED_LINK.with(|slot| *slot.borrow_mut() = part);
 }
 
-/// The folder of the saved link the launch skipped because it is not private.
-/// None when the launch skipped the link over its cookie jar instead.
+/// The path of the saved link's folder the launch refused -- the session
+/// folder itself or a folder above it. None when the launch skipped the
+/// link over its cookie jar instead.
 pub fn unsafe_saved_folder() -> Option<PathBuf> {
     UNSAFE_SAVED_LINK.with(|slot| match slot.borrow().as_ref() {
-        Some(UnsafeSavedLink::Folder(folder)) => Some(folder.clone()),
+        Some(UnsafeSavedLink::Folder(part)) => Some(part.path.clone()),
         _ => None,
     })
 }
@@ -764,15 +876,29 @@ pub fn clear_unsafe_saved_link() {
     note_unsafe_saved_link(None);
 }
 
-/// One sentence for a session folder that is not private. The launch's
-/// notice and sign-in's refusal both say these words, so a link is not
-/// refused with one sentence and then explained with another.
-pub fn unsafe_folder_sentence(folder: &Path) -> String {
+/// One sentence for a session folder the bridge's rule refuses: the part
+/// the walk stopped at, with that folder's own path and mode and the
+/// bridge's own reason, so a group-writable `~/.config` is named as itself
+/// and not as the account folder inside it. The launch's notice and
+/// sign-in's refusal both say these words, so a link is not refused with
+/// one sentence and then explained with another.
+pub fn unsafe_folder_sentence(part: &UnsafeFolder) -> String {
+    let place = match part.mode_text() {
+        Some(mode) => format!("{mode} {}", part.path.display()),
+        None => part.path.display().to_string(),
+    };
+    let advice = if part.last {
+        "Pick a new empty folder -- the app's own folder already qualifies -- or make this \
+folder owner-only (0700, no group or other access, and no symlinks) if it holds \
+nothing else."
+    } else {
+        "This is a folder above the session folder, and the app never repairs one of \
+those: make it yours and not group- or other-writable yourself (no symlinks), then \
+sign in again or restart -- or pick a folder under one that already qualifies."
+    };
     format!(
-        "The saved session folder {} is not private, so the app opened sign-in instead: \
-make that folder owner-only (0700, no group or other access, and no symlinks) and \
-restart, or sign in again to use the app's own folder.",
-        folder.display()
+        "The session folder cannot be used -- {place}: {}. {advice}",
+        part.reason.text()
     )
 }
 
@@ -794,7 +920,7 @@ and restart, or sign in again to use the app's own folder.",
 pub fn unsafe_saved_sentence() -> Option<String> {
     UNSAFE_SAVED_LINK.with(|slot| {
         slot.borrow().as_ref().map(|part| match part {
-            UnsafeSavedLink::Folder(folder) => unsafe_folder_sentence(folder),
+            UnsafeSavedLink::Folder(part) => unsafe_folder_sentence(part),
             UnsafeSavedLink::CookieJar(jar) => unsafe_jar_sentence(jar),
         })
     })
@@ -1297,6 +1423,60 @@ mod tests {
             session.connect_error.as_deref(),
             Some("The account bridge exceeded its time limit.")
         );
+    }
+
+    #[test]
+    fn a_folder_above_the_session_folder_is_the_one_the_launch_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+        // `~/.config`'s role: a group-writable folder above the session
+        // folder, which the app must not repair. The launch names that
+        // folder and its mode, not the private session folder inside it.
+        let root = unique_root("above-named");
+        let above = root.join("config");
+        std::fs::create_dir_all(&above).expect("above");
+        std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o775)).expect("mode");
+        let folder = above.join("unofficial-muse-for-linux/account");
+        std::fs::create_dir_all(&folder).expect("folder");
+        for path in [&folder, folder.parent().expect("own folder")] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let link = SavedConnection {
+            python: PathBuf::from("/usr/bin/python3"),
+            config_dir: folder.clone(),
+            consent: true,
+        };
+        save_saved_connection_in(&root, &link).expect("save");
+        assert!(
+            launch_saved_link_in(&root).is_none(),
+            "the launch refuses it"
+        );
+        assert_eq!(
+            unsafe_saved_folder(),
+            Some(above.clone()),
+            "the folder above is the one named"
+        );
+        let sentence = unsafe_saved_sentence().expect("the launch names it");
+        assert!(
+            sentence.contains(&above.display().to_string()),
+            "the sentence names the folder above: {sentence}"
+        );
+        assert!(sentence.contains("0775"), "and the mode it saw: {sentence}");
+        assert!(
+            sentence.contains("group or other write"),
+            "and why it is refused: {sentence}"
+        );
+        assert!(
+            !sentence.contains(&folder.display().to_string()),
+            "not the private session folder inside it: {sentence}"
+        );
+        assert_eq!(
+            mode(&above),
+            0o775,
+            "the app never repairs a folder above its own"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

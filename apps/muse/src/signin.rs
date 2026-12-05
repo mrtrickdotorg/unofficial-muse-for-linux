@@ -13,18 +13,9 @@ use std::path::Path;
 use adw::prelude::*;
 
 use super::session::{
-    SavedConnection, account_dir, cookie_jar_is_private, effective_config_dir, folder_is_private,
-    save_saved_connection_in, unsafe_jar_sentence,
+    SavedConnection, account_dir, cookie_jar_is_private, effective_config_dir,
+    save_saved_connection_in, unsafe_folder_part, unsafe_folder_sentence, unsafe_jar_sentence,
 };
-
-/// A folder the bridge refuses as unsafe is refused here, before a link is
-/// saved: otherwise the link loads nothing, the drawer says "Sign in", and
-/// Settings shows only the bridge's own sentence. The app's own folder already
-/// qualifies, and the folder sheet makes a new one private.
-const UNSAFE_FOLDER: &str = "The session folder must be yours alone: owner-only \
-(no group or other access) and no symlinks. Pick a new empty folder -- the \
-app's own folder already qualifies -- or make this folder owner-only if it \
-holds nothing else.";
 use crate::ANSWER_POLL;
 
 /// Validate a link the reader typed. Returns the normalized link: the
@@ -64,8 +55,11 @@ pub fn validate_link(
     // The bridge's rule, asked before the link is saved. A folder the app's own
     // sign-in created is already 0700, and the sheet's Create press makes a new
     // one private; an existing folder a person picked must already qualify.
-    if folder.exists() && !folder_is_private(&folder) {
-        return Err(UNSAFE_FOLDER.to_owned());
+    if let Some(part) = unsafe_folder_part(&folder).filter(|part| !part.is_missing()) {
+        // The sentence names the part that failed, which can be a folder
+        // above the one picked -- a group-writable `~/.config`, for one --
+        // rather than the session folder inside it.
+        return Err(unsafe_folder_sentence(&part));
     }
     // The bridge's other rule, asked at the same point: a private folder can
     // still hold a cookie jar the bridge refuses at connect, and a link saved
@@ -397,5 +391,41 @@ mod tests {
             .expect("the private jar no longer refuses the link");
         assert_eq!(link.config_dir, folder);
         std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_folder_above_the_session_folder_is_the_one_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(root) = private_custom_folder("above") else {
+            return;
+        };
+        let above = root.join("config");
+        std::fs::create_dir_all(&above).expect("above");
+        std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o775)).expect("mode");
+        let folder = above.join("account");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+            .expect("folder mode");
+        let refusal = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect_err("the form refuses the folder above");
+        assert!(
+            refusal.contains(&above.display().to_string()),
+            "the sentence names the folder above: {refusal}"
+        );
+        assert!(refusal.contains("0775"), "and the mode it saw: {refusal}");
+        assert!(
+            !refusal.contains(&folder.display().to_string()),
+            "not the private session folder inside it: {refusal}"
+        );
+        // The form never repairs a folder above the session folder: the
+        // person has to make it group/other-unwritable.
+        let mode = std::fs::metadata(&above)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o775);
+        std::fs::remove_dir_all(&root).ok();
     }
 }
