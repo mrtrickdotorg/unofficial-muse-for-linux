@@ -214,8 +214,8 @@ impl SignIn {
                     });
                     let _ = done_tx.send(saved);
                 });
-                // The answer is looked at on the windows' cadence, not on every
-                // idle: an idle source that keeps asking would spin a core.
+                // Read on the windows' cadence: an idle source would spin a
+                // core.
                 gtk4::glib::timeout_add_local(ANSWER_POLL, {
                     let browser_btn = browser_btn.clone();
                     let cancel_btn = cancel_btn.clone();

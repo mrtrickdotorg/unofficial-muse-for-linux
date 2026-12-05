@@ -105,8 +105,7 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
         let _ = done_tx.send(saved);
     });
     let linked = on_linked.clone();
-    // The answer is looked at on the windows' cadence, not on every idle:
-    // an idle source that keeps asking would spin a core.
+    // Read on the windows' cadence: an idle source would spin a core.
     gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,

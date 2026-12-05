@@ -2213,9 +2213,7 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
             {
                 // The probe runs off the main thread and only its line crosses
                 // back: a widget is not `Send`, so the poll that paints it is
-                // created here, the way the chat's own dispatch does. Its
-                // answer is looked at on the windows' cadence, not every idle.
-
+                // created here, the way the chat's own dispatch does.
                 let (tx, rx) = std::sync::mpsc::channel::<String>();
                 std::thread::spawn(move || {
                     // The harness owns the providers, so it owns the probe: the
@@ -10134,8 +10132,7 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    // The check is looked at on the windows' cadence, not on every idle:
-    // an idle source that keeps asking would spin a core for the wait.
+    // Read on the windows' cadence: an idle source would spin a core here.
     gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         if started.elapsed() > CHECK_DEADLINE {
             {
@@ -10259,8 +10256,7 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
         });
         let ctx = ctx.clone();
         let page_owned = page.cloned();
-        // The answer is looked at on the windows' cadence, not on every
-        // idle: an idle source that keeps asking would spin a core.
+        // Read on the windows' cadence: an idle source would spin a core.
         gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             let answer = match done_rx.try_recv() {
                 Ok(answer) => answer,
@@ -10307,8 +10303,7 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    // The answer is looked at on the windows' cadence, not on every idle:
-    // an idle source that keeps asking would spin a core.
+    // Read on the windows' cadence: an idle source would spin a core.
     gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
