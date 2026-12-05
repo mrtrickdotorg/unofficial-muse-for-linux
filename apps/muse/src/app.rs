@@ -3049,15 +3049,17 @@ impl Chat {
                 // -- it would leave the drawer saying "Sign in" and the page's
                 // header blank over a real conversation.
                 let snapshot = answer.as_ref().ok().cloned();
-                // The failure's typed code is what a log can name: a connect
-                // the bridge refused (`auth_required`, `insecure_config`) is
-                // otherwise indistinguishable from one that never answered.
-                let failure = answer.as_ref().err().map(|error| error.code);
+                // The failure's own sentence, including the bridge's detail:
+                // a refused configuration path and mode, or `auth_required`,
+                // is otherwise indistinguishable from a connect that never
+                // answered.
+                let failure = answer.as_ref().err().map(|error| error.to_string());
                 let settled = chat.session.borrow_mut().finish_connect(&ticket, answer);
                 eprintln!(
-                    "muse: the saved link's connect settled={settled} account={:?} threads={} failure={failure:?}",
+                    "muse: the saved link's connect settled={settled} account={:?} threads={} failure={:?}",
                     chat.session_name(),
-                    chat.threads().len()
+                    chat.threads().len(),
+                    failure.as_deref().unwrap_or("")
                 );
                 if let (true, Some(snapshot)) = (settled, snapshot) {
                     chat.land_account(snapshot, true);

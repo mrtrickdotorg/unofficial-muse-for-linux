@@ -1590,9 +1590,12 @@ pub enum ErrorCode {
 pub struct AccountError {
     pub code: ErrorCode,
     pub uncertain: bool,
-    /// Local-only context, such as the interpreter that could not be started.
-    /// The bridge never sends this, so a returned `bridge_unavailable` keeps it
-    /// empty while a failed spawn fills it: the two causes stay distinguishable.
+    /// Context for a failure: the interpreter that could not be started, or the
+    /// configuration path and mode the bridge refused (`0755 /path: owner-only
+    /// 0700 is required`, prefixed with the session folder). The bridge sends
+    /// only paths and modes -- never file contents, cookies or credentials --
+    /// and this rides beside the fixed sentence in Display, so a refused session
+    /// names which path is actually unsafe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }

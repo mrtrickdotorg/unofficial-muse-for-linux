@@ -2698,6 +2698,31 @@ class BridgeTests(unittest.TestCase):
                 result = bridge.handle_request({"op": "connect", "config_dir": str(chosen)},
                     client_factory=lambda _: self.fail("must not create network client"))
                 self.assertEqual(result["error"]["code"], "insecure_config")
+                # The refusal names the mode and path it saw, so a person can
+                # tell which path is actually unsafe instead of guessing.
+                detail = result["error"].get("detail", "")
+                self.assertTrue(detail.startswith("session folder "), detail)
+                if case == "directory_mode":
+                    self.assertIn("0755", detail)
+                    self.assertIn(str(directory), detail)
+                    self.assertIn("owner-only 0700", detail)
+                elif case == "cookie_mode":
+                    self.assertIn("0644", detail)
+                    self.assertIn(str(jar), detail)
+                    self.assertIn("private 0600", detail)
+                elif case == "config_mode":
+                    self.assertIn("0666", detail)
+                    self.assertIn(str(settings), detail)
+                    self.assertIn("group or other write", detail)
+                elif case == "cookie_symlink":
+                    self.assertIn("symlink", detail)
+                    self.assertIn(str(jar), detail)
+                elif case == "config_symlink":
+                    self.assertIn("symlink", detail)
+                    self.assertIn(str(settings), detail)
+                else:
+                    self.assertIn("symlink", detail)
+                    self.assertIn(str(chosen), detail)
 
     def test_missing_cookie_is_auth_required_and_does_not_create_files(self):
         import os, tempfile

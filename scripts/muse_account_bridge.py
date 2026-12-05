@@ -53,6 +53,20 @@ class BridgeFailure(Exception):
         super().__init__(self.code)
 
 
+def mode_text(mode):
+    return format(mode & 0o777, "04o")
+
+
+def insecure(detail):
+    """Refuse a configuration path, naming the mode and path it saw.
+
+    The detail is self-authored (a mode and a local path), bounded by
+    BridgeFailure, and never any file content or credential. The app shows
+    it so a refused session names the path that is actually unsafe.
+    """
+    raise BridgeFailure("insecure_config", detail=detail)
+
+
 def venv_built_for(prefix):
     """The Python version a venv was created with, from its pyvenv.cfg."""
     try:
@@ -557,16 +571,29 @@ def secure_directory(path):
         raise BridgeFailure("invalid_request")
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
+        current = Path("/")
         for part in path.parts[1:]:
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            current = current / part
+            try:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                raise
+            except OSError:
+                insecure("symlink {}: open without following a symlink is required".format(current))
             os.close(fd)
             fd = next_fd
             info = os.fstat(fd)
-            if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
-                raise BridgeFailure("insecure_config")
+            mode = mode_text(info.st_mode)
+            if info.st_uid not in (0, os.getuid()):
+                insecure("{} {}: the folder must be owned by you or root".format(mode, current))
+            if info.st_mode & 0o022:
+                insecure("{} {}: group or other write is refused".format(mode, current))
         info = os.fstat(fd)
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise BridgeFailure("insecure_config")
+        mode = mode_text(info.st_mode)
+        if info.st_uid != os.getuid():
+            insecure("{} {}: the folder must be owned by you".format(mode, path))
+        if info.st_mode & 0o077:
+            insecure("{} {}: owner-only 0700 is required".format(mode, path))
         result, fd = fd, None
         return result
     finally:
@@ -574,15 +601,29 @@ def secure_directory(path):
             os.close(fd)
 
 
-def secure_file(directory_fd, name, private):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+def secure_file(directory_fd, name, private, path=None):
+    label = str(path) if path is not None else name
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        insecure("read {}: open without following a symlink is required".format(label))
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_nlink != 1 or info.st_mode & (0o077 if private else 0o022)):
-            raise BridgeFailure("insecure_config")
+        mode = mode_text(info.st_mode)
+        if not stat.S_ISREG(info.st_mode):
+            insecure("{} {}: a regular file is required".format(mode, label))
+        if info.st_uid != os.getuid():
+            insecure("{} {}: owned by uid {}, not you".format(mode, label, info.st_uid))
+        if info.st_nlink != 1:
+            insecure("{} {}: {} hard links; one is required".format(mode, label, info.st_nlink))
+        if info.st_mode & (0o077 if private else 0o022):
+            if private:
+                insecure("{} {}: private 0600 is required".format(mode, label))
+            insecure("{} {}: group or other write is refused".format(mode, label))
         if info.st_size > MAX_REQUEST:
-            raise BridgeFailure("insecure_config")
+            insecure("size {}: the file is larger than the 1 MiB limit".format(label))
         result, fd = fd, None
         return result
     finally:
@@ -590,7 +631,7 @@ def secure_file(directory_fd, name, private):
             os.close(fd)
 
 
-def compatible_cookie_descriptor(source_fd):
+def compatible_cookie_descriptor(source_fd, path=None):
     """Adapt HttpOnly Netscape rows in memory, never modifying the user's jar.
 
     The installed loader skips all # comments, including Netscape's HttpOnly
@@ -599,7 +640,8 @@ def compatible_cookie_descriptor(source_fd):
     """
     data = os.pread(source_fd, MAX_REQUEST + 1, 0)
     if len(data) > MAX_REQUEST:
-        raise BridgeFailure("insecure_config")
+        insecure("size {}: the session jar is larger than the 1 MiB limit".format(
+            path if path is not None else "session jar"))
     data = b"".join(line[len(b"#HttpOnly_"):] if line.startswith(b"#HttpOnly_") else line
                     for line in data.splitlines(keepends=True))
     fd = os.memfd_create("muse-account-session", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
@@ -635,7 +677,8 @@ def secure_config(config_dir):
         directory_fd = secure_directory(config_dir)
         settings = {}
         try:
-            settings_fd = secure_file(directory_fd, "config.json", private=False)
+            settings_fd = secure_file(directory_fd, "config.json", private=False,
+                path=config_dir / "config.json")
         except FileNotFoundError:
             settings_fd = None
         if settings_fd is not None:
@@ -650,17 +693,23 @@ def secure_config(config_dir):
         if not cookie_path.is_absolute():
             cookie_path = config_dir / cookie_path
         cookie_dir_fd = secure_directory(cookie_path.parent)
-        source_fd = secure_file(cookie_dir_fd, cookie_path.name, private=True)
-        cookie_fd = compatible_cookie_descriptor(source_fd)
+        source_fd = secure_file(cookie_dir_fd, cookie_path.name, private=True, path=cookie_path)
+        cookie_fd = compatible_cookie_descriptor(source_fd, cookie_path)
         config = {"cookies_file": f"/proc/self/fd/{cookie_fd}",
                   "node_id": required_text(settings.get("node_id")) or secrets.token_hex(8)}
         if settings.get("vm_id"):
             config["vm_id"] = required_text(settings["vm_id"])
         yield config
+    except BridgeFailure as failure:
+        if failure.code == "insecure_config":
+            prefix = "session folder {}".format(config_dir)
+            failure.detail = (prefix + ("; " + failure.detail if failure.detail else ""))[:300]
+        raise
     except FileNotFoundError:
         raise BridgeFailure("auth_required") from None
     except (OSError, UnicodeError):
-        raise BridgeFailure("insecure_config") from None
+        raise BridgeFailure("insecure_config", detail="session folder {}: could not be read "
+            "safely".format(config_dir)) from None
     except (ValueError, TypeError):
         raise BridgeFailure("invalid_request") from None
     finally:
