@@ -13,7 +13,8 @@ use std::path::Path;
 use adw::prelude::*;
 
 use super::session::{
-    SavedConnection, account_dir, effective_config_dir, folder_is_private, save_saved_connection_in,
+    SavedConnection, account_dir, cookie_jar_is_private, effective_config_dir, folder_is_private,
+    save_saved_connection_in, unsafe_jar_sentence,
 };
 
 /// A folder the bridge refuses as unsafe is refused here, before a link is
@@ -27,38 +28,50 @@ holds nothing else.";
 use crate::ANSWER_POLL;
 
 /// Validate a link the reader typed. Returns the normalized link: the
-/// session folder relocated out of fragile roots when needed.
+/// session folder relocated out of fragile roots when needed. A folder or
+/// cookie jar the bridge would refuse is refused here, before the save,
+/// with the sentence that says which part to make private.
 pub fn validate_link(
     python: &str,
     config_dir: &str,
     consent: bool,
-) -> Result<SavedConnection, &'static str> {
+) -> Result<SavedConnection, String> {
     if !consent {
-        return Err("Tick the consent box: the app may only use the session you approve.");
+        return Err(
+            "Tick the consent box: the app may only use the session you approve.".to_owned(),
+        );
     }
     if python.is_empty() || python.len() > 4096 || python.contains('\0') {
-        return Err("Enter the Python interpreter path.");
+        return Err("Enter the Python interpreter path.".to_owned());
     }
     let python_path = Path::new(python);
     if !python_path.is_absolute() {
-        return Err("The interpreter path must be absolute.");
+        return Err("The interpreter path must be absolute.".to_owned());
     }
     if !python_path.is_file() {
-        return Err("No interpreter at that path. Enter the Python the bridge setup printed.");
+        return Err(
+            "No interpreter at that path. Enter the Python the bridge setup printed.".to_owned(),
+        );
     }
     if config_dir.is_empty() || config_dir.len() > 4096 || config_dir.contains('\0') {
-        return Err("Enter a session folder.");
+        return Err("Enter a session folder.".to_owned());
     }
     let config_path = Path::new(config_dir);
     if !config_path.is_absolute() {
-        return Err("The session folder path must be absolute.");
+        return Err("The session folder path must be absolute.".to_owned());
     }
     let folder = effective_config_dir(python_path, config_path, true);
     // The bridge's rule, asked before the link is saved. A folder the app's own
     // sign-in created is already 0700, and the sheet's Create press makes a new
     // one private; an existing folder a person picked must already qualify.
     if folder.exists() && !folder_is_private(&folder) {
-        return Err(UNSAFE_FOLDER);
+        return Err(UNSAFE_FOLDER.to_owned());
+    }
+    // The bridge's other rule, asked at the same point: a private folder can
+    // still hold a cookie jar the bridge refuses at connect, and a link saved
+    // with one would load nothing until the next launch skipped it.
+    if !cookie_jar_is_private(&folder) {
+        return Err(unsafe_jar_sentence(&folder.join("cookies.txt")));
     }
     Ok(SavedConnection {
         python: python_path.to_owned(),
@@ -288,7 +301,7 @@ impl SignIn {
                         Err(message) => error_label.set_text(&message),
                     }
                 }
-                Err(message) => error_label.set_text(message),
+                Err(message) => error_label.set_text(&message),
             }
         });
         form
@@ -331,5 +344,58 @@ mod tests {
             validate_link(&interpreter, "/home/test/.config/muse", true).expect("valid link");
         assert!(link.consent);
         assert_eq!(link.python, std::path::PathBuf::from(&interpreter));
+    }
+
+    /// A fresh private session folder outside the temp/cache roots, which
+    /// sign-in relocates into the app's own folder: the test's custom folder
+    /// has to stay where it put it for the jar beside it to be the one read.
+    #[cfg(unix)]
+    fn private_custom_folder(tag: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+        if !home.is_absolute()
+            || crate::session::is_fragile_session_dir(&home, &crate::session::fragile_roots())
+        {
+            return None;
+        }
+        let folder = home.join(format!(
+            "muse-signin-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).ok()?;
+        Some(folder)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_private_folder_whose_cookie_jar_is_not_private_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(folder) = private_custom_folder("jar") else {
+            return;
+        };
+        let jar = folder.join("cookies.txt");
+        std::fs::write(&jar, "jar").expect("jar");
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o644)).expect("jar mode");
+        let refusal = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect_err("the form refuses the jar the bridge would refuse");
+        assert!(
+            refusal.contains(&jar.display().to_string()),
+            "the sentence names the jar to fix: {refusal}"
+        );
+        assert!(
+            refusal.contains("0600"),
+            "the sentence says which mode the jar needs: {refusal}"
+        );
+        // The form never repairs a custom folder's jar; once the person
+        // makes it private, the same link validates.
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o600)).expect("jar mode");
+        let link = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect("the private jar no longer refuses the link");
+        assert_eq!(link.config_dir, folder);
+        std::fs::remove_dir_all(&folder).ok();
     }
 }

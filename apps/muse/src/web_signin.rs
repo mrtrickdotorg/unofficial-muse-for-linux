@@ -53,8 +53,7 @@ pub(crate) fn routes(on_linked: impl Fn() + 'static) -> WebSigninPress {
 /// own writer, and only then call the app's next step.
 fn connect(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> {
     remember(press);
-    let link = super::signin::validate_link(&press.python, &press.folder, press.consent)
-        .map_err(str::to_owned)?;
+    let link = super::signin::validate_link(&press.python, &press.folder, press.consent)?;
     let Some(dir) = super::session::account_dir() else {
         return refuse("No config home to save the link into.");
     };

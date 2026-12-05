@@ -685,24 +685,38 @@ pub fn clear_unsafe_saved_link() {
     note_unsafe_saved_link(None);
 }
 
+/// One sentence for a session folder that is not private. The launch's
+/// notice and sign-in's refusal both say these words, so a link is not
+/// refused with one sentence and then explained with another.
+pub fn unsafe_folder_sentence(folder: &Path) -> String {
+    format!(
+        "The saved session folder {} is not private, so the app opened sign-in instead: \
+make that folder owner-only (0700, no group or other access, and no symlinks) and \
+restart, or sign in again to use the app's own folder.",
+        folder.display()
+    )
+}
+
+/// One sentence for a saved link's cookie jar that is not private, shared
+/// the same way: the launch skips the link over it, and sign-in refuses to
+/// save one that would be skipped.
+pub fn unsafe_jar_sentence(jar: &Path) -> String {
+    format!(
+        "The saved session's cookie jar {} is not private, so the app opened sign-in \
+instead: make that file owner-only (0600, no group or other access, and no symlinks) \
+and restart, or sign in again to use the app's own folder.",
+        jar.display()
+    )
+}
+
 /// One sentence for both sign-in surfaces, so the native form and the page
 /// cannot say different words: the part the launch skipped, and how to make
 /// it usable. None when the launch used the saved link.
 pub fn unsafe_saved_sentence() -> Option<String> {
     UNSAFE_SAVED_LINK.with(|slot| {
         slot.borrow().as_ref().map(|part| match part {
-            UnsafeSavedLink::Folder(folder) => format!(
-                "The saved session folder {} is not private, so the app opened sign-in instead: \
-make that folder owner-only (0700, no group or other access, and no symlinks) and \
-restart, or sign in again to use the app's own folder.",
-                folder.display()
-            ),
-            UnsafeSavedLink::CookieJar(jar) => format!(
-                "The saved session's cookie jar {} is not private, so the app opened sign-in \
-instead: make that file owner-only (0600, no group or other access, and no symlinks) \
-and restart, or sign in again to use the app's own folder.",
-                jar.display()
-            ),
+            UnsafeSavedLink::Folder(folder) => unsafe_folder_sentence(folder),
+            UnsafeSavedLink::CookieJar(jar) => unsafe_jar_sentence(jar),
         })
     })
 }
