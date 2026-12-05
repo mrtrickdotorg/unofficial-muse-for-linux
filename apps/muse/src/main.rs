@@ -1154,6 +1154,10 @@ fn sign_out_route(
                 // chat panel besides the app's own.
                 signin_in_shell(&split);
                 web_shell::show_signin();
+                // Sign-out is not a launch, but it opens a sign-in surface
+                // too: without this line a report of no window after a
+                // sign-out could not say which one took over.
+                note_signin_surface("the shell window");
             } else {
                 // The drawer's GTK shell window has no sign-in page: it closes,
                 // and the native surface carries the link.
