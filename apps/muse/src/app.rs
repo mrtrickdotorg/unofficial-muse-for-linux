@@ -2874,7 +2874,11 @@ impl Chat {
         } else {
             None
         };
-        self.session.borrow_mut().account = Some(snapshot.clone());
+        {
+            let mut session = self.session.borrow_mut();
+            session.account = Some(snapshot.clone());
+            session.connect_error = None;
+        }
         self.adopt_listing(snapshot.threads);
         if open_newest {
             let opened = self.thread.borrow().clone();
@@ -2963,6 +2967,26 @@ impl Chat {
             .clone()
             .map(|account| account.threads)
             .unwrap_or_default()
+    }
+
+    /// The last connect's own failure sentence, while no account is loaded.
+    /// The drawers print this under History instead of an empty list, so a
+    /// launch that never read the account cannot look like a quiet one.
+    pub fn connect_failure(&self) -> Option<String> {
+        let session = self.session.borrow();
+        if session.account.is_none() {
+            session.connect_error.clone()
+        } else {
+            None
+        }
+    }
+
+    /// The drawer's sentence for a failed connect, written once so the
+    /// native History and the web History cannot word it differently.
+    pub fn connect_failure_sentence(&self) -> Option<String> {
+        self.connect_failure().map(|failure| {
+            format!("The saved link's connect failed, so History was not read: {failure}")
+        })
     }
 
     /// Switch the open thread: the held rows clear (they belong to the
@@ -4121,7 +4145,7 @@ impl Chat {
                 None => Err("The app window is gone.".to_owned()),
             }),
             history: std::rc::Rc::new(move || match history_weak.upgrade() {
-                Some(chat) => Ok(chat.web_history()),
+                Some(chat) => chat.web_history(),
                 None => Err("The app window is gone.".to_owned()),
             }),
             open_thread: std::rc::Rc::new(move |id: Option<&str>| {
@@ -4208,11 +4232,17 @@ impl Chat {
 
     /// The drawer's History rows, in the native sidebar's order: pinned first,
     /// then the listing, with the open thread marked.
-    fn web_history(&self) -> Vec<crate::pages::HistoryRow> {
+    fn web_history(&self) -> Result<Vec<crate::pages::HistoryRow>, String> {
+        // A connect that failed left no listing to show: an empty list would
+        // paint "No threads" for an account the bridge never read, so the
+        // drawer prints the connect's own sentence instead.
+        if let Some(failure) = self.connect_failure_sentence() {
+            return Err(failure);
+        }
         let mut threads = self.threads();
         threads.sort_by_key(|thread| std::cmp::Reverse(thread.pinned));
         let current = self.current_thread();
-        threads
+        Ok(threads
             .iter()
             .map(|thread| crate::pages::HistoryRow {
                 id: thread.session_id.clone(),
@@ -4220,7 +4250,7 @@ impl Chat {
                 current: current.as_deref() == Some(thread.session_id.as_str()),
                 primary: thread.is_primary,
             })
-            .collect()
+            .collect())
     }
 
     /// Open a thread from the drawer's History -- or, with no id, a fresh one.

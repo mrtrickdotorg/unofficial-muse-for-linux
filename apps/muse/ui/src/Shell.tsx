@@ -176,7 +176,10 @@ export function Shell() {
     if (snapshot.account) setAccount(snapshot.account);
     if (snapshot.history) {
       setHistory(snapshot.history);
-      setHistoryNote(null);
+      // An empty shell payload can be the paint from before a connect
+      // failed; it must not clear the failure's sentence with an empty
+      // listing. A successful empty read clears it through loadHistory.
+      if (snapshot.history.length > 0) setHistoryNote(null);
     }
   }, []);
 
@@ -430,9 +433,11 @@ export function Shell() {
             {historyNote ? null : "The app's thread listing has not been read in this window."}
           </p>
         ) : history.length === 0 ? (
-          <p className="note shell-history-note">
-            No threads in the listing yet.
-          </p>
+          historyNote ? null : (
+            <p className="note shell-history-note">
+              No threads in the listing yet.
+            </p>
+          )
         ) : (
           <div className="shell-history">
             {history.map((row) => (

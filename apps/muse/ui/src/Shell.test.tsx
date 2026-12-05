@@ -431,6 +431,33 @@ describe("the web shell", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("puts a failed connect above an empty History, not an empty account", async () => {
+    // A launch that read no listing can still paint an empty boot list: the
+    // connect's own sentence must replace the empty claim, or the drawer
+    // makes an unreadable account look like one that is simply quiet.
+    window.__MUSE_BOOT__ = shell({ history: [] });
+    installChannel((command) => {
+      if (command === "history.snapshot") {
+        return {
+          ok: false,
+          error:
+            "The saved link's connect failed, so History was not read: The account bridge exceeded its time limit.",
+        };
+      }
+      if (command === "shell.snapshot") {
+        return { ok: true, ...shell({ history: null }) };
+      }
+      return answer(command);
+    });
+
+    render(<Shell />);
+
+    expect(await screen.findByText(/connect failed/)).toBeInTheDocument();
+    expect(
+      screen.queryByText("No threads in the listing yet."),
+    ).not.toBeInTheDocument();
+  });
+
   it("adopts a later boot: the account and History the first paint could not carry", async () => {
     // The app answers its first `shell.snapshot` before its own account and
     // thread reads land, so the drawer starts on the placeholder; the app

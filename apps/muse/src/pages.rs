@@ -9919,8 +9919,9 @@ pub fn open_thread(ctx: &Ctx, id: Option<String>) {
 
 /// The sidebar's History section: the thread listing, pinned first,
 /// with the open thread marked. Refilled on every page visit, so a
-/// new or renamed thread appears without a restart. The profile row
-/// names the linked identity beside it.
+/// new or renamed thread appears without a restart. A failed connect
+/// writes its own sentence instead of leaving an empty account, and
+/// the profile row names the linked identity beside it.
 fn fill_history(ctx: &Ctx) {
     while let Some(child) = ctx.history.first_child() {
         ctx.history.remove(&child);
@@ -9948,6 +9949,23 @@ fn fill_history(ctx: &Ctx) {
         if current.as_deref() == Some(thread.session_id.as_str()) {
             ctx.history.select_row(Some(&row));
         }
+    }
+    if threads.is_empty()
+        && let Some(sentence) = chat.connect_failure_sentence()
+    {
+        // Not a thread row: no id to open, no focus stop, and no
+        // selection, so the sentence cannot become a press that tries
+        // to load a conversation the failed connect never read.
+        let row = gtk4::ListBoxRow::new();
+        row.set_selectable(false);
+        row.set_activatable(false);
+        row.set_focusable(false);
+        let note = gtk4::Label::new(Some(&sentence));
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.add_css_class("dim-label");
+        row.set_child(Some(&note));
+        ctx.history.append(&row);
     }
     let name = chat.session_name().unwrap_or_else(|| "Sign in".to_owned());
     ctx.profile_name.set_text(&name);

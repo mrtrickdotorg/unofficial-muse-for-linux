@@ -262,6 +262,10 @@ pub struct Session {
     /// the notice line so every at-limit send visibly returns the
     /// service's own reset message even before the next history lands.
     pub latest_quota: Option<String>,
+    /// The last connect's failure sentence, with the bridge's detail. The
+    /// drawer's History shows it while no account is loaded, so a failed
+    /// launch never looks like an empty account.
+    pub connect_error: Option<String>,
     /// Model picker state: the selection plus the generation it came
     /// with. A listing only lands when its generation is newer than
     /// what is held, so a late answer can never move the picker
@@ -299,6 +303,7 @@ impl Session {
             account: None,
             history: Vec::new(),
             latest_quota: None,
+            connect_error: None,
             model_generation: None,
             selected_model: None,
             model_display: None,
@@ -395,9 +400,13 @@ impl Session {
         match result {
             Ok(account) => {
                 self.account = Some(account);
+                self.connect_error = None;
                 true
             }
-            Err(_) => false,
+            Err(error) => {
+                self.connect_error = Some(error.to_string());
+                false
+            }
         }
     }
 
@@ -1113,6 +1122,22 @@ mod tests {
         let back = load_saved_connection_in(&root).expect("load");
         assert_eq!(back, connection);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_failed_connect_keeps_its_sentence_for_history() {
+        let mut session = Session::new();
+        let ticket = session.try_begin(Op::Connect).expect("slot");
+        let failure: muse_account::AccountError = serde_json::from_value(serde_json::json!({
+            "code": "timeout",
+            "uncertain": false
+        }))
+        .expect("failure");
+        assert!(!session.finish_connect(&ticket, Err(failure)));
+        assert_eq!(
+            session.connect_error.as_deref(),
+            Some("The account bridge exceeded its time limit.")
+        );
     }
 
     #[test]
