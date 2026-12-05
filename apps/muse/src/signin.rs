@@ -15,6 +15,7 @@ use adw::prelude::*;
 use super::session::{
     SavedConnection, account_dir, effective_config_dir, save_saved_connection_in,
 };
+use crate::ANSWER_POLL;
 
 /// Validate a link the reader typed. Returns the normalized link: the
 /// session folder relocated out of fragile roots when needed.
@@ -193,7 +194,7 @@ impl SignIn {
                 let script = super::session::bridge_script("muse_account_login.py");
                 // The worker owns only Send data (paths, the script, the
                 // cancellation); every widget stays on the main thread and
-                // is touched only from the idle callback below.
+                // is touched only from the poll callback below.
                 let (done_tx, done_rx) =
                     std::sync::mpsc::channel::<Result<super::session::SavedConnection, String>>();
                 std::thread::spawn(move || {
@@ -210,7 +211,9 @@ impl SignIn {
                     });
                     let _ = done_tx.send(saved);
                 });
-                gtk4::glib::idle_add_local({
+                // Read on the windows' cadence: an idle source would spin a
+                // core.
+                gtk4::glib::timeout_add_local(ANSWER_POLL, {
                     let browser_btn = browser_btn.clone();
                     let cancel_btn = cancel_btn.clone();
                     let status_label = status_label.clone();

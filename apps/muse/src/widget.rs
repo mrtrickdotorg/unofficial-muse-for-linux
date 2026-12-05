@@ -3,6 +3,9 @@
 //! extracted text when the renderer cannot. Same shapes here: the
 //! frame shows service markup, never browses.
 //!
+//! The module is also the WebView gate: whether the staged helpers
+//! load, and the surfaces that wait for that answer.
+//!
 //! The frame is a renderer, not a browser: the only navigation it
 //! exists for is its own `about:blank` document. A link the reader
 //! clicks hands its URL to the system browser; anything else is
@@ -13,6 +16,8 @@ use std::rc::Rc;
 
 use gtk4::glib::object::IsA;
 use gtk4::prelude::*;
+
+use crate::ANSWER_POLL;
 
 /// A button that shows a glyph and nothing else. The glyph rides a
 /// child label rather than the button's own label, because GTK derives
@@ -96,32 +101,146 @@ fn helpers_present(dir: &std::path::Path) -> bool {
     dir.join("WebKitNetworkProcess").is_file()
 }
 
-/// Whether the staged helpers load: probed once per process by
-/// running the network helper and watching what happens to the child.
-/// A child that dies with 127 (the loader's "cannot open shared
-/// object file") or on a signal means broken helpers; anything else —
-/// including a child still alive at the deadline — means the
-/// libraries resolve and frames are safe to build. The probe child
-/// can never take this process down, which is the whole point: an
-/// `ld.so` failure aborts whoever loads, so only a disposable child
-/// may attempt it.
-fn helpers_healthy() -> bool {
-    use std::sync::atomic::{AtomicI8, Ordering};
-    static HEALTH: AtomicI8 = AtomicI8::new(-1);
-    match HEALTH.load(Ordering::Relaxed) {
-        1 => return true,
-        0 => return false,
-        _ => {}
-    }
-    let healthy = probe_helper_health();
-    HEALTH.store(if healthy { 1 } else { 0 }, Ordering::Relaxed);
-    if !healthy {
-        eprintln!("muse: WebKit helpers failed their load probe, graphics stay text-only");
-    }
-    healthy
+/// The helper probe: one per process. The worker runs [`probe_helper_health`]
+/// and the tick started with it reads the answer on [`ANSWER_POLL`], so the
+/// probe's 50 ms waits never hold the UI.
+struct Probe {
+    health: std::sync::atomic::AtomicI8,
+    start: std::sync::Once,
 }
 
-fn probe_helper_health() -> bool {
+/// The probe's one instance: the answer outlives every frame, so a bundle
+/// pays for it once and every later frame reads the cache.
+static PROBE: Probe = Probe::new();
+
+impl Probe {
+    const fn new() -> Self {
+        Self {
+            health: std::sync::atomic::AtomicI8::new(-1),
+            start: std::sync::Once::new(),
+        }
+    }
+
+    /// Whether the helpers load: `None` until the worker answers, then the
+    /// answer. Outside the bundle the system manages its own helpers, so
+    /// there is nothing to answer; a staging directory without them answers
+    /// at once, and no probe runs for it.
+    fn state(&self, in_bundle: bool, staging: &std::path::Path) -> Option<bool> {
+        use std::sync::atomic::Ordering;
+
+        if !in_bundle {
+            return Some(true);
+        }
+        if !helpers_present(staging) {
+            return Some(false);
+        }
+        match self.health.load(Ordering::Relaxed) {
+            1 => return Some(true),
+            0 => return Some(false),
+            _ => {}
+        }
+        self.start.call_once(|| {
+            let staging = staging.to_owned();
+            let (sender, receiver) = std::sync::mpsc::channel::<bool>();
+            std::thread::spawn(move || {
+                let _ = sender.send(probe_helper_health(&staging));
+            });
+            // `invoke` puts the tick on the main loop whichever thread asks
+            // first: a worker's own fetch can be the first caller, and a
+            // `timeout_add_local` there would never run.
+            gtk4::glib::MainContext::default().invoke(move || {
+                let _ = gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+                    match receiver.try_recv() {
+                        Ok(healthy) => {
+                            PROBE.land(healthy);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                        // The probe thread died without an answer: text is
+                        // the only safe reading, as for a broken helper.
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            PROBE.land(false);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            });
+        });
+        None
+    }
+
+    /// Record the answer and rebuild the frames that painted their text
+    /// while it ran, so no frame keeps the text longer than the answer takes.
+    fn land(&self, healthy: bool) {
+        use std::sync::atomic::Ordering;
+
+        self.health
+            .store(if healthy { 1 } else { 0 }, Ordering::Relaxed);
+        let waiting: Vec<PendingFrame> =
+            PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+        // The held startup surface runs on either answer, so a window that
+        // waited for this is never left unopened.
+        let ready: Vec<Ready> = READY.with(|ready| std::mem::take(&mut *ready.borrow_mut()));
+        for then in ready {
+            then();
+        }
+        if !healthy {
+            eprintln!("muse: WebKit helpers failed their load probe, graphics stay text-only");
+            return;
+        }
+        for frame in waiting {
+            // A card closed before the answer keeps nothing.
+            let Some(area) = frame.area.upgrade() else {
+                continue;
+            };
+            fill_frame(&area, &frame.html, frame.fallback.as_deref());
+        }
+    }
+}
+
+thread_local! {
+    /// Frames that painted their text before the probe answered: rebuilt in
+    /// place if it says the helpers load. Main thread only, like every
+    /// widget here, and drained on the answer.
+    static PENDING: std::cell::RefCell<Vec<PendingFrame>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The startup surface held for the answer: run by [`Probe::land`] on the
+    /// main loop, whichever way the answer goes.
+    static READY: std::cell::RefCell<Vec<Ready>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The startup surface's next step, run once the probe's answer is known.
+type Ready = Box<dyn FnOnce()>;
+
+/// Run `then` once the probe's answer is known: now if it already is, from
+/// [`Probe::land`] otherwise. A startup surface registers here, so its
+/// fallback never opens only to be replaced by the page.
+pub(crate) fn when_helpers_known(then: impl FnOnce() + 'static) {
+    if helpers_state().is_some() {
+        then();
+        return;
+    }
+    READY.with(|ready| ready.borrow_mut().push(Box::new(then)));
+}
+
+/// A frame built while the probe was still running: the area holding its
+/// text and what it was built from.
+struct PendingFrame {
+    area: gtk4::glib::WeakRef<gtk4::Box>,
+    html: String,
+    fallback: Option<String>,
+}
+
+/// Probe every helper WebKit will spawn, on the worker: a child that dies
+/// with 127 (the loader's "cannot open shared object file") or on a signal
+/// means broken helpers; anything else — including a child still alive at
+/// the deadline — means the libraries resolve and frames are safe to build.
+/// The probe child can never take this process down, which is the whole
+/// point: an `ld.so` failure aborts whoever loads, so only a disposable
+/// child may attempt it.
+fn probe_helper_health(staging: &std::path::Path) -> bool {
     use std::process::Command;
     // Every helper WebKit will spawn: the loader failure names the
     // web process, and a network-only probe once passed while the web
@@ -132,7 +251,7 @@ fn probe_helper_health() -> bool {
         "WebKitNetworkProcess",
         "WebKitGPUProcess",
     ] {
-        let binary = std::path::Path::new(crate::WEBKIT_STAGING).join(helper);
+        let binary = staging.join(helper);
         // Scrubbed exactly the way WebKit spawns its helpers: the probe
         // must resolve libraries through RUNPATH alone. Inheriting this
         // process's LD_LIBRARY_PATH (which names the bundle's lib dir)
@@ -180,30 +299,87 @@ fn probe_helper_health() -> bool {
     true
 }
 
+/// Whether the staged helpers load (see [`Probe::state`]): `None` while the
+/// probe runs, then the answer typed on [`ANSWER_POLL`].
+fn helpers_state() -> Option<bool> {
+    PROBE.state(
+        std::env::var_os("APPIMAGE").is_some(),
+        std::path::Path::new(crate::WEBKIT_STAGING),
+    )
+}
+
+/// True when constructing a WebView is safe (see `helpers_state`). While
+/// the helper probe is still running this answers false: `widget_frame`
+/// paints the text and rebuilds it in place once the answer lands.
 pub(crate) fn widget_available() -> bool {
-    if std::env::var_os("APPIMAGE").is_none() {
-        return true;
-    }
-    helpers_present(std::path::Path::new(crate::WEBKIT_STAGING)) && helpers_healthy()
+    helpers_state() == Some(true)
+}
+
+/// Start the probe now rather than on the first frame's ask, so its answer
+/// usually lands before the first frame is built. A no-op outside the
+/// bundle, where `helpers_state` needs no probe.
+pub(crate) fn probe_helpers() {
+    let _ = helpers_state();
+}
+
+/// Whether frames are worth building: false only when the probe has said the
+/// helpers are broken (or they are not staged). A listing painted while the
+/// probe still runs keeps its card's frame slot through `widget_frame`, which
+/// paints the text and rebuilds the frame once the answer lands -- building
+/// a WebView itself still waits for `Some(true)`.
+pub(crate) fn helpers_expected() -> bool {
+    helpers_state() != Some(false)
 }
 
 /// A widget frame for `html` with `fallback` shown when the renderer
 /// cannot. The fallback is the service's own extracted text, never an
-/// error dump.
+/// error dump. A frame built while the helper probe is still running
+/// paints the text and is rebuilt in place when the answer lands.
 pub fn widget_frame(html: &str, fallback: Option<&str>) -> gtk4::Widget {
-    if !widget_available() {
-        // Visible in the launch log: the next crash report can tell a
-        // missing stage from a renderer failure.
-        eprintln!("muse: WebKit helpers unavailable, showing text instead of a graphic");
-        let label = gtk4::Label::new(fallback);
-        label.set_wrap(true);
-        label.set_xalign(0.0);
-        return label.upcast();
+    let area = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    match helpers_state() {
+        // The probe is still running: the service's own text now, and the
+        // frame is rebuilt here if the answer says the helpers load.
+        None => {
+            area.append(&fallback_label(fallback));
+            PENDING.with(|pending| {
+                pending.borrow_mut().push(PendingFrame {
+                    area: area.downgrade(),
+                    html: html.to_owned(),
+                    fallback: fallback.map(str::to_owned),
+                });
+            });
+        }
+        Some(false) => {
+            // Visible in the launch log: the next crash report can tell a
+            // missing stage from a renderer failure.
+            eprintln!("muse: WebKit helpers unavailable, showing text instead of a graphic");
+            area.append(&fallback_label(fallback));
+        }
+        Some(true) => fill_frame(&area, html, fallback),
     }
+    area.upcast()
+}
+
+/// The service's own extracted text for a frame that cannot render,
+/// wrapped and never an error dump.
+fn fallback_label(fallback: Option<&str>) -> gtk4::Label {
+    let label = gtk4::Label::new(fallback);
+    label.set_wrap(true);
+    label.set_xalign(0.0);
+    label
+}
+
+/// Build the frame into `area`, replacing the text it may hold from before
+/// the probe answered. A renderer failure falls back to that same text.
+fn fill_frame(area: &gtk4::Box, html: &str, fallback: Option<&str>) {
+    while let Some(child) = area.first_child() {
+        area.remove(&child);
+    }
+    let area = area.clone();
     use webkit6::prelude::*;
     use webkit6::{LoadEvent, NavigationPolicyDecision, PolicyDecisionType, WebView};
 
-    let area = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     let view = WebView::new();
     view.set_hexpand(true);
     // The cage: a WebView's natural width follows its content, and a
@@ -261,12 +437,7 @@ pub fn widget_frame(html: &str, fallback: Option<&str>) -> gtk4::Widget {
                 area.remove(&child);
             }
             match &fallback_text {
-                Some(text) => {
-                    let label = gtk4::Label::new(Some(text));
-                    label.set_wrap(true);
-                    label.set_xalign(0.0);
-                    area.append(&label);
-                }
+                Some(text) => area.append(&fallback_label(Some(text.as_str()))),
                 None => area.set_visible(false),
             }
         })
@@ -357,7 +528,6 @@ pub fn widget_frame(html: &str, fallback: Option<&str>) -> gtk4::Widget {
     }
     view.load_html(&document(html), Some("about:blank"));
     area.append(&cage);
-    area.upcast()
 }
 
 #[cfg(test)]
@@ -409,5 +579,58 @@ mod tests {
         std::fs::write(base.join("WebKitNetworkProcess"), b"x").expect("probe helper");
         assert!(helpers_present(&base));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Out of the bundle the system manages its own helpers: no probe runs
+    /// and every frame is worth building, never left as text.
+    #[test]
+    fn frames_build_outside_the_bundle() {
+        // A test host started from the bundle would probe the staged
+        // helpers; everywhere else the answer is the system's own.
+        if std::env::var_os("APPIMAGE").is_some() {
+            return;
+        }
+        assert_eq!(helpers_state(), Some(true));
+        assert!(helpers_expected());
+        assert!(widget_available());
+    }
+
+    /// A staging directory without the helpers is answered at once, with no
+    /// probe: a broken bundle must not spend a worker on it.
+    #[test]
+    fn an_unstaged_directory_is_answered_without_a_probe() {
+        let missing = std::env::temp_dir().join(format!("muse-no-helpers-{}", std::process::id()));
+        assert_eq!(PROBE.state(true, &missing), Some(false));
+    }
+
+    /// An answered probe runs a registered startup surface at once: out of
+    /// the bundle the answer is already known, so no launch waits for a
+    /// probe that never runs.
+    #[test]
+    fn an_answered_probe_runs_the_startup_surface_at_once() {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return;
+        }
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = ran.clone();
+        when_helpers_known(move || seen.set(true));
+        assert!(ran.get());
+    }
+
+    /// The answer releases a held startup surface whichever way it goes: a
+    /// window that waited for it is never left unopened because the helpers
+    /// broke, or because they load.
+    #[test]
+    fn the_answer_releases_the_startup_surface_either_way() {
+        for healthy in [false, true] {
+            let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = ran.clone();
+            READY.with(|ready| ready.borrow_mut().push(Box::new(move || seen.set(true))));
+            Probe::new().land(healthy);
+            assert!(
+                ran.get(),
+                "a held startup surface must run on a {healthy} answer"
+            );
+        }
     }
 }

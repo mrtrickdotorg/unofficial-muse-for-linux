@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::ANSWER_POLL;
 use crate::pages::{HeldSignin, signin_update};
 use crate::webui::{SigninPress, WebSigninPress};
 
@@ -101,7 +102,8 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
         let _ = done_tx.send(saved);
     });
     let linked = on_linked.clone();
-    gtk4::glib::idle_add_local(move || {
+    // Read on the windows' cadence: an idle source would spin a core.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {

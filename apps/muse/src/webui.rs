@@ -25,19 +25,15 @@ use std::time::{Duration, Instant};
 
 use muse_account::{AccountClient, ArtifactSummary};
 
+use crate::ANSWER_POLL;
 use crate::pages::{
     HeldChat, HeldFeed, HeldGoals, HeldIdeas, HeldLocalHost, HeldSearch, HeldSettings, HeldTasks,
     HeldThreads,
 };
 
-/// How long the main loop sleeps between looks at a worker's answer. A wire
-/// read takes hundreds of milliseconds at best and has taken 27 s against
-/// this service; ten looks a second is finer than a person can tell apart,
-/// while an idle handler -- which runs whenever the loop has nothing else to
-/// do -- would spin a core for the whole wait.
-const ANSWER_POLL: Duration = Duration::from_millis(100);
-
-/// Whether a WebView can be constructed at all (helpers staged and loading).
+/// Whether a WebView can be constructed now: the staged helpers the probe
+/// says load, or the system's own outside the bundle (see
+/// `widget::widget_available`).
 pub(crate) fn available() -> bool {
     crate::widget::widget_available()
 }
@@ -991,6 +987,16 @@ fn fresh_voices(client: Option<AccountClient>) -> Receiver<Fetched> {
 /// One Settings pane's read on a worker thread: the route the pane names, and
 /// the formatter the native page's own read paints, so both surfaces print one
 /// sentence. No pane here writes.
+fn fresh_local_servers() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::SettingsPane {
+            line: muse_agent_runtime::local_providers::servers_line(),
+        });
+    });
+    receiver
+}
+
 fn fresh_settings_pane<T: Send + 'static>(
     client: Option<AccountClient>,
     read: fn(AccountClient) -> Result<T, muse_account::AccountError>,
@@ -1517,7 +1523,7 @@ fn fresh_feed(client: Option<AccountClient>) -> Receiver<Fetched> {
                     Fetched::Feed(crate::pages::held_feed_from(
                         &listing,
                         now,
-                        crate::widget::widget_available(),
+                        crate::widget::helpers_expected(),
                     ))
                 }
                 Err(error) => Fetched::Failed(error.to_string()),
@@ -2518,6 +2524,66 @@ pub(crate) fn handle_command_with(
             |client: AccountClient| client.model_get(),
             crate::pages::settings_models_line,
         )),
+        // The Models pane's second, additive line: three loopback connects on
+        // a worker thread, with no account route and no key behind them. The
+        // shell's pane asks this on the press that opens it and prints the one
+        // line the native pane prints.
+        "settings.local_servers" => Answer::Later(fresh_local_servers()),
+        // The Models pane's providers: the sheet's keys, the clear, and the
+        // choice a turn uses. All of it lives in process memory, so none of
+        // these writes reaches the account or the network, and no reply or
+        // refusal carries a key back to the page.
+        "providers.snapshot" => Answer::Now(serde_json::json!({
+            "ok": true,
+            "providers": crate::providers::view(),
+        })),
+        "providers.key" => {
+            let provider = request
+                .get("provider")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let key = request
+                .get("key")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let account = request
+                .get("account")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            Answer::Now(match crate::providers::enter_key(provider, key, account) {
+                Ok(()) => serde_json::json!({
+                    "ok": true,
+                    "providers": crate::providers::view(),
+                }),
+                Err(reason) => serde_json::json!({"ok": false, "error": reason}),
+            })
+        }
+        "providers.clear" => {
+            let provider = request
+                .get("provider")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            Answer::Now(match crate::providers::clear_key(provider) {
+                Ok(_) => serde_json::json!({
+                    "ok": true,
+                    "providers": crate::providers::view(),
+                }),
+                Err(reason) => serde_json::json!({"ok": false, "error": reason}),
+            })
+        }
+        "providers.select" => {
+            let provider = request
+                .get("provider")
+                .and_then(|value| value.as_str())
+                .unwrap_or("none");
+            Answer::Now(match crate::providers::select(provider) {
+                Ok(()) => serde_json::json!({
+                    "ok": true,
+                    "providers": crate::providers::view(),
+                }),
+                Err(reason) => serde_json::json!({"ok": false, "error": reason}),
+            })
+        }
         "settings.spaces" => Answer::Later(fresh_settings_pane(
             client,
             |client: AccountClient| client.artifacts(),
@@ -5636,6 +5702,101 @@ mod tests {
             Fetched::Contacts(..) => panic!("a wallet read must not answer with contacts"),
             Fetched::Notes(..) => panic!("a wallet read must not answer with notes"),
             Fetched::SettingsPane { .. } => panic!("a wallet read must not answer a pane read"),
+        }
+    }
+
+    /// A key typed on the providers' sheet is held in process memory: the
+    /// route answers the sheet's state, and neither the reply nor a refusal
+    /// ever carries the key back.
+    #[test]
+    fn a_key_typed_on_the_sheet_is_never_answered_back() {
+        let (_, answer, command) = handle_command_with(
+            r#"{"id":14,"cmd":"providers.key","provider":"groq","key":"  gsk_sheet_secret  ","account":""}"#,
+            None,
+            None,
+        );
+        assert_eq!(command, "providers.key");
+        let Answer::Now(reply) = answer else {
+            panic!("a key entry answers at once");
+        };
+        let printed = reply.to_string();
+        assert!(!printed.contains("gsk_sheet_secret"), "{printed}");
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        assert_eq!(reply["providers"]["providers"][3]["id"], "groq");
+        assert_eq!(reply["providers"]["providers"][3]["configured"], true);
+        // A blank key is refused in words that never echo it.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":15,"cmd":"providers.key","provider":"gemini","key":"   ","account":""}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a refused key answers at once");
+        };
+        assert_eq!(reply["ok"], serde_json::json!(false));
+        assert_eq!(reply["error"], "Type a key first.");
+        // Clearing takes it back out, and the sheet says so without a key.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":16,"cmd":"providers.clear","provider":"groq"}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("a clear answers at once");
+        };
+        assert_eq!(reply["providers"]["providers"][3]["configured"], false);
+    }
+
+    /// The Models pane's second line is a route of its own: the shell asks it
+    /// on the press that opens the pane, the app probes loopback ports on a
+    /// worker thread, and the reply is the one line both surfaces print. It
+    /// reads no account route, so a window with no link still paints it.
+    #[test]
+    fn local_model_servers_are_a_read_of_their_own() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":13,"cmd":"settings.local_servers"}"#, None, None);
+        assert_eq!(id, serde_json::json!(13));
+        assert_eq!(command, "settings.local_servers");
+        let Answer::Later(receiver) = answer else {
+            panic!("a local probe must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::SettingsPane { line } => assert!(
+                line.starts_with("No local model server is listening")
+                    || line.starts_with("Local model server(s) listening"),
+                "{line}"
+            ),
+            Fetched::Failed(error) => panic!("a local probe needs no link: {error}"),
+            Fetched::Rows(..) => panic!("a local probe must not answer with rows"),
+            Fetched::Goals(..) => panic!("a local probe must not answer with goals"),
+            Fetched::Tasks(..) => panic!("a local probe must not answer with tasks"),
+            Fetched::Voices(..) => panic!("a local probe must not answer with voices"),
+            Fetched::Billing(..) => panic!("a local probe must not answer with billing"),
+            Fetched::SpaceShare(..) => panic!("a local probe must not answer with a share"),
+            Fetched::Activity(..) => panic!("a local probe must not answer with activity"),
+            Fetched::Connectors(..) => panic!("a local probe must not answer with connectors"),
+            Fetched::ConnectorDetail(..) => panic!("a local probe must not answer with a detail"),
+            Fetched::FeedSearch(..) => panic!("a local probe must not answer with a search"),
+            Fetched::FeedUnit(..) => panic!("a local probe must not answer with a unit"),
+            Fetched::TaskRun { .. } => panic!("a local probe must not answer with a run"),
+            Fetched::TaskDelete { .. } => panic!("a local probe must not answer with a delete"),
+            Fetched::Feed(..) => panic!("a local probe must not answer with a feed"),
+            Fetched::Hero(..) => panic!("a local probe must not answer with a hero"),
+            Fetched::Search(..) => panic!("a local probe must not answer with a search"),
+            Fetched::Ideas(..) => panic!("a local probe must not answer with ideas"),
+            Fetched::Memory(..) => panic!("a local probe must not answer with memory"),
+            Fetched::Threads(..) => panic!("a local probe must not answer with threads"),
+            Fetched::ThreadOp { .. } => panic!("a local probe must not answer with a thread op"),
+            Fetched::Unshare { .. } => panic!("a local probe must not answer with an unshare"),
+            Fetched::SpaceDelete { .. } => panic!("a local probe must not answer with a delete"),
+            Fetched::SpaceExport { .. } => panic!("a local probe must not answer with an export"),
+            Fetched::Calendar(..) => panic!("a local probe must not answer with a calendar"),
+            Fetched::Mail(..) => panic!("a local probe must not answer with mail"),
+            Fetched::Contacts(..) => panic!("a local probe must not answer with contacts"),
+            Fetched::Notes(..) => panic!("a local probe must not answer with notes"),
         }
     }
 

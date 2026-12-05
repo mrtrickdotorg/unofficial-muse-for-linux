@@ -21,6 +21,24 @@ cargo run -p muse
 
 CI installs the same pinned external runtime for tests and retains formatting, locked workspace build/test, explicit native GUI smoke tests, and warning-denying Clippy checks. Unit tests do not establish live browser sign-in, service compatibility, packaged GUI behavior, or actual device registration.
 
+## Live model-server smoke test
+
+The provider adapter's wire shape is proven offline by a loopback mock. On a
+machine running Ollama with any non-embedding chat model pulled, one test also
+makes a real turn; it prints the reply, or why it skipped, and is a check to run
+by hand rather than a gate:
+
+```sh
+cargo test -p muse-meta-api --test ollama_live --locked -- --nocapture
+```
+
+It reads Ollama's model list (`/api/tags`) and asks the first chat model already
+pulled, and prints `skipped: ...` instead of failing when nothing answers on
+`127.0.0.1:11434` or no chat model is pulled, so a machine with no local model
+server stays green.
+A server that answers but does not serve the app's `llama3.2` is skipped too,
+with the `ollama pull` that makes the test run.
+
 ## Driving the state layer's widget tests locally
 
 CI runs the display-dependent GUI tests under `xvfb-run`. A workstation without
@@ -31,6 +49,24 @@ needs no root and installs nothing:
 . "$HOME/.local/share/muse-toolbox/env.sh"   # GTK4 pkg-config, linker, TMPDIR
 cargo build -p muse --locked
 ```
+
+Where neither the system packages nor that toolbox prefix exist -- a fresh
+container without root, say -- `scripts/gtk-prefix.sh` downloads the same
+Ubuntu noble development and runtime packages as the invoking user, unpacks
+them under `/tmp`, and runs cargo against them, the app tests included:
+
+```sh
+./scripts/gtk-prefix.sh                          # cargo test -p muse --locked
+./scripts/gtk-prefix.sh -- cargo clippy -p muse --all-targets --locked -- -D warnings
+```
+
+A completed unpack leaves a marker, so a later run skips the download;
+`--refresh` re-downloads. Nothing is installed into `/usr`, no lock is taken,
+and the tree disappears with `/tmp`. Packages come over HTTPS and apt verifies
+the archive's signature against the host's Ubuntu keyring
+(`GTK_PREFIX_KEYRINGS`, default `/etc/apt/trusted.gpg.d`); a host where that
+check cannot work warns and uses the script's documented HTTPS fallback without
+signature checks.
 
 The `#[ignore]`d tests then drive the real widgets in-process: they construct the
 same `AccountPage` CI smokes, click and type through the widget API, and assert on

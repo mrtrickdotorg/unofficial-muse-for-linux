@@ -20,6 +20,7 @@ mod images;
 mod local_host;
 mod login;
 mod pages;
+mod providers;
 mod scheduler;
 mod session;
 mod signin;
@@ -33,6 +34,11 @@ pub(crate) mod widget;
 mod window_state;
 
 const APP_ID: &str = "org.kythos.MuseLinux";
+/// How often a worker's answer is looked at: one cadence for every surface
+/// that waits on a worker (the shell window, the WebUI, the sign-in forms,
+/// the pages, the provider turns, and the helper probe), so no wait on
+/// startup spins a core and no two surfaces can drift apart.
+pub(crate) const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// Register the bundled icon set. Called once at startup; tests call
 /// it too, since resources register per process, not per call site.
 pub(crate) fn register_icons() {
@@ -97,6 +103,10 @@ fn main() {
     // WebView aborts the process. Staged before Gtk starts, and a
     // no-op everywhere except inside the bundle.
     stage_webkit_helpers();
+    // The helper probe starts once the helpers are staged, before any
+    // surface is built: its answer is read on the shared `ANSWER_POLL`
+    // cadence, and a frame that still beats it is rebuilt in place.
+    crate::widget::probe_helpers();
     // A staged update takes over as its own instance: the old copy is
     // still holding the app name when the new one starts, and a unique
     // instance would forward its launch to the old one and exit --
@@ -179,11 +189,63 @@ fn stage_helpers(helpers: &std::path::Path, stage: &std::path::Path) {
 /// built on first visit, never up front -- eager construction of
 /// every surface is what made the old shell slow to first paint.
 fn build_ui(app: &adw::Application) {
-    // The look follows the system theme and color scheme; the
-    // stylesheet below carries only shape and the brand accents.
     // Permanent cold-start probe: build timestamp vs first present, so
     // a startup-cost regression shows up in logs, not as a complaint.
+    // The clock starts before the wait below, so a deferred window's cost
+    // is in the number instead of hidden behind it.
     let started = std::time::Instant::now();
+    // GtkApplication quits when activation leaves no window, so a launch that
+    // has to defer its window for the probe's answer (see
+    // `widget::when_helpers_known`) holds the application until the window
+    // exists. The probe answers in a fraction of a second on a worker, or at
+    // its 800 ms deadline per helper on a machine that hangs; a signed-in
+    // launch with no first run never waits.
+    let linked = session::load_saved_link()
+        .filter(|link| link.consent)
+        .is_some();
+    let first_run = session::first_run_marker().is_none_or(|marker| !marker.is_file());
+    if !web_shell::tauri() && (!linked || first_run) {
+        let hold = app.hold();
+        let app = app.clone();
+        crate::widget::when_helpers_known(move || {
+            build_ui_now(&app, started, linked, first_run);
+            drop(hold);
+        });
+        return;
+    }
+    build_ui_now(app, started, linked, first_run);
+}
+
+/// The launch's startup surface on `split`: the main window for a saved link,
+/// the shell's sign-in window for the Tauri shell, and the sign-in page
+/// otherwise. A build without a WebView takes the native form or the first-run
+/// modal instead (see `show_signin` and `show_first_run`). True when a page
+/// took the surface.
+fn show_startup_surface(split: &adw::OverlaySplitView, linked: bool, tauri: bool) -> bool {
+    if linked {
+        eprintln!("muse: saved link found, opening chat");
+        show_main(split);
+        return false;
+    }
+    if tauri {
+        // The window is the sign-in surface: the same page, the same rules,
+        // and a link that lands builds the app and switches this window to it.
+        eprintln!("muse: no saved link, opening sign-in in the shell window");
+        signin_in_shell(split);
+        return false;
+    }
+    eprintln!("muse: no saved link, showing sign-in");
+    show_signin(split)
+}
+
+fn build_ui_now(
+    app: &adw::Application,
+    started: std::time::Instant,
+    linked: bool,
+    first_run: bool,
+) {
+    // The look follows the system theme and color scheme; the
+    // stylesheet below carries only shape and the brand accents.
     // Which window this launch opens. The Tauri shell is the app's window when
     // it can be (see `web_shell`); the native window stays the fallback and the
     // reference.
@@ -220,25 +282,11 @@ fn build_ui(app: &adw::Application) {
     // instead of the sign-in page a missing link would choose. Debug builds
     // only, and only when the launch asked for it (see `fixture`).
     let fixture = crate::fixture::requested();
-    let linked = session::load_saved_link()
-        .filter(|link| link.consent)
-        .is_some();
-    let mut page_signin = false;
     if fixture {
         eprintln!("muse fixture: MUSE_FIXTURE=turn, opening the chat without a link");
         show_main(&split);
-    } else if linked {
-        eprintln!("muse: saved link found, opening chat");
-        show_main(&split);
-    } else if tauri {
-        // The window is the sign-in surface: the same page, the same rules, and
-        // a link that lands builds the app and switches this window to it.
-        eprintln!("muse: no saved link, opening sign-in in the shell window");
-        signin_in_shell(&split);
-    } else {
-        eprintln!("muse: no saved link, showing sign-in");
-        page_signin = show_signin(&split);
     }
+    let page_signin = !fixture && show_startup_surface(&split, linked, tauri);
     window.set_child(Some(&split));
     {
         // Escape folds the page drawer away, the way a slide-over
@@ -279,7 +327,7 @@ fn build_ui(app: &adw::Application) {
     // skip this entirely. The shell window has no first-run surface yet, so it
     // pays the same work without a dialog over the page being built. A fixture
     // launch is looking at a page, not at the first-run dialog.
-    if !fixture && session::first_run_marker().is_none_or(|marker| !marker.is_file()) {
+    if !fixture && first_run {
         if tauri {
             std::thread::spawn(|| {
                 session::first_run_setup();
@@ -339,10 +387,12 @@ fn show_first_run(parent: &gtk4::ApplicationWindow) {
         session::note_first_run_done();
         let _ = done_tx.send(());
     });
+    // The page below takes the step; the modal is the no-WebView fallback.
     if crate::webui::available() && crate::webui::open_first_run_window() {
         // A page that is the only surface open reads the answer here, not from
-        // a paint it does not have.
-        gtk4::glib::idle_add_local(move || {
+        // a paint it does not have. It is read on the windows' cadence: an idle
+        // source would spin a core for the setup.
+        gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             use std::sync::mpsc::TryRecvError;
             match done_rx.try_recv() {
                 Ok(()) => {
@@ -402,7 +452,9 @@ fn show_first_run(parent: &gtk4::ApplicationWindow) {
         let _ = done_tx.send(());
     });
     let dialog_weak = dialog.downgrade();
-    gtk4::glib::idle_add_local(move || {
+    // Read on the windows' cadence: an idle source would spin a core for the
+    // setup.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         use std::sync::mpsc::TryRecvError;
         match done_rx.try_recv() {
             Ok(()) => {
@@ -1104,15 +1156,11 @@ fn sign_out_route(
 /// The sign-in surface in the shell window. A fresh clone has no saved link, so
 /// the window opens on the sign-in page (`web_shell::boot_page`) and this is
 /// what answers it: the app's own validation, save and isolated browser flow,
-/// installed before the window asks its first snapshot. The one-time setup runs
-/// here rather than behind a dialog, because the page's own defaults are its
-/// product. A link that lands builds the app exactly as the native sign-in
-/// surface does, then hands the window the shell document.
+/// installed before the window asks its first snapshot. The one-time setup is
+/// the launch's, paid on a worker (see `build_ui_now`), so this page never
+/// waits behind a dialog for it. A link that lands builds the app exactly as
+/// the native sign-in surface does, then hands the window the shell document.
 fn signin_in_shell(split: &adw::OverlaySplitView) {
-    if session::first_run_marker().is_none_or(|marker| !marker.is_file()) {
-        session::first_run_setup();
-        session::note_first_run_done();
-    }
     crate::pages::signin_cache(crate::pages::HeldSignin::opening());
     let split_for_link = split.clone();
     let press = web_signin::routes(move || {

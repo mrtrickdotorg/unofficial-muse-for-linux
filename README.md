@@ -46,6 +46,8 @@ If you want your Muse to be able to *do* things on this machine, there's a separ
 
 Sign-in never asks this app for your password: it opens an isolated browser login you control, or uses an existing local Muse session you point it at. The account connection rides an explicitly selected, unsupported community adapter against your own Muse session — pinned, inspectable, and described plainly in [account integration](docs/account-integration.md). Your session jar is a private plaintext credential; treat it like one.
 
+A launch inside the bundle opens the sign-in page, and a first run pays its setup behind that page without opening the first-run page. A native launch waits for the WebView check before its startup surface: the first-run page on a first run, the sign-in page otherwise, with the first-run dialog and the GTK form as the fallback for a build without a working WebView. A launch that already has a linked account, and no first run, goes straight to the app without waiting for that check.
+
 ## Honest edges
 
 This is early, spare-time software, and we'd rather label the gaps than hide them:

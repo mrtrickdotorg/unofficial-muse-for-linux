@@ -18,6 +18,7 @@ use adw::prelude::*;
 
 use super::app::{Chat, SendStart, dispatch};
 use super::session::Op;
+use crate::ANSWER_POLL;
 use muse_account::{ArtifactSummary, ListingItem, Schedule, ServiceListing, TaskRun};
 
 /// What a page needs: the chat for reads, the stack to navigate, and
@@ -2236,6 +2237,39 @@ fn build(ctx: &Ctx, name: &str) -> gtk4::Box {
                 |client| client.model_get(),
                 settings_models_line,
             );
+            // A local model server is the additive second source beside the
+            // account's own picker: probed once on a worker thread when the
+            // pane opens, painted as its own line, and never touching the
+            // account's selection. The probe proves a listening port, never a
+            // loaded model.
+            let local_label = gtk4::Label::new(Some("Checking local model servers…"));
+            local_label.set_widget_name("settings-local-servers");
+            local_label.set_wrap(true);
+            local_label.set_xalign(0.0);
+            local_label.add_css_class("dim-label");
+            models_pane.append(&local_label);
+            {
+                // The probe runs off the main thread and only its line crosses
+                // back: a widget is not `Send`, so the poll that paints it is
+                // created here, the way the chat's own dispatch does.
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                std::thread::spawn(move || {
+                    // The harness owns the providers, so it owns the probe: the
+                    // app asks it for the line on a worker thread and no
+                    // second copy of the ports lives here.
+                    let _ = tx.send(muse_agent_runtime::local_providers::servers_line());
+                });
+                gtk4::glib::timeout_add_local(ANSWER_POLL, move || match rx.try_recv() {
+                    Ok(line) => {
+                        local_label.set_text(&line);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        gtk4::glib::ControlFlow::Break
+                    }
+                });
+            }
             connect_account_read(
                 &spaces_tab,
                 ctx,
@@ -8204,7 +8238,7 @@ fn cache_feed_for_web(listing: &muse_account::ServiceListing) {
     feed_cache(held_feed_from(
         listing,
         now,
-        super::widget::widget_available(),
+        super::widget::helpers_expected(),
     ));
 }
 
@@ -10137,7 +10171,8 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    gtk4::glib::idle_add_local(move || {
+    // Read on the windows' cadence: an idle source would spin a core here.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         if started.elapsed() > CHECK_DEADLINE {
             {
                 let mut state = ctx.updates.borrow_mut();
@@ -10260,7 +10295,8 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
         });
         let ctx = ctx.clone();
         let page_owned = page.cloned();
-        gtk4::glib::idle_add_local(move || {
+        // Read on the windows' cadence: an idle source would spin a core.
+        gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             let answer = match done_rx.try_recv() {
                 Ok(answer) => answer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -10306,7 +10342,8 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
     });
     let ctx = ctx.clone();
     let page_owned = page.cloned();
-    gtk4::glib::idle_add_local(move || {
+    // Read on the windows' cadence: an idle source would spin a core.
+    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -10579,10 +10616,11 @@ fn hero_picture(path: &std::path::Path) -> gtk4::Picture {
 
 /// One feed card: the web's shape — source icon, bold title, relative
 /// time, linkified body, hero picture, and the unit's widget graphic.
-/// Live graphics mount only where `widget_available` proved the
-/// helpers load; anywhere else the service's extracted text carries
-/// the card, and no press can construct a crashing frame. Pictures
-/// never block or fail the card: no bytes, no picture.
+/// A graphic mounts only where `helpers_expected` allows one: the probe
+/// has not said the helpers are broken, and `widget_frame` paints the
+/// service's extracted text while the answer is still out and rebuilds
+/// the frame once it lands, so no press can construct a crashing frame.
+/// Pictures never block or fail the card: no bytes, no picture.
 /// Which second button a feed row carries: the service's action
 /// label on actionable units, Discuss on everything else.
 pub fn feed_row_cta(item: &ListingItem) -> Option<String> {
@@ -11022,10 +11060,11 @@ fn paint_feed_now(
                 .and_then(super::images::fetch_hero_cached)
         })
         .collect();
-    // Widget frames need working helpers: probe once per fill
-    // (the result caches per process) so a broken bundle
-    // paints text instead of aborting on a frame.
-    let graphics = super::widget::widget_available();
+    // Widget frames need working helpers: the probe starts at launch
+    // (the result caches per process) so a broken bundle paints text
+    // instead of aborting on a frame; a card painted while it runs is
+    // rebuilt in place (see `widget_frame`).
+    let graphics = super::widget::helpers_expected();
     let mut live = 0;
     for (index, (item, hero)) in listing.items.iter().zip(heroes.iter()).enumerate() {
         // The first two graphics render live, and only where
