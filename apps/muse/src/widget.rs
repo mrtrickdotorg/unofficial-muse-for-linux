@@ -17,6 +17,8 @@ use std::rc::Rc;
 use gtk4::glib::object::IsA;
 use gtk4::prelude::*;
 
+use crate::ANSWER_POLL;
+
 /// A button that shows a glyph and nothing else. The glyph rides a
 /// child label rather than the button's own label, because GTK derives
 /// a button's accessible name from its label and a name set beside it
@@ -98,10 +100,6 @@ fn document(html: &str) -> String {
 fn helpers_present(dir: &std::path::Path) -> bool {
     dir.join("WebKitNetworkProcess").is_file()
 }
-
-/// How often the probe's answer is read: the cadence the shell window and
-/// the WebUI use, and the one the app's own sends wait on.
-const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The helper probe: one per process. The worker runs [`probe_helper_health`]
 /// and the tick started with it reads the answer on [`ANSWER_POLL`], so the

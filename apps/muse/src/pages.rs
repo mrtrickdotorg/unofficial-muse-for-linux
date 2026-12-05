@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::local_host::Phase;
+use crate::ANSWER_POLL;
 
 use super::widget::describe;
 use adw::prelude::*;
@@ -7507,9 +7508,6 @@ const CHECK_REFUSAL: &str = "An update check is already running.";
 const CHECK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 const CHECK_TIMEOUT_STATUS: &str =
     "Update check failed: the feed did not answer within 45 seconds.";
-/// How often a worker's answer is looked at: the same cadence the shell
-/// window and the WebUI use, so a page's wait never spins a core.
-const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 pub(crate) const SIGNIN_TITLE: &str = "Sign in to Muse";
 pub(crate) const SIGNIN_HINT: &str = "The app finds your Python automatically; pick a private session folder. The app's own folder already qualifies.";
 pub(crate) const SIGNIN_CONSENT: &str =

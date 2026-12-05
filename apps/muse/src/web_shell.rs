@@ -37,14 +37,12 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use muse_account::AccountClient;
 
+use crate::ANSWER_POLL;
 use crate::webui::{Answer, WebRoutes, handle_command_with, reply_for};
-
-/// How often a worker's answer is looked at, the same cadence the windows use.
-const ANSWER_POLL: Duration = Duration::from_millis(100);
 
 /// Whether this launch opens the Tauri window. Decided once, because both the
 /// shell and the activation handler ask, and the answer must not move under

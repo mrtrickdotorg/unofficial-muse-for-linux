@@ -15,10 +15,7 @@ use adw::prelude::*;
 use super::session::{
     SavedConnection, account_dir, effective_config_dir, save_saved_connection_in,
 };
-
-/// How often the sign-in helper's answer is looked at: the same cadence the
-/// shell window and the WebUI use, so the wait never spins a core.
-const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+use crate::ANSWER_POLL;
 
 /// Validate a link the reader typed. Returns the normalized link: the
 /// session folder relocated out of fragile roots when needed.

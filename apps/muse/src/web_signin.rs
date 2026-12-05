@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::ANSWER_POLL;
 use crate::pages::{HeldSignin, signin_update};
 use crate::webui::{SigninPress, WebSigninPress};
 
@@ -24,10 +25,6 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<super::login::Cancellation>>> =
         const { RefCell::new(None) };
 }
-
-/// How often the sign-in helper's answer is looked at: the same cadence the
-/// shell window and the WebUI use, so the wait never spins a core.
-const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Build the page's press route. `on_linked` runs on the main thread once a
 /// link validates and saves -- the app's own next step after sign-in.

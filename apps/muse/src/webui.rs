@@ -25,17 +25,11 @@ use std::time::{Duration, Instant};
 
 use muse_account::{AccountClient, ArtifactSummary};
 
+use crate::ANSWER_POLL;
 use crate::pages::{
     HeldChat, HeldFeed, HeldGoals, HeldIdeas, HeldLocalHost, HeldSearch, HeldSettings, HeldTasks,
     HeldThreads,
 };
-
-/// How long the main loop sleeps between looks at a worker's answer. A wire
-/// read takes hundreds of milliseconds at best and has taken 27 s against
-/// this service; ten looks a second is finer than a person can tell apart,
-/// while an idle handler -- which runs whenever the loop has nothing else to
-/// do -- would spin a core for the whole wait.
-const ANSWER_POLL: Duration = Duration::from_millis(100);
 
 /// Whether a WebView can be constructed now: the staged helpers the probe
 /// says load, or the system's own outside the bundle (see

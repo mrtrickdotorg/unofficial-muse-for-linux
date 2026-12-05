@@ -32,9 +32,11 @@ pub(crate) mod widget;
 mod window_state;
 
 const APP_ID: &str = "org.kythos.MuseLinux";
-/// How often a worker's answer is looked at: the same cadence the shell
-/// window and the WebUI use, so no wait on startup spins a core.
-const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often a worker's answer is looked at: one cadence for every surface
+/// that waits on a worker (the shell window, the WebUI, the sign-in forms,
+/// the pages, and the helper probe), so no wait on startup spins a core and
+/// no two surfaces can drift apart.
+pub(crate) const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// Register the bundled icon set. Called once at startup; tests call
 /// it too, since resources register per process, not per call site.
 pub(crate) fn register_icons() {
