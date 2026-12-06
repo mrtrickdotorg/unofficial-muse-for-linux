@@ -1,20 +1,22 @@
 # Flatpak packaging
 
 `org.kythos.UnofficialMuseForLinux.json` packages the app for
-Flatpak against the GNOME 48 runtime (GTK 4 + WebKitGTK 6.0 come
+Flatpak against the GNOME 51 runtime (GTK 4 + WebKitGTK 6.0 come
 from the runtime, so none of the AppImage's WebKit helper staging
-or path patching applies). Build with `scripts/build-flatpak.sh`
+or path patching applies). 51 is the first runtime whose pinned
+`rust-stable` extension (1.98) can compile this tree: 48's was
+1.89, where `atomic_try_update` is still unstable. Build with
+`scripts/build-flatpak.sh`
 (locally) or the dispatch-only **Flatpak** GitHub workflow; both
 vendor the crates from `Cargo.lock` first because the sandbox
 build is offline.
 
 Layout choices, all deliberate:
 
-- The recorded application id stays `org.kythos.UnofficialMuseForLinux`
-  (it is the GTK application id and the metainfo id). The desktop
-  file and metainfo are installed under that name; the installed
-  copies get their `Icon=` / `<launchable>` rewritten to match,
-  the sources are untouched.
+- The installed id is `org.kythos.UnofficialMuseForLinux`. The app's own GTK
+  id is `org.kythos.MuseLinux`, and a sandbox only accepts a11y-bus and
+  portal names derived from its own id, so inside the bundle the app answers
+  `FLATPAK_ID` instead (`application_id` in `apps/muse/src/main.rs`).
 - The four account sidecar scripts install to
   `/app/usr/share/unofficial-muse-for-linux/account/` — the same
   `usr/share/...` shape the AppImage uses, because the app finds
@@ -34,7 +36,17 @@ Layout choices, all deliberate:
   the unsandboxed AppImage. This is a personal bundle, not a
   Flathub submission.
 
-Not yet proven: a bundle built and installed end-to-end on a
-real seat (first CI/local build pending), the in-sandbox account
-setup flow (the runtime's python3 + venv), and portal device
-grants inside the sandbox.
+Proven on this seat (Dec 6, 2026): the bundle builds against the
+GNOME 51 SDK (rust-stable 1.98), installs with
+`flatpak install --user`, and launches to its sign-in page. The
+first launch aborted — every WebKit web process was refused as
+`Invalid sandbox a11y own name` because the build answered GTK's
+own id, and GTK then died on the broken a11y connection — which is
+what the `FLATPAK_ID` change above fixes; the re-launch logs no
+portal refusal.
+
+Not yet proven: pressing **Connect** inside the sandbox (the
+runtime carries python3 3.14 with a working `venv`, but no `git`,
+so the pinned installer cannot run there as written; the app's own
+setup flow is the path to check), and portal device grants inside
+the sandbox.

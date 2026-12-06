@@ -34,6 +34,18 @@ pub(crate) mod widget;
 mod window_state;
 
 const APP_ID: &str = "org.kythos.MuseLinux";
+
+/// The GApplication id this process answers with.
+///
+/// Inside a Flatpak sandbox, the a11y bus name and the portals only accept
+/// names derived from the sandbox's own application id, and this build's GTK id
+/// is not the id its bundle installs under. `FLATPAK_ID` is the sandbox's word
+/// for it; outside one, the bundled id stands.
+fn application_id(flatpak_id: Option<String>) -> String {
+    flatpak_id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| APP_ID.to_owned())
+}
 /// How often a worker's answer is looked at: one cadence for every surface
 /// that waits on a worker (the shell window, the WebUI, the sign-in forms,
 /// the pages, the provider turns, and the helper probe), so no wait on
@@ -112,7 +124,8 @@ fn main() {
     // instance would forward its launch to the old one and exit --
     // the old one then exits, leaving nothing. Ordinary launches stay
     // single-instance.
-    let mut builder = adw::Application::builder().application_id(APP_ID);
+    let application_id = application_id(std::env::var("FLATPAK_ID").ok());
+    let mut builder = adw::Application::builder().application_id(&application_id);
     if update::updating_relaunch() {
         builder = builder.flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     }
@@ -1270,4 +1283,20 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
     split.set_content(Some(form.widget()));
     note_signin_surface("the native form in the app window");
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_ID, application_id};
+
+    #[test]
+    fn the_sandbox_id_replaces_the_bundled_one() {
+        assert_eq!(
+            application_id(Some("org.kythos.UnofficialMuseForLinux".to_owned())),
+            "org.kythos.UnofficialMuseForLinux"
+        );
+        assert_eq!(application_id(None), APP_ID);
+        // An empty variable is not an id: the bundled one stands.
+        assert_eq!(application_id(Some(String::new())), APP_ID);
+    }
 }
