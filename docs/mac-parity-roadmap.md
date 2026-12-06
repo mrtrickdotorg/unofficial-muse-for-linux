@@ -6,6 +6,16 @@ comes before the rest, and what proves it done.
 
 ## State of play — Nov 13, 2026
 
+**Dec 6, 2026 — 15.1 recon.** The `Muse-15.1.dmg` reference is frozen with its parity delta in
+[endo-15.1-recon.md](endo-15.1-recon.md). It adds one whole product the client lacks —
+**Connections** (`peers.*`: people, invites, SAS-verified requests, sharing rules, space
+shares) — a subscription/usage/wallet surface where 14.1 showed none, a new native **Locked
+Use** subsystem (authorization plug-in + guardian/installer, paired with a CVM PIN screen),
+Apple Events automation, EventKit/Contacts/Photos/Speech/ScreenCaptureKit integrations, and
+79 client gates against 14.1's 72. The ordered work is G1 Connections probe → G2 usage read →
+G3 reminders/contact writes → the staged dictation probe, with the macOS-only mechanisms
+recorded as boundaries.
+
 **Nov 30, 2026 — 14.1 recon.** The `Muse-14.1.dmg` reference is frozen with its full parity
 evaluation and the resulting work order in [endo-14.1-recon.md](endo-14.1-recon.md):
 the bundle confirms the roadmap's frame (the Mac shows the inlined Hatch web app; the web
