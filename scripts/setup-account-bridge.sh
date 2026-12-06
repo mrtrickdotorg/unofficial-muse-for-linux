@@ -58,6 +58,27 @@ def create_destination(destination, home):
         os.close(fd)
 
 
+def venv_version(interpreter, run):
+    """The venv's own version, not the one running this installer.
+
+    A container's Python can build a venv the host's Python will never run, so
+    reading sys.version_info here would record the installer's version instead
+    of the one the app has to match.
+    """
+    return run([str(interpreter), "-I", "-c",
+                "import sys; print('{}.{}'.format(*sys.version_info[:2]))"],
+               capture_output=True, text=True).stdout.strip()
+
+
+def installation_record(destination, interpreter, environment, run):
+    """The facts installation.json keeps, including the venv's real version."""
+    return {
+        "source": SOURCE_URL, "commit": SOURCE_COMMIT, "python": str(interpreter),
+        "python_version": venv_version(interpreter, run), "environment": environment,
+        "source_dir": str(destination / "source"), "authenticated": False,
+    }
+
+
 def main():
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     data_home = Path(os.environ.get("XDG_DATA_HOME", str(home / ".local/share")))
@@ -152,12 +173,10 @@ def main():
     # toolbox or distrobox container has a different Python from the host.
     environment = ("container" if os.environ.get("container")
                    or Path("/run/.containerenv").exists() else "host")
-    built_for = "{}.{}".format(*sys.version_info[:2])
-    (destination / "installation.json").write_text(json.dumps({
-        "source": SOURCE_URL, "commit": SOURCE_COMMIT, "python": str(interpreter),
-        "python_version": built_for, "environment": environment,
-        "source_dir": str(source), "authenticated": False,
-    }, indent=2) + "\n", encoding="utf-8")
+    record = installation_record(destination, interpreter, environment, run)
+    built_for = record["python_version"]
+    (destination / "installation.json").write_text(json.dumps(record, indent=2) + "\n",
+                                                   encoding="utf-8")
     print(f"Installed external community source: {SOURCE_COMMIT}")
     print(f"Select this Python interpreter in the app: {interpreter}")
     print(f"Built for Python {built_for} in the {environment} environment.")
