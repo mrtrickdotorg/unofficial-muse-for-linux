@@ -21,6 +21,11 @@ cd "$ROOT"
 printf 'Vendoring crates from Cargo.lock...\n'
 rm -rf "$ROOT/flatpak/vendor"
 cargo vendor "$ROOT/flatpak/vendor" >/dev/null
+# apps/muse-window is its own workspace (GTK 3, excluded from the root one),
+# so its lock file needs its own vendor tree; the manifest builds it offline.
+rm -rf "$ROOT/flatpak/vendor-window"
+cargo vendor --manifest-path "$ROOT/apps/muse-window/Cargo.toml" \
+    "$ROOT/flatpak/vendor-window" >/dev/null
 
 flatpak-builder --force-clean --install-deps-from=flathub \
     "$BUILD_DIR" "$MANIFEST"
