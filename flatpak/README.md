@@ -17,6 +17,12 @@ Layout choices, all deliberate:
   id is `org.kythos.MuseLinux`, and a sandbox only accepts a11y-bus and
   portal names derived from its own id, so inside the bundle the app answers
   `FLATPAK_ID` instead (`application_id` in `apps/muse/src/main.rs`).
+- The bundle ships `muse`, `muse-reminder-runner` and `muse-window`. The
+  window is built in the sandbox from `apps/muse-window` against the
+  runtime's own GTK 3 and WebKitGTK 4.1 (the same pairing the AppImage
+  carries), with its crates vendored separately because it is its own
+  workspace, so the Flatpak opens the shell window rather than the app's
+  GTK 4 fallback.
 - The four account sidecar scripts install to
   `/app/usr/share/unofficial-muse-for-linux/account/` — the same
   `usr/share/...` shape the AppImage uses, because the app finds
@@ -38,12 +44,13 @@ Layout choices, all deliberate:
 
 Proven on this seat (Dec 6, 2026): the bundle builds against the
 GNOME 51 SDK (rust-stable 1.98), installs with
-`flatpak install --user`, and launches to its sign-in page. The
-first launch aborted — every WebKit web process was refused as
+`flatpak install --user`, and launches. The launch opens the shell
+window (`muse-window`, the React sign-in page) rather than the GTK 4
+fallback, and the log carries no portal refusal. The first launch
+did abort — every WebKit web process was refused as
 `Invalid sandbox a11y own name` because the build answered GTK's
-own id, and GTK then died on the broken a11y connection — which is
-what the `FLATPAK_ID` change above fixes; the re-launch logs no
-portal refusal.
+own id, and GTK died on the broken a11y connection — which is what
+the `FLATPAK_ID` change above fixes.
 
 Not yet proven: pressing **Connect** inside the sandbox (the
 runtime carries python3 3.14 with a working `venv`, but no `git`,

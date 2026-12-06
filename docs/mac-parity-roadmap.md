@@ -1000,7 +1000,9 @@ presses are in the live-proof group, and the P5 export probe is in the buildable
   is proven (a clean tree plus `cargo vendor` output compiled the full app
   with `--offline --locked`). A bundle was then built, installed and launched
   on a real seat (Dec 6, 2026), which surfaced and fixed the app-id mismatch
-  that aborted every sandboxed launch; still unproven: pressing Connect
+  that aborted every sandboxed launch; the bundle now also builds and ships
+  `apps/muse-window` inside the sandbox, so it opens the shell window rather
+  than the GTK fallback. Still unproven: pressing Connect
   in-sandbox, and portal grants inside the sandbox -- see `flatpak/README.md`
   for the layout choices.
   (The AT-SPI names pass shipped

@@ -11,6 +11,7 @@ __pycache__/
 
 # Flatpak build state
 flatpak/vendor/
+flatpak/vendor-window/
 flatpak/build-dir/
 flatpak/repo/
 .flatpak-builder/
