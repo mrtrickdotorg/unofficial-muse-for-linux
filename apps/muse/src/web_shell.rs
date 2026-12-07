@@ -25,10 +25,11 @@
 //! holds the other end, so the page's command surface -- sends, decisions,
 //! grants -- is not reachable by any other local process.
 //!
-//! The native GTK window stays the fallback and the reference: no window
-//! binary or `MUSE_SHELL=gtk` open it instead. No saved link is not a reason to
-//! fall back -- the window opens on the sign-in page, and the app switches it to
-//! the shell once a link lands.
+//! There is no second window. The GTK renderer is retired and this app opens
+//! the shell window or nothing: a build without the binary, or a window that
+//! dies before it answers, says so and quits rather than showing a GTK
+//! surface. No saved link is not a reason to fall back -- the window opens on
+//! the sign-in page, and the app switches it to the shell once a link lands.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -49,9 +50,6 @@ use crate::webui::{Answer, WebRoutes, handle_command_with, reply_for};
 /// them.
 static MODE: OnceLock<bool> = OnceLock::new();
 
-/// A window that started and died before answering anything leaves nothing on
-/// screen: the app falls back to the native one and stays there.
-static FALLEN_BACK: AtomicBool = AtomicBool::new(false);
 /// Whether the window has built and shown a usable Tauri window.
 static READY: AtomicBool = AtomicBool::new(false);
 /// Whether the window has answered at least one page command.
@@ -80,14 +78,11 @@ thread_local! {
     /// Quit the app when the window goes: with the native window hidden, the
     /// shell window is the only surface, so its closing is the app's closing.
     static QUIT: std::cell::RefCell<Option<Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
-    /// What to show instead when the window never came up.
-    static FALLBACK: std::cell::RefCell<Option<Rc<dyn Fn()>>> =
-        const { std::cell::RefCell::new(None) };
 }
 
-/// Whether the app opens the Tauri shell window instead of the native one.
+/// The shell window is the app's only window; the answer never changes.
 pub(crate) fn tauri() -> bool {
-    *MODE.get_or_init(choose) && !FALLEN_BACK.load(Ordering::Relaxed)
+    *MODE.get_or_init(choose)
 }
 
 /// The page the window opens on: the sign-in surface until the app holds a
@@ -108,9 +103,10 @@ fn boot_page_for(linked: Option<bool>) -> &'static str {
     }
 }
 
-/// `MUSE_SHELL` picks the window; unset means "the shell window when it can
-/// be". A window that cannot be opened never leaves the reader without one:
-/// every refusal logs its reason and falls back to GTK.
+/// The shell window and nothing else. `MUSE_SHELL=gtk` is refused by name -- a
+/// request for the retired window must not silently open anything -- and a
+/// build without the binary exits with its reason instead of showing a GTK
+/// surface.
 fn choose() -> bool {
     match std::env::var("MUSE_SHELL")
         .unwrap_or_default()
@@ -118,21 +114,17 @@ fn choose() -> bool {
         .to_ascii_lowercase()
         .as_str()
     {
-        "gtk" => {
-            eprintln!("muse: MUSE_SHELL=gtk: opening the native window");
-            return false;
-        }
-        "tauri" => {}
-        "" => {}
-        other => {
-            eprintln!("muse: MUSE_SHELL={other} is neither gtk nor tauri; choosing automatically")
-        }
+        "gtk" => eprintln!("muse: MUSE_SHELL=gtk is retired; the GTK window no longer exists"),
+        "tauri" | "" => {}
+        other => eprintln!(
+            "muse: MUSE_SHELL={other} is not a window this app opens; using the shell window"
+        ),
     }
     let Some(binary) = window_binary() else {
         eprintln!(
-            "muse: no shell window binary found (build apps/muse-window, or set MUSE_WINDOW_BIN); opening the GTK window"
+            "muse: the shell window binary is missing (build apps/muse-window, or set MUSE_WINDOW_BIN); this app has no GTK window"
         );
-        return false;
+        std::process::exit(1);
     };
     eprintln!("muse: opening the shell window {}", binary.display());
     true
@@ -179,7 +171,7 @@ pub(crate) fn install(client: Option<AccountClient>, routes: WebRoutes) {
 
 /// Start the window and answer it. False means no window was started, with the
 /// reason logged, so the caller can still present the native one.
-pub(crate) fn launch(quit: Rc<dyn Fn()>, fallback: Rc<dyn Fn()>) -> bool {
+pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
     if !tauri() {
         return false;
     }
@@ -224,7 +216,6 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>, fallback: Rc<dyn Fn()>) -> bool {
     };
     WRITER.with(|slot| *slot.borrow_mut() = Some(Box::new(stdin)));
     QUIT.with(|slot| *slot.borrow_mut() = Some(quit));
-    FALLBACK.with(|slot| *slot.borrow_mut() = Some(fallback));
     // The child's commands arrive on its stdout, off the main loop's thread;
     // each is answered on the main loop, where the state it reads lives.
     std::thread::spawn(move || {
@@ -424,16 +415,15 @@ fn write(line: &serde_json::Value) {
     });
 }
 
-/// The window closed. If it ever answered a command, it was the app's surface
-/// and the app ends with it; if it never did, it was a window that could not
-/// come up, and the native one takes its place.
+/// The window closed, so the app ends: there is no second surface to show. A
+/// window that never became ready is the same ending, with its own line --
+/// never a GTK window standing in for it.
 fn window_gone() {
     if !READY.load(Ordering::Acquire) {
-        eprintln!("muse: the shell window never became ready; showing the native window");
-        FALLEN_BACK.store(true, Ordering::Release);
-        FALLBACK.with(|slot| {
-            if let Some(fallback) = slot.borrow().as_ref() {
-                fallback();
+        eprintln!("muse: the shell window never became ready; this app has no GTK window");
+        QUIT.with(|slot| {
+            if let Some(quit) = slot.borrow().as_ref() {
+                quit();
             }
         });
         return;

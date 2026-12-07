@@ -362,36 +362,17 @@ fn build_ui_now(
             let app = app.clone();
             move || app.quit()
         });
-        // A window that starts and never answers is a window that cannot show
-        // anything: the native one takes its place, and the app stays native.
-        let fallback = Rc::new({
-            let window = window.clone();
-            let split = split.clone();
-            move || {
-                if linked {
-                    window.present();
-                } else if !show_signin(&split) {
-                    // No window and no link: the native sign-in is the
-                    // surface that can still carry one, and it lives in this
-                    // window -- which the shell window's launch had kept
-                    // hidden. Without this the app would run with no window
-                    // at all when the shell window dies before WebKit is
-                    // known to work.
-                    window.present();
-                }
-            }
-        });
-        let started_shell = web_shell::launch(quit, fallback);
+        // One window and no stand-in: a window that cannot start is a build
+        // this launch cannot show, so it says so and ends. The retired GTK
+        // window is never presented -- not even here.
+        let started_shell = web_shell::launch(quit);
         if !started_shell {
-            eprintln!("muse: the shell window could not start; showing the native window");
-            if linked {
-                window.present();
-            } else if !show_signin(&split) {
-                // The native form is the surface: present the window it was
-                // built into, instead of leaving the reader with nothing.
-                window.present();
-            }
-        } else if !linked {
+            eprintln!(
+                "muse: the shell window could not start; this app has no GTK window to fall back to"
+            );
+            std::process::exit(1);
+        }
+        if !linked {
             // The window that started is the sign-in surface: it was handed
             // the sign-in page before it launched.
             note_signin_surface("the shell window");

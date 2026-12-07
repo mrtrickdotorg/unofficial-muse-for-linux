@@ -313,8 +313,16 @@ platform, each with its registry evidence and a verdict — boundaries where the
 table has nothing, blocked-external where the shapes are unprobed (shopping), and already
 implemented where the reads are reachable (podcasts).
 
-**G8 — Close the existing native-parity debts.** The systemd unit's reboot proof, the AT-SPI
-live read, and native Wayland remain owed from M4/M6; 15.1 adds nothing there.
+**G8 — Native-parity debts.** **Native Wayland is proven** (Dec 6, 2026) on the shell window:
+launched with no `DISPLAY` and no `GDK_BACKEND`, it painted the account, the rail, the history
+and the conversation, and `xlsclients` listed nothing — no XWayland client at all. The bundle
+had been forcing XWayland itself: linuxdeploy's AppRun hook exports `GDK_BACKEND=x11` ("Crash
+with Wayland backend on Wayland"), and `scripts/build-appimage.sh` now replaces that line and
+fails the build if it comes back. The GTK renderer is retired with it: `MUSE_SHELL=gtk` is
+refused by name, a missing window binary exits with its sentence, a window that dies before
+answering quits instead of presenting GTK, and the native-window fallback closure is gone
+(`main.rs`, `web_shell.rs`). Still owed: the systemd unit's reboot proof and the AT-SPI live
+read; deleting the GTK modules themselves is the next phase (see the parity matrix).
 
 Ordering is unchanged: existence proof before breadth, policy before capability, one route
 probe per phase first.

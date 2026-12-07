@@ -158,6 +158,33 @@ export PATH="$CACHE_DIR:$PATH"
 
 python3 "$ROOT/scripts/patch-webkit-path.py" "$APPDIR/usr/lib"
 
+# linuxdeploy's GTK hook forces `GDK_BACKEND=x11` ("Crash with Wayland backend
+# on Wayland"), which pins every bundle to XWayland on a Wayland session. The
+# app runs natively on Wayland (verified Dec 6, 2026), so the export is
+# replaced by the session's own choice; the build fails if it comes back,
+# because a silently forced backend would make the next Wayland check a lie.
+gtk_hook="$APPDIR/apprun-hooks/linuxdeploy-plugin-gtk.sh"
+if [[ -f "$gtk_hook" ]]; then
+    python3 - "$gtk_hook" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+lines = path.read_text().splitlines(keepends=True)
+kept = [
+    "# The session picks the backend: Wayland on a Wayland session, X11 on an X11 one.\n"
+    if line.startswith("export GDK_BACKEND=")
+    else line
+    for line in lines
+]
+path.write_text("".join(kept))
+PY
+    if grep -q '^export GDK_BACKEND=' "$gtk_hook"; then
+        printf 'the GTK hook still forces a display backend: %s\n' "$gtk_hook" >&2
+        exit 1
+    fi
+fi
+
 # WebKit launches its helper processes with a scrubbed
 # environment — LD_LIBRARY_PATH does not survive — so the helpers
 # must find the bundled libraries through their own RUNPATH:
