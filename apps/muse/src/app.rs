@@ -383,7 +383,6 @@ pub struct Chat {
     /// Last-known transcripts per thread, so a switch back paints at once
     /// ahead of the fresh read (see `pages::TranscriptMemo`).
     thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
-    model_combo: gtk4::ComboBoxText,
     recording: RefCell<Option<super::voice::Recording>>,
     preview_fetch: RefCell<bool>,
     panel: gtk4::Box,
@@ -693,6 +692,7 @@ impl Chat {
             &delete,
             &notice,
             &older_button,
+            &model_combo,
         ));
         let chat = Rc::new(Self {
             session: Rc::new(RefCell::new(Session::new())),
@@ -713,7 +713,6 @@ impl Chat {
             thread: RefCell::new(None),
             thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
             provider_turn: RefCell::new(None),
-            model_combo,
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
             panel,
@@ -1170,7 +1169,7 @@ impl Chat {
     /// a late listing from moving the picker backwards.
     fn refresh_model(&self) {
         let session = self.session.borrow();
-        self.model_combo.remove_all();
+        self.surface.model_reset();
         // A listing may carry no alternatives at all (a session with only
         // `auto/auto` selected, or a service that lists none). The picker
         // still has to name the selection it holds -- a blank pill reads as a
@@ -1178,15 +1177,15 @@ impl Chat {
         // compares against, so filling it dispatches nothing.
         if session.available_models.is_empty() {
             if let Some(selected) = session.selected_model.as_deref() {
-                self.model_combo.append_text(selected);
-                self.model_combo.set_active_id(Some(selected));
+                self.surface.model_add(selected);
+                self.surface.model_select(Some(selected));
             }
         } else {
             for model in &session.available_models {
-                self.model_combo.append_text(&model.id);
+                self.surface.model_add(&model.id);
             }
             if let Some(selected) = session.selected_model.as_deref() {
-                self.model_combo.set_active_id(Some(selected));
+                self.surface.model_select(Some(selected));
             }
         }
         // The shell window's composer reads this same listing: publishing it
@@ -1427,11 +1426,8 @@ impl Chat {
             }
         });
         let weak = Rc::downgrade(self);
-        self.model_combo.connect_changed(move |combo| {
+        self.surface.on_model_changed(Rc::new(move |id: String| {
             let Some(chat) = weak.upgrade() else {
-                return;
-            };
-            let Some(id) = combo.active_id() else {
                 return;
             };
             // Programmatic fills echo the held selection; only a real
@@ -1439,7 +1435,7 @@ impl Chat {
             if chat.session.borrow().selected_model.as_deref() != Some(id.as_str()) {
                 chat.set_model(id.to_string());
             }
-        });
+        }));
     }
 
     /// Link cards resolve off the main thread: the first few urls in

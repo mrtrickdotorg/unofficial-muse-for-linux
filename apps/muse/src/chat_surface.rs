@@ -29,4 +29,12 @@ pub(crate) trait ChatSurface {
     fn notice(&self, text: &str, visible: bool);
     /// The older-history button: its label and whether it takes a press.
     fn older_label(&self, text: &str, sensitive: bool);
+    /// Empty the model picker before it is refilled.
+    fn model_reset(&self);
+    /// Add one model id to the picker, in the account's order.
+    fn model_add(&self, id: &str);
+    /// Select a model in the picker.
+    fn model_select(&self, id: Option<&str>);
+    /// Take one press of the picker: the id it now shows.
+    fn on_model_changed(&self, picked: std::rc::Rc<dyn Fn(String)>);
 }

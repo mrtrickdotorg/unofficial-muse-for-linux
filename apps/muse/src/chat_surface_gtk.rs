@@ -17,6 +17,7 @@ pub(crate) struct GtkSurface {
     delete: gtk4::Button,
     notice: gtk4::Label,
     older: gtk4::Button,
+    model: gtk4::ComboBoxText,
 }
 
 impl GtkSurface {
@@ -26,6 +27,7 @@ impl GtkSurface {
         delete: &gtk4::Button,
         notice: &gtk4::Label,
         older: &gtk4::Button,
+        model: &gtk4::ComboBoxText,
     ) -> Self {
         Self {
             row: Rc::downgrade(row),
@@ -33,6 +35,7 @@ impl GtkSurface {
             delete: delete.clone(),
             notice: notice.clone(),
             older: older.clone(),
+            model: model.clone(),
         }
     }
 }
@@ -79,5 +82,25 @@ impl ChatSurface for GtkSurface {
     fn older_label(&self, text: &str, sensitive: bool) {
         self.older.set_label(text);
         self.older.set_sensitive(sensitive);
+    }
+
+    fn model_reset(&self) {
+        self.model.remove_all();
+    }
+
+    fn model_add(&self, id: &str) {
+        self.model.append_text(id);
+    }
+
+    fn model_select(&self, id: Option<&str>) {
+        self.model.set_active_id(id);
+    }
+
+    fn on_model_changed(&self, picked: std::rc::Rc<dyn Fn(String)>) {
+        self.model.connect_changed(move |combo| {
+            if let Some(id) = combo.active_id() {
+                picked(id.to_string());
+            }
+        });
     }
 }
