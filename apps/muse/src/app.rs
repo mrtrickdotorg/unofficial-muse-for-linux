@@ -395,8 +395,6 @@ pub struct Chat {
     panel_decisions_empty: gtk4::Label,
     panel_policy: gtk4::ListBox,
     panel_policy_empty: gtk4::Label,
-    panel_identity_name: gtk4::Label,
-    panel_identity_vm: gtk4::Label,
     panel_fetch: RefCell<bool>,
     panel_at: RefCell<Option<std::time::Instant>>,
     panel_tasks: RefCell<Option<muse_account::TasksSnapshot>>,
@@ -694,6 +692,8 @@ impl Chat {
                 panel_schedules: &panel_schedules,
                 panel_sched_head: &panel_sched_head,
                 panel_today: &panel_today,
+                panel_identity_name: &panel_identity_name,
+                panel_identity_vm: &panel_identity_vm,
             },
         ));
         let chat = Rc::new(Self {
@@ -726,8 +726,6 @@ impl Chat {
             panel_decisions_empty,
             panel_policy,
             panel_policy_empty,
-            panel_identity_name,
-            panel_identity_vm,
             panel_fetch: RefCell::new(false),
             panel_at: RefCell::new(None),
             panel_tasks: RefCell::new(None),
@@ -1983,23 +1981,7 @@ impl Chat {
     }
 
     fn paint_identity(&self, identity: Option<&muse_account::AccountIdentity>) {
-        match identity {
-            Some(id) => {
-                self.panel_identity_name
-                    .set_text(if id.identity_name.is_empty() {
-                        "(unnamed)"
-                    } else {
-                        &id.identity_name
-                    });
-                self.panel_identity_vm
-                    .set_text(&format!("Device {}", id.vm_id));
-            }
-            None => {
-                self.panel_identity_name
-                    .set_text("Link your account first.");
-                self.panel_identity_vm.set_text("");
-            }
-        }
+        self.surface.render_identity(identity);
     }
 
     fn paint_approvals(chat: &Rc<Self>, list: &muse_account::PendingApprovals) {

@@ -23,6 +23,8 @@ pub(crate) struct GtkSurface {
     panel_schedules: gtk4::ListBox,
     panel_sched_head: gtk4::Label,
     panel_today: gtk4::ListBox,
+    panel_identity_name: gtk4::Label,
+    panel_identity_vm: gtk4::Label,
 }
 
 /// The widgets a GTK surface paints, named once at build time.
@@ -37,6 +39,8 @@ pub(crate) struct GtkParts<'a> {
     pub panel_schedules: &'a gtk4::ListBox,
     pub panel_sched_head: &'a gtk4::Label,
     pub panel_today: &'a gtk4::ListBox,
+    pub panel_identity_name: &'a gtk4::Label,
+    pub panel_identity_vm: &'a gtk4::Label,
 }
 
 impl GtkSurface {
@@ -53,6 +57,8 @@ impl GtkSurface {
             panel_schedules: parts.panel_schedules.clone(),
             panel_sched_head: parts.panel_sched_head.clone(),
             panel_today: parts.panel_today.clone(),
+            panel_identity_name: parts.panel_identity_name.clone(),
+            panel_identity_vm: parts.panel_identity_vm.clone(),
         }
     }
 }
@@ -253,6 +259,26 @@ impl ChatSurface for GtkSurface {
             }
             self.panel_today
                 .append(&crate::app::panel_row("system-run-symbolic", &line));
+        }
+    }
+
+    fn render_identity(&self, identity: Option<&muse_account::AccountIdentity>) {
+        match identity {
+            Some(id) => {
+                self.panel_identity_name
+                    .set_text(if id.identity_name.is_empty() {
+                        "(unnamed)"
+                    } else {
+                        &id.identity_name
+                    });
+                self.panel_identity_vm
+                    .set_text(&format!("Device {}", id.vm_id));
+            }
+            None => {
+                self.panel_identity_name
+                    .set_text("Link your account first.");
+                self.panel_identity_vm.set_text("");
+            }
         }
     }
 }

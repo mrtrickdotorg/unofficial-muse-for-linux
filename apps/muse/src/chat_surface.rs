@@ -63,4 +63,6 @@ pub(crate) trait ChatSurface {
     fn focus_input(&self) -> bool;
     /// Paint the profile panel's scheduled tasks and today's activity.
     fn render_panel(&self, snapshot: &muse_account::TasksSnapshot);
+    /// Paint the profile panel's identity block.
+    fn render_identity(&self, identity: Option<&muse_account::AccountIdentity>);
 }
