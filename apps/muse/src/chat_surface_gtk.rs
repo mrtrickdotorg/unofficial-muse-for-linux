@@ -19,26 +19,31 @@ pub(crate) struct GtkSurface {
     older: gtk4::Button,
     model: gtk4::ComboBoxText,
     panel: gtk4::Box,
+    transcript: gtk4::ListBox,
+}
+
+/// The widgets a GTK surface paints, named once at build time.
+pub(crate) struct GtkParts<'a> {
+    pub heading: &'a gtk4::Label,
+    pub delete: &'a gtk4::Button,
+    pub notice: &'a gtk4::Label,
+    pub older: &'a gtk4::Button,
+    pub model: &'a gtk4::ComboBoxText,
+    pub panel: &'a gtk4::Box,
+    pub transcript: &'a gtk4::ListBox,
 }
 
 impl GtkSurface {
-    pub(crate) fn new(
-        row: &Rc<ComposerRow>,
-        heading: &gtk4::Label,
-        delete: &gtk4::Button,
-        notice: &gtk4::Label,
-        older: &gtk4::Button,
-        model: &gtk4::ComboBoxText,
-        panel: &gtk4::Box,
-    ) -> Self {
+    pub(crate) fn new(row: &Rc<ComposerRow>, parts: GtkParts<'_>) -> Self {
         Self {
             row: Rc::downgrade(row),
-            heading: heading.clone(),
-            delete: delete.clone(),
-            notice: notice.clone(),
-            older: older.clone(),
-            model: model.clone(),
-            panel: panel.clone(),
+            heading: parts.heading.clone(),
+            delete: parts.delete.clone(),
+            notice: parts.notice.clone(),
+            older: parts.older.clone(),
+            model: parts.model.clone(),
+            panel: parts.panel.clone(),
+            transcript: parts.transcript.clone(),
         }
     }
 }
@@ -113,5 +118,54 @@ impl ChatSurface for GtkSurface {
 
     fn show_panel(&self, shown: bool) {
         self.panel.set_visible(shown);
+    }
+
+    fn render_rows(
+        &self,
+        rows: &[crate::chat::TranscriptRow],
+        on_option: &std::rc::Rc<dyn Fn(String)>,
+        on_react: &std::rc::Rc<dyn Fn(String, String)>,
+        on_reply: &std::rc::Rc<dyn Fn(String, String)>,
+        previews: &std::collections::HashMap<
+            String,
+            (muse_account::LinkPreview, Option<std::path::PathBuf>),
+        >,
+    ) {
+        crate::chat_view::populate(
+            &self.transcript,
+            rows,
+            on_option,
+            on_react,
+            on_reply,
+            previews,
+        );
+    }
+
+    fn rewrite_newest(&self, text: &str) -> bool {
+        crate::chat_view::set_newest_text(&self.transcript, text)
+    }
+
+    fn pending(&self, showing: bool) {
+        let existing = crate::app::pending_child(&self.transcript);
+        match (showing, existing) {
+            (true, None) => {
+                let row = crate::chat_view::pending_row();
+                row.set_widget_name(crate::chat_view::PENDING_WIDGET);
+                self.transcript.append(&row);
+            }
+            (false, Some(row)) => self.transcript.remove(&row),
+            _ => {}
+        }
+    }
+
+    fn focus_transcript(&self) -> bool {
+        self.transcript.grab_focus()
+    }
+
+    fn focus_input(&self) -> bool {
+        self.row
+            .upgrade()
+            .map(|row| row.input.grab_focus())
+            .unwrap_or(false)
     }
 }

@@ -16,7 +16,6 @@ use adw::prelude::*;
 use muse_account::AccountClient;
 
 use super::chat::build_rows;
-use super::chat_view::{populate, set_newest_text};
 use super::composer::{Composer, ComposerRow, StagedImage};
 use super::session::{Op, Session, bridge_script, load_saved_link};
 
@@ -352,7 +351,6 @@ fn delete_action(latest: Option<&str>, armed: Option<&str>) -> DeleteAction {
 pub struct Chat {
     session: Rc<RefCell<Session>>,
     composer: Rc<RefCell<Composer>>,
-    transcript: gtk4::ListBox,
     scrolled: gtk4::ScrolledWindow,
     composer_row: Rc<ComposerRow>,
     /// The one indirection to whatever paints this state: GTK today, the
@@ -688,17 +686,19 @@ impl Chat {
         };
         let surface = Rc::new(crate::chat_surface_gtk::GtkSurface::new(
             &composer_row,
-            &heading,
-            &delete,
-            &notice,
-            &older_button,
-            &model_combo,
-            &panel,
+            crate::chat_surface_gtk::GtkParts {
+                heading: &heading,
+                delete: &delete,
+                notice: &notice,
+                older: &older_button,
+                model: &model_combo,
+                panel: &panel,
+                transcript: &transcript,
+            },
         ));
         let chat = Rc::new(Self {
             session: Rc::new(RefCell::new(Session::new())),
             composer: Rc::new(RefCell::new(Composer::new())),
-            transcript,
             scrolled,
             composer_row,
             surface,
@@ -881,7 +881,7 @@ impl Chat {
     /// the page keys scroll the messages, and the composer is the
     /// fallback for when the list has nothing to focus yet.
     pub fn focus_chat(&self) -> bool {
-        self.transcript.grab_focus() || self.composer_row.input.grab_focus()
+        self.surface.focus_transcript() || self.surface.focus_input()
     }
 
     /// Land the keyboard on the details panel, showing it first if it
@@ -2316,21 +2316,8 @@ impl Chat {
     /// in between: a render for a streamed delta must leave the spinner the
     /// reader is watching exactly where it is.
     fn paint_pending(self: &Rc<Self>) {
-        let existing = pending_child(&self.transcript);
         let sending = self.composer.borrow().sending();
-        match (sending, existing) {
-            (true, None) => {
-                let row = super::chat_view::pending_row();
-                row.set_widget_name(super::chat_view::PENDING_WIDGET);
-                self.transcript.append(&row);
-            }
-            (false, Some(row)) => self.transcript.remove(&row),
-            // The flag did not flip, so the row already in the log is the one a
-            // reader is watching. Rebuilding it here would restart the spinner
-            // on every streamed delta, and a turn that streams for a minute
-            // would look like a turn that keeps starting over.
-            _ => {}
-        }
+        self.surface.pending(sending);
     }
 
     /// Fixture seam, debug builds only: the opening of a scripted turn
@@ -2435,7 +2422,7 @@ impl Chat {
                 .last()
                 .map(|row| row.text.clone());
             let rewritten = match newest_text {
-                Some(text) if grown => set_newest_text(&self.transcript, &text),
+                Some(text) if grown => self.surface.rewrite_newest(&text),
                 _ => false,
             };
             if !rewritten {
@@ -2465,14 +2452,8 @@ impl Chat {
                         .borrow()
                         .clone()
                         .unwrap_or_else(|| std::rc::Rc::new(|_: String, _: String| {}));
-                    populate(
-                        &self.transcript,
-                        &rows,
-                        &on_option,
-                        &on_react,
-                        &on_reply,
-                        &previews,
-                    );
+                    self.surface
+                        .render_rows(&rows, &on_option, &on_react, &on_reply, &previews);
                 }
             }
             *self.painted.borrow_mut() = Some(fingerprint);
@@ -4859,7 +4840,7 @@ pub(super) fn verify_chat_scroll_navigation() {
 /// in a `ListBoxRow`, so the marker name lives one level below the list's own
 /// child -- looking only at the top level is how a repaint appends a second
 /// spinner instead of finding the first.
-fn pending_child(transcript: &gtk4::ListBox) -> Option<gtk4::Widget> {
+pub(crate) fn pending_child(transcript: &gtk4::ListBox) -> Option<gtk4::Widget> {
     let mut child = transcript.first_child();
     while let Some(widget) = child {
         if let Some(row) = widget.downcast_ref::<gtk4::ListBoxRow>()
@@ -4901,13 +4882,13 @@ fn fixture_message(seq: u64, role: &str, text: &str) -> muse_account::HistoryMes
 /// (`native_quick_chat_sends_once_and_follows_the_stream`), which already owns
 /// a display and a built chat surface, rather than as a check of its own.
 #[cfg(test)]
-pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>) {
+pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>, transcript: &gtk4::ListBox) {
     // Whatever the surrounding check left in flight, the idle composer is the
     // starting point: no send, and no replying row left behind by one.
     chat.composer.borrow_mut().finish_send();
     chat.render();
     assert!(
-        pending_child(&chat.transcript).is_none(),
+        pending_child(transcript).is_none(),
         "an idle composer shows no replying row"
     );
     chat.composer
@@ -4919,12 +4900,12 @@ pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>) {
     );
 
     chat.render();
-    let first = pending_child(&chat.transcript).expect("a send in flight paints the replying row");
+    let first = pending_child(transcript).expect("a send in flight paints the replying row");
 
     // A second render is what a streamed delta does: same history, same
     // fingerprint, no rebuild. The row must be the very same widget.
     chat.render();
-    let second = pending_child(&chat.transcript).expect("the row is still in the log");
+    let second = pending_child(transcript).expect("the row is still in the log");
     assert!(
         first == second,
         "the replying row was rebuilt between renders, restarting its spinner"
@@ -4934,7 +4915,7 @@ pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>) {
     chat.composer.borrow_mut().finish_send();
     chat.render();
     assert!(
-        pending_child(&chat.transcript).is_none(),
+        pending_child(transcript).is_none(),
         "a landed send leaves no replying row"
     );
 }

@@ -9769,8 +9769,11 @@ pub(crate) mod tests {
         eprintln!("muse: feed detail check: driving the real Feed page");
         feed_unit_cache(HeldFeedUnitDetail::default());
         feed_search_cache(HeldFeedSearch::default());
-        let chat =
-            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let transcript_list = gtk4::ListBox::new();
+        let chat = crate::app::Chat::build(
+            transcript_list.clone(),
+            crate::composer::ComposerRow::build(),
+        );
         let ctx = Ctx {
             chat: std::rc::Rc::downgrade(&chat),
             stack: gtk4::Stack::new(),
@@ -11125,8 +11128,11 @@ pub(crate) mod tests {
         chat_cache(HeldChat::default());
         // A panel with no client: nothing this check presses can reach the
         // wire, so a send here is the refusal path and nothing else.
-        let chat =
-            crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
+        let transcript_list = gtk4::ListBox::new();
+        let chat = crate::app::Chat::build(
+            transcript_list.clone(),
+            crate::composer::ComposerRow::build(),
+        );
         let ctx = Ctx {
             chat: std::rc::Rc::downgrade(&chat),
             stack: gtk4::Stack::new(),
@@ -11183,7 +11189,7 @@ pub(crate) mod tests {
         assert_eq!(chat.draft_text(), "");
         // The same surface and display drive the running-status row: a send in
         // flight, two renders, and one spinner that keeps its identity.
-        crate::app::replying_row_identity_assertions(&chat);
+        crate::app::replying_row_identity_assertions(&chat, &transcript_list);
 
         // The reply line follows the transcript the app streams: the same
         // held rows the chat page reads, growing delta by delta.

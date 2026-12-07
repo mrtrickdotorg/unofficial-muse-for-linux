@@ -41,4 +41,24 @@ pub(crate) trait ChatSurface {
     fn panel_shown(&self) -> bool;
     /// Open or fold the profile panel.
     fn show_panel(&self, shown: bool);
+    /// Paint the whole transcript from its rows.
+    fn render_rows(
+        &self,
+        rows: &[crate::chat::TranscriptRow],
+        on_option: &std::rc::Rc<dyn Fn(String)>,
+        on_react: &std::rc::Rc<dyn Fn(String, String)>,
+        on_reply: &std::rc::Rc<dyn Fn(String, String)>,
+        previews: &std::collections::HashMap<
+            String,
+            (muse_account::LinkPreview, Option<std::path::PathBuf>),
+        >,
+    );
+    /// Rewrite only the newest row's words, when that is all that changed.
+    fn rewrite_newest(&self, text: &str) -> bool;
+    /// Show or drop the running-status row.
+    fn pending(&self, showing: bool);
+    /// Put the keyboard in the transcript, or say it would not take it.
+    fn focus_transcript(&self) -> bool;
+    /// Put the keyboard in the composer's entry, or say it would not take it.
+    fn focus_input(&self) -> bool;
 }
