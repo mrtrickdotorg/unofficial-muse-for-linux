@@ -1,0 +1,94 @@
+# Retiring the GTK renderer
+
+The Linux client ships one surface: the React document in the Tauri shell window
+(`apps/muse-window`). The GTK4/libadwaita window is retired — it is never
+presented, `MUSE_SHELL=gtk` is refused by name, and a build with no window
+binary exits instead of opening it. What remains is deleting the code.
+
+This note records what is measured, what is done, and the exact seams the
+remaining port has to cross, so the next session starts from facts.
+
+## Done
+
+| Commit | What |
+|---|---|
+| `bb7428d` | Fallbacks removed; native Wayland proven; AppRun's forced `GDK_BACKEND=x11` stripped, with a build-time guard |
+| `058bb0a` | `settings_view.rs` — settings payload, policy/updater projections, voices |
+| `b015bf5` | `listings_view.rs` — library rows/total, five confirm arms, space writes/reads |
+| `9fd2936` | `page_state.rs` — chat rows/approvals/composer/model/turn views, status cache, threads, search, memory |
+| `aa27df3` | `account_state.rs` — goals, ideas, local host, feed, tasks |
+| `04572fb` | `surface_state.rs` — every remaining widget-free item moved out of `pages.rs` |
+| `95dd9f6` | Last repaint hook (`refresh_history`) and its widget-context store deleted; guard test added |
+
+The five `*_view` / `*_state` modules hold **~4,100 lines** of state and carry a
+test that fails if any of them names `gtk4::` or `adw::`
+(`the_state_modules_name_no_gtk_type` in `main.rs`).
+
+`pages.rs` went from 17,574 to **9,653 lines of code** (plus a 3,900-line widget
+test module that goes with the renderer).
+
+## The wall: `app::Chat`
+
+`impl Chat` in `apps/muse/src/app.rs` is **one 4,244-line block, 129 methods**.
+Only 15 methods contain literal `gtk4::`; the rest touch widgets indirectly
+through fields (`transcript: ListBox`, `composer_row: ComposerRow`, `panel_*`
+labels, `notice`, `model_combo`) — which is why no mechanical split is possible.
+
+The logic it holds is the app's primary path: send (composer → provider or
+session), streaming deltas, stop, history/open/delete, model choice, approvals,
+policy, local host, dictation. `webui`'s `WebRoutes` are closures over these
+methods; `main.rs` builds the whole GTK window around them.
+
+## Port order
+
+1. **Dependencies.** Add `glib`/`gio` as direct deps (GLib, not GTK UI). They are
+   already in the lock as `gtk4`'s transitive deps, so the Flatpak vendor tree
+   already carries them; only `Cargo.toml`/`Cargo.lock` change.
+2. **`core.rs`: `Core` replaces `Chat`.** Keep the fields that are state —
+   `session`, `client`, `live_tx`, `provider_turn`, `thread`, `composer`
+   (`composer::Composer` is pure; only `ComposerRow` is GTK), `recording`,
+   `armed_delete`, `local_host`, `send_note`. Delete the widget fields.
+3. **Replace each widget seam with the state that already exists.** The React
+   page reads these, so the headless host writes the same things the painter
+   wrote:
+   | Widget seam | Replacement |
+   |---|---|
+   | `self.render()` | `self.cache_web_chat()` (`HeldChat` → `chat_cache`) |
+   | `self.composer_row.refresh(..)` | `composer_cache(ComposerView)` (`page_state`) |
+   | `self.composer_row.set_input_text(..)` | `composer.set_text(..)` then `composer_cache` |
+   | `self.paint_chips()/paint_reply()/paint_pending()` | no-op; the page reads `ComposerView`/`HeldChat` |
+   | `self.say_send_note(..)` | store the note, then `composer_cache` |
+   | `self.paint_approvals/decisions/policy/panel(..)` | the `*_cache` fns already called beside them |
+   | `self.transcript` / `self.panel_*` appends | drop; rows travel in `HeldChat` |
+   | `gtk4::glib::timeout_add_local` / `idle_add_local_once` | `glib::timeout_add_local` / `glib::idle_add_local_once` (same types) |
+   | `self.composer_row.input.clipboard()` | refuse; the page's paste path is `attach_blob` |
+4. **Port the 45 route methods** onto `Core`, keeping sentences byte-identical.
+   `web_send`/`send_text`/`send_via_provider`/`start_live` are the meat; the rest
+   are short dispatches.
+5. **`main.rs` on a plain GLib loop.** `gio::Application` (single instance +
+   activation, no GTK), build `Core`, `web_shell::install(client, routes)`,
+   `web_shell::launch`, updater/scheduler beats on the loop. Delete
+   `build_ui*`, `show_main`, `show_signin`, `signin_in_shell`, `show_first_run`.
+6. **Delete, one commit each:** `pages.rs`, `app.rs`, `chat_view.rs`,
+   `composer.rs`'s row (keep `Composer`/`Dispatch`/`StagedImage`), `signin.rs`,
+   `widget.rs`, `fixture.rs`, `window_state.rs`, `desktop.rs`'s GTK parts.
+   Then `gtk4`/`libadwaita` leave `Cargo.toml`.
+7. **Packaging.** `scripts/build-appimage.sh`: stop deploying GTK4/WebKitGTK 6.0
+   (the `patch-webkit-path.py` stage, the 6.0 helper rpaths, the icon resource
+   built with `glib-compile-resources` under GTK4); `flatpak/` manifest modules
+   for GTK4/libadwaita go too. Re-measure the artifact — the bundle should lose
+   tens of MB.
+
+## Verification
+
+- Per commit: `cargo fmt --all`, `clippy -p muse --all-targets --locked -- -D
+  warnings`, `cargo test -p muse --bin muse --locked`, and the web suite in
+  `apps/muse/ui` when the document changes.
+- The whole-workspace suite includes GTK widget tests and exceeds a 10-minute
+  terminal budget; run the bin target and say the full suite was not re-run.
+- Before deleting `app.rs`, prove the headless host on a real seat: launch on
+  Wayland with no `DISPLAY`, read history, open a thread, and send **one**
+  message to a scratch thread, then confirm the row and the reply land in
+  `chat.snapshot`. That send is the only step that cannot be done unattended.
+- After the AppImage rebuild: launch with `env -u DISPLAY`, confirm the window
+  paints, `xlsclients` stays empty, and the bundle size dropped.
