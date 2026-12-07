@@ -27,6 +27,14 @@ test that fails if any of them names `gtk4::` or `adw::`
 `pages.rs` went from 17,574 to **9,653 lines of code** (plus a 3,900-line widget
 test module that goes with the renderer).
 
+Structural note for whoever deletes the tests: the `#[cfg(test)] pub(crate) mod
+tests` block does **not** run to end of file — it ends at line 12,892 and 664
+lines of real state (activity, connector detail and their stores) follow it.
+Cutting from the `#[cfg(test)]` marker to EOF therefore deletes live code; cut
+to the module's closing brace instead, and `chat_view.rs`'s one GTK test calls
+`pages::tests::a_press_rewords_every_row_from_the_one_arm`, so it goes in the
+same commit.
+
 ## The wall: `app::Chat`
 
 `impl Chat` in `apps/muse/src/app.rs` is **one 4,244-line block, 129 methods**.
