@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+mod account_state;
 mod app;
 mod archived;
 mod chat;
