@@ -16,6 +16,7 @@ mod connectors;
 mod desktop;
 mod fixture;
 mod freebuff;
+mod handoffs;
 mod images;
 mod local_host;
 mod login;

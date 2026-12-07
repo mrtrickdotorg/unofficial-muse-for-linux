@@ -287,8 +287,17 @@ session id was not the missing piece either. Streaming stays unbuilt; single-sho
 `voice.dictation` remains the shipped path. The exit probe needs a seat that can capture the
 Mac app's full handshake (a local proxy), not more blind frames.
 
-**G5 — Small handoffs.** Chrome-extension upsell and invite redemption are link-outs with
-local copy, no wire write; they belong with the Freebuff-style handoff already shipped.
+**G5 — Small handoffs (landed, Dec 6, 2026).** `handoff.extension` opens
+`https://muse.ai/chrome-extension` — the path 15.1 opens — in the reader's browser, and
+`handoff.invite` takes a pasted code, drops surrounding whitespace and a pasted
+`muse.ai/invite/…` prefix, refuses anything outside `[A-Za-z0-9_-]{1,64}` naming the rule it
+broke, and opens `https://muse.ai/invite/<code>`. Neither installs, signs in, stores, or
+sends anything: the reply is the address plus the app's own sentence, carried in the settings
+snapshot so the page prints one string. The Settings page paints them in the General pane
+(the extension row 15.1 advertises) and the Account pane (invites). Tests: code validation and
+reply shapes in the module, the command wiring including a refused paste that answers with no
+URL, and both page presses (306 web tests across 28 files, 363 Rust bin tests). The GTK
+renderer, in retirement, gets no new rows.
 
 **G6 — Locked Use / CVM PIN decision.** Record as a macOS boundary unless the owner wants a
 Linux analog: the Mac modifies the login authorization chain and the screensaver policy

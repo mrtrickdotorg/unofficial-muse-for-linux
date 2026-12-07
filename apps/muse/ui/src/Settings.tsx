@@ -136,6 +136,14 @@ export function Settings() {
   // page made up. Under the app's test build the press records the choice.
   const [freebuffStatus, setFreebuffStatus] = useState<string | null>(null);
   const [freebuffBusy, setFreebuffBusy] = useState(false);
+  // The small handoffs: the extension's page and a pasted invite code. Each
+  // press answers with the address the app opened, and this page paints that
+  // sentence rather than one of its own.
+  const [extensionStatus, setExtensionStatus] = useState<string | null>(null);
+  const [extensionBusy, setExtensionBusy] = useState(false);
+  const [inviteCode, setInviteCode] = useState("");
+  const [inviteStatus, setInviteStatus] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
   // The Models pane's second, additive line: the app probes three loopback
   // ports on a worker thread. It is read apart from the account's own model
   // route, so a refusal of one never blanks the other.
@@ -437,6 +445,39 @@ export function Settings() {
     }
   };
 
+  const openExtension = async () => {
+    if (extensionBusy) return;
+    setExtensionBusy(true);
+    try {
+      const answer = await call<{ ok: boolean; sentence: string }>("handoff.extension");
+      setExtensionStatus(answer.sentence);
+    } catch (failure) {
+      setExtensionStatus(sentence(failure));
+    } finally {
+      setExtensionBusy(false);
+    }
+  };
+
+  // One press, one handoff: the app validates the code, builds the invite URL
+  // and opens it in the reader's browser. The page sends nothing itself and
+  // keeps no copy of the code beyond this field.
+  const redeemInvite = async () => {
+    if (inviteBusy || inviteCode.trim() === "") return;
+    setInviteBusy(true);
+    try {
+      const answer = await call<{ ok: boolean; sentence: string }>(
+        "handoff.invite",
+        15_000,
+        { code: inviteCode },
+      );
+      setInviteStatus(answer.sentence);
+    } catch (failure) {
+      setInviteStatus(sentence(failure));
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
   return (
     <div className="page settings-page">
       <div className="top">
@@ -533,6 +574,33 @@ export function Settings() {
               it is not claiming there are none.
             </p>
           )}
+
+          {/* Invite redemption is Muse's own page: the code is minted and
+              spent on the server, so this opens `muse.ai/invite/<code>` in the
+              reader's browser and paints the app's answer. */}
+          <h2 className="section">Invites</h2>
+          <p className="note">
+            {data?.invite_note ??
+              "An invite is redeemed on Muse's own site. Paste the code and this opens the invite page in your browser: the app sends nothing and keeps no copy."}
+          </p>
+          <div className="host-actions">
+            <input
+              className="search-input"
+              aria-label="Invite code"
+              placeholder="Invite code"
+              value={inviteCode}
+              onChange={(event) => setInviteCode(event.target.value)}
+            />
+            <button
+              type="button"
+              className="inline-button"
+              disabled={inviteBusy || inviteCode.trim() === ""}
+              onClick={() => void redeemInvite()}
+            >
+              {inviteBusy ? "Opening…" : "Redeem invite"}
+            </button>
+          </div>
+          {inviteStatus && <p className="note">{inviteStatus}</p>}
         </div>
       )}
 
@@ -640,6 +708,23 @@ export function Settings() {
                 "The chat panel has not read policy settings in this session, so this page is not claiming there are none."}
             </p>
           )}
+
+          {/* The extension lives in the reader's browser; Muse installs it
+              from its own page, which this row opens. */}
+          <h2 className="section">{data?.extension_title ?? "Get the Muse Chrome extension"}</h2>
+          <p className="note">
+            {data?.extension_note ??
+              "The extension lives in your browser, and Muse installs it from its own page. This opens that page; nothing is installed or signed in from here."}
+          </p>
+          <button
+            type="button"
+            className="inline-button"
+            disabled={extensionBusy}
+            onClick={() => void openExtension()}
+          >
+            {extensionBusy ? "Opening…" : "Open extension page"}
+          </button>
+          {extensionStatus && <p className="note">{extensionStatus}</p>}
         </div>
       )}
 

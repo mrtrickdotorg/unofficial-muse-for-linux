@@ -670,6 +670,13 @@ export type SettingsSnapshot = {
   /// The Freebuff card's explanation: the app words it once, in
   /// `freebuff::CARD_NOTE`, and both surfaces print that string.
   freebuff_note?: string;
+  // The two small handoffs' words and address, worded once in the app
+  // (handoffs::EXTENSION_TITLE and friends) and carried so the page prints
+  // the same strings the command answers with.
+  extension_title?: string;
+  extension_note?: string;
+  extension_url?: string;
+  invite_note?: string;
   // Optional only for a fixture that predates the picker: the native payload
   // always carries it, and a snapshot without one paints "not read yet".
   voices?: SettingsVoices;

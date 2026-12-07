@@ -7973,6 +7973,12 @@ pub(crate) struct HeldSettings {
     /// The Freebuff card's explanation, worded once in `freebuff::CARD_NOTE`:
     /// the native card and the shell print the same string.
     pub freebuff_note: String,
+    /// The two small handoffs' words and address, worded once in
+    /// `handoffs`: Settings prints the same strings the command answers with.
+    pub extension_title: String,
+    pub extension_note: String,
+    pub extension_url: String,
+    pub invite_note: String,
 }
 
 thread_local! {
@@ -8027,6 +8033,10 @@ pub(crate) fn settings_snapshot() -> HeldSettings {
         voices: voices_snapshot(),
         pane_note: SETTINGS_PANE_NO_ROUTE.to_owned(),
         freebuff_note: crate::freebuff::CARD_NOTE.to_owned(),
+        extension_title: crate::handoffs::EXTENSION_TITLE.to_owned(),
+        extension_note: crate::handoffs::EXTENSION_NOTE.to_owned(),
+        extension_url: crate::handoffs::EXTENSION_URL.to_owned(),
+        invite_note: crate::handoffs::INVITE_NOTE.to_owned(),
     }
 }
 

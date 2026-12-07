@@ -2633,6 +2633,18 @@ pub(crate) fn handle_command_with(
         // freebuff.com/chat in the reader's browser otherwise -- never its
         // endpoints, and never a Freebuff credential.
         "freebuff.open" => Answer::Now(crate::freebuff::open()),
+        // The two small handoffs: the extension page and an invite's page are
+        // Muse's own work, so the press opens the address in the reader's
+        // browser and answers with it. Nothing is installed, sent or stored,
+        // and a pasted code is validated before it becomes a path segment.
+        "handoff.extension" => Answer::Now(crate::handoffs::extension()),
+        "handoff.invite" => {
+            let code = request
+                .get("code")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            Answer::Now(crate::handoffs::invite(code))
+        }
         "settings.sign_out" => route_answer(routes.map(|routes| (routes.sign_out)())),
         // The host polls its own controller every 250 ms and the native paint
         // re-projects each time, so this answer follows that pump: the page
@@ -5770,6 +5782,57 @@ mod tests {
                     || line.contains("AppImage")
                     || line.contains("freebuff.com/chat")),
             "the answer carries a sentence the page can paint, got {reply}"
+        );
+    }
+
+    /// The two small handoffs are local actions too: the press answers at once
+    /// with the address it would open, and a paste that is not a code is
+    /// refused with its reason and no URL.
+    #[test]
+    fn the_small_handoffs_answer_with_their_addresses() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":24,"cmd":"handoff.extension"}"#, None, None);
+        assert_eq!(id, serde_json::json!(24));
+        assert_eq!(command, "handoff.extension");
+        let Answer::Now(reply) = answer else {
+            panic!("the extension row answers at once");
+        };
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        assert_eq!(
+            reply["url"],
+            serde_json::json!("https://muse.ai/chrome-extension")
+        );
+
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":25,"cmd":"handoff.invite","code":" abc123 "}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("the invite press answers at once");
+        };
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        assert_eq!(
+            reply["url"],
+            serde_json::json!("https://muse.ai/invite/abc123")
+        );
+
+        // A pasted sentence never becomes a path segment, and the refused
+        // press carries no address for the page to paint.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":26,"cmd":"handoff.invite","code":"https://elsewhere.example/x"}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("the refused invite answers at once");
+        };
+        assert_eq!(reply["ok"], serde_json::json!(false));
+        assert!(reply["url"].is_null());
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|line| line.contains("letters, digits"))
         );
     }
 

@@ -881,4 +881,71 @@ describe("the Settings web page", () => {
       expect(commands).toHaveLength(before);
     }
   });
+
+  it("opens the extension's page and paints the app's answer", async () => {
+    const held = bootPayload({
+      extension_title: "Get the Muse Chrome extension",
+      extension_note: "The extension lives in your browser, and Muse installs it from its own page.",
+      extension_url: "https://muse.ai/chrome-extension",
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel((command) =>
+      command === "handoff.extension"
+        ? {
+            ok: true,
+            url: "https://muse.ai/chrome-extension",
+            sentence: "Opened the Chrome extension page in your browser.",
+          }
+        : { ok: true, ...held },
+    );
+
+    render(<Settings />);
+    openPane("General");
+    // The heading is the app's own title, carried in the snapshot.
+    expect(
+      screen.getByRole("heading", { name: "Get the Muse Chrome extension", level: 2 }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open extension page" }));
+
+    expect(
+      await screen.findByText("Opened the Chrome extension page in your browser."),
+    ).toBeInTheDocument();
+    expect(commands).toContain("handoff.extension");
+  });
+
+  it("sends a pasted invite code and paints the refusal in the app's words", async () => {
+    const held = bootPayload({
+      invite_note: "An invite is redeemed on Muse's own site.",
+    });
+    window.__MUSE_BOOT__ = held;
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) =>
+        command === "handoff.invite"
+          ? {
+              ok: false,
+              url: null,
+              sentence:
+                "An invite code carries only letters, digits, dashes and underscores.",
+              error:
+                "An invite code carries only letters, digits, dashes and underscores.",
+            }
+          : { ok: true, ...held },
+      (request) => seen.push(request),
+    );
+
+    render(<Settings />);
+    openPane("Account");
+    fireEvent.change(screen.getByLabelText("Invite code"), {
+      target: { value: "two words" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Redeem invite" }));
+
+    expect(await screen.findByText(/letters, digits/)).toBeInTheDocument();
+    expect(commands).toContain("handoff.invite");
+    // The paste travels as typed; the app, not the page, decides what a code is.
+    expect(seen.find((request) => request.cmd === "handoff.invite")).toMatchObject({
+      code: "two words",
+    });
+  });
 });
