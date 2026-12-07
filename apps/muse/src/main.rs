@@ -24,6 +24,7 @@ mod pages;
 mod providers;
 mod scheduler;
 mod session;
+mod settings_view;
 mod signin;
 mod update;
 mod update_stream;
