@@ -20,6 +20,9 @@ pub(crate) struct GtkSurface {
     model: gtk4::ComboBoxText,
     panel: gtk4::Box,
     transcript: gtk4::ListBox,
+    panel_schedules: gtk4::ListBox,
+    panel_sched_head: gtk4::Label,
+    panel_today: gtk4::ListBox,
 }
 
 /// The widgets a GTK surface paints, named once at build time.
@@ -31,6 +34,9 @@ pub(crate) struct GtkParts<'a> {
     pub model: &'a gtk4::ComboBoxText,
     pub panel: &'a gtk4::Box,
     pub transcript: &'a gtk4::ListBox,
+    pub panel_schedules: &'a gtk4::ListBox,
+    pub panel_sched_head: &'a gtk4::Label,
+    pub panel_today: &'a gtk4::ListBox,
 }
 
 impl GtkSurface {
@@ -44,6 +50,9 @@ impl GtkSurface {
             model: parts.model.clone(),
             panel: parts.panel.clone(),
             transcript: parts.transcript.clone(),
+            panel_schedules: parts.panel_schedules.clone(),
+            panel_sched_head: parts.panel_sched_head.clone(),
+            panel_today: parts.panel_today.clone(),
         }
     }
 }
@@ -167,5 +176,83 @@ impl ChatSurface for GtkSurface {
             .upgrade()
             .map(|row| row.input.grab_focus())
             .unwrap_or(false)
+    }
+
+    fn render_panel(&self, snapshot: &muse_account::TasksSnapshot) {
+        while let Some(child) = self.panel_schedules.first_child() {
+            self.panel_schedules.remove(&child);
+        }
+        let count = snapshot.schedules.len();
+        self.panel_sched_head.set_text(&match count {
+            1 => "1 scheduled task".to_owned(),
+            _ => format!("{count} scheduled tasks"),
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|span| span.as_secs() as i64)
+            .unwrap_or(0);
+        for schedule in &snapshot.schedules {
+            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            let title = gtk4::Label::new(Some(&schedule.title));
+            title.set_xalign(0.0);
+            title.set_wrap(true);
+            title.set_max_width_chars(28);
+            let next = gtk4::Label::new(Some(&crate::pages::next_run_label(
+                schedule.next_run_at_utc,
+                now,
+            )));
+            next.set_xalign(0.0);
+            next.add_css_class("dim-label");
+            line.append(&title);
+            line.append(&next);
+            self.panel_schedules
+                .append(&crate::app::panel_row("alarm-symbolic", &line));
+        }
+        while let Some(child) = self.panel_today.first_child() {
+            self.panel_today.remove(&child);
+        }
+        let today = crate::app::local_today();
+        let mut section: Option<&str> = None;
+        for agent in &snapshot.agents {
+            let day = agent
+                .created_at
+                .as_deref()
+                .and_then(|stamp| stamp.split_once('T').map(|(date, _)| date));
+            let bucket = crate::app::activity_bucket(day, &today);
+            if section != Some(bucket) {
+                let head = gtk4::Label::new(Some(bucket));
+                head.set_halign(gtk4::Align::Start);
+                head.add_css_class("muse-panel-bucket");
+                let head_row = gtk4::ListBoxRow::new();
+                head_row.set_selectable(false);
+                head_row.add_css_class("muse-panel-heading");
+                head_row.set_child(Some(&head));
+                self.panel_today.append(&head_row);
+                section = Some(bucket);
+            }
+            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            let prompt = if agent.prompt.is_empty() {
+                "(activity)".to_owned()
+            } else {
+                agent.prompt.clone()
+            };
+            let what = gtk4::Label::new(Some(&prompt));
+            what.set_xalign(0.0);
+            what.set_wrap(true);
+            what.set_lines(2);
+            what.set_max_width_chars(28);
+            what.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            line.append(&what);
+            if let Some(status) = agent.status.as_deref()
+                && !status.is_empty()
+            {
+                let state = gtk4::Label::new(Some(status));
+                state.set_xalign(0.0);
+                state.add_css_class("dim-label");
+                line.append(&state);
+            }
+            self.panel_today
+                .append(&crate::app::panel_row("system-run-symbolic", &line));
+        }
     }
 }

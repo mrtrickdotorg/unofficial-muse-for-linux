@@ -187,7 +187,7 @@ fn panel_tile(icon: &str) -> gtk4::Box {
 
 /// One panel row: the tile, then the row's own text column, sized to
 /// the web's 56px pitch by the sheet.
-fn panel_row(icon: &str, body: &gtk4::Box) -> gtk4::ListBoxRow {
+pub(crate) fn panel_row(icon: &str, body: &gtk4::Box) -> gtk4::ListBoxRow {
     let row = gtk4::ListBoxRow::new();
     row.set_selectable(false);
     let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -389,9 +389,6 @@ pub struct Chat {
     panel_toggle: gtk4::Button,
     panel_name: gtk4::Label,
     panel_status: gtk4::Label,
-    panel_sched_head: gtk4::Label,
-    panel_schedules: gtk4::ListBox,
-    panel_today: gtk4::ListBox,
     panel_approvals: gtk4::ListBox,
     panel_approvals_empty: gtk4::Label,
     panel_decisions: gtk4::ListBox,
@@ -694,6 +691,9 @@ impl Chat {
                 model: &model_combo,
                 panel: &panel,
                 transcript: &transcript,
+                panel_schedules: &panel_schedules,
+                panel_sched_head: &panel_sched_head,
+                panel_today: &panel_today,
             },
         ));
         let chat = Rc::new(Self {
@@ -720,9 +720,6 @@ impl Chat {
             panel_name,
             panel_toggle: panel_toggle.clone(),
             panel_status,
-            panel_sched_head,
-            panel_schedules,
-            panel_today,
             panel_approvals,
             panel_approvals_empty,
             panel_decisions,
@@ -2236,81 +2233,7 @@ impl Chat {
     /// groups it — Today, Yesterday, Earlier. Rows are text; the runs
     /// themselves stay on the Tasks page.
     fn paint_panel(&self, snapshot: &muse_account::TasksSnapshot) {
-        while let Some(child) = self.panel_schedules.first_child() {
-            self.panel_schedules.remove(&child);
-        }
-        let count = snapshot.schedules.len();
-        self.panel_sched_head.set_text(&match count {
-            1 => "1 scheduled task".to_owned(),
-            _ => format!("{count} scheduled tasks"),
-        });
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|span| span.as_secs() as i64)
-            .unwrap_or(0);
-        for schedule in &snapshot.schedules {
-            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            let title = gtk4::Label::new(Some(&schedule.title));
-            title.set_xalign(0.0);
-            title.set_wrap(true);
-            title.set_max_width_chars(28);
-            let next = gtk4::Label::new(Some(&super::pages::next_run_label(
-                schedule.next_run_at_utc,
-                now,
-            )));
-            next.set_xalign(0.0);
-            next.add_css_class("dim-label");
-            line.append(&title);
-            line.append(&next);
-            self.panel_schedules
-                .append(&panel_row("alarm-symbolic", &line));
-        }
-        while let Some(child) = self.panel_today.first_child() {
-            self.panel_today.remove(&child);
-        }
-        let today = local_today();
-        let mut section: Option<&str> = None;
-        for agent in &snapshot.agents {
-            let day = agent
-                .created_at
-                .as_deref()
-                .and_then(|stamp| stamp.split_once('T').map(|(date, _)| date));
-            let bucket = activity_bucket(day, &today);
-            if section != Some(bucket) {
-                let head = gtk4::Label::new(Some(bucket));
-                head.set_halign(gtk4::Align::Start);
-                head.add_css_class("muse-panel-bucket");
-                let head_row = gtk4::ListBoxRow::new();
-                head_row.set_selectable(false);
-                head_row.add_css_class("muse-panel-heading");
-                head_row.set_child(Some(&head));
-                self.panel_today.append(&head_row);
-                section = Some(bucket);
-            }
-            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            let prompt = if agent.prompt.is_empty() {
-                "(activity)".to_owned()
-            } else {
-                agent.prompt.clone()
-            };
-            let what = gtk4::Label::new(Some(&prompt));
-            what.set_xalign(0.0);
-            what.set_wrap(true);
-            what.set_lines(2);
-            what.set_max_width_chars(28);
-            what.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            line.append(&what);
-            if let Some(status) = agent.status.as_deref()
-                && !status.is_empty()
-            {
-                let state = gtk4::Label::new(Some(status));
-                state.set_xalign(0.0);
-                state.add_css_class("dim-label");
-                line.append(&state);
-            }
-            self.panel_today
-                .append(&panel_row("system-run-symbolic", &line));
-        }
+        self.surface.render_panel(snapshot);
     }
     /// The running status: while a send is in flight the log ends with one
     /// Muse bubble saying so, in the place the reply will land. Painted from

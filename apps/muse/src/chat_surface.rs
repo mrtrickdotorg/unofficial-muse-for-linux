@@ -61,4 +61,6 @@ pub(crate) trait ChatSurface {
     fn focus_transcript(&self) -> bool;
     /// Put the keyboard in the composer's entry, or say it would not take it.
     fn focus_input(&self) -> bool;
+    /// Paint the profile panel's scheduled tasks and today's activity.
+    fn render_panel(&self, snapshot: &muse_account::TasksSnapshot);
 }
