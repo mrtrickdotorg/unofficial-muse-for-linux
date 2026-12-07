@@ -30,6 +30,7 @@ const SKIP_DIRS: &[&str] = &[
     "build",
     ".git",
     ".freebuff",
+    ".flatpak-builder",
 ];
 
 const FORBIDDEN: &[&str] = &["set_var(", "remove_var("];
@@ -68,8 +69,21 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if path.is_dir() {
-            if SKIP_DIRS.contains(&name.as_ref()) {
+        // A checkout is not a sandbox: a leftover packaging tree can hold a
+        // `var/run -> /run` symlink, and following it walks the live system
+        // until the test looks hung. Only real directories are descended, and
+        // build trees are skipped whatever their suffix.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            if SKIP_DIRS.contains(&name.as_ref())
+                || name.starts_with("build")
+                || name.starts_with("vendor")
+            {
                 continue;
             }
             rust_files(&path, out);
