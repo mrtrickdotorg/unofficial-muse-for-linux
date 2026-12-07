@@ -20,6 +20,7 @@ mod desktop;
 mod fixture;
 mod freebuff;
 mod handoffs;
+mod headless_surface;
 mod images;
 mod listings_view;
 mod local_host;
