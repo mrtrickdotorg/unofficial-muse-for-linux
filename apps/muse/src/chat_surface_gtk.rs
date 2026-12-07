@@ -18,6 +18,7 @@ pub(crate) struct GtkSurface {
     notice: gtk4::Label,
     older: gtk4::Button,
     model: gtk4::ComboBoxText,
+    panel: gtk4::Box,
 }
 
 impl GtkSurface {
@@ -28,6 +29,7 @@ impl GtkSurface {
         notice: &gtk4::Label,
         older: &gtk4::Button,
         model: &gtk4::ComboBoxText,
+        panel: &gtk4::Box,
     ) -> Self {
         Self {
             row: Rc::downgrade(row),
@@ -36,6 +38,7 @@ impl GtkSurface {
             notice: notice.clone(),
             older: older.clone(),
             model: model.clone(),
+            panel: panel.clone(),
         }
     }
 }
@@ -102,5 +105,13 @@ impl ChatSurface for GtkSurface {
                 picked(id.to_string());
             }
         });
+    }
+
+    fn panel_shown(&self) -> bool {
+        self.panel.is_visible()
+    }
+
+    fn show_panel(&self, shown: bool) {
+        self.panel.set_visible(shown);
     }
 }

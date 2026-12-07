@@ -204,7 +204,7 @@ fn panel_row(icon: &str, body: &gtk4::Box) -> gtk4::ListBoxRow {
 /// largest position, which is exactly the panel's floor. Once the reader
 /// has dragged the divider, their position wins and this does nothing.
 fn pin_panel(chat: &Chat, split: &gtk4::Paned) {
-    if chat.panel_dragged.get() || !chat.panel.is_visible() {
+    if chat.panel_dragged.get() || !chat.surface.panel_shown() {
         return;
     }
     let floor = split.max_position();
@@ -693,6 +693,7 @@ impl Chat {
             &notice,
             &older_button,
             &model_combo,
+            &panel,
         ));
         let chat = Rc::new(Self {
             session: Rc::new(RefCell::new(Session::new())),
@@ -834,14 +835,14 @@ impl Chat {
     /// the panel was, and the column must take that room back. A
     /// reader who dragged the divider gets it back where it was.
     fn toggle_panel(&self) {
-        self.face_panel(!self.panel.is_visible());
+        self.face_panel(!self.surface.panel_shown());
     }
 
     /// Show or fold the panel without a reader press -- the page drawer
     /// steps aside for it while it is open. Same state a press leaves
     /// behind, header button included, so the two never disagree.
     pub fn set_panel_shown(&self, showing: bool) {
-        if self.panel.is_visible() == showing {
+        if self.surface.panel_shown() == showing {
             return;
         }
         self.face_panel(showing);
@@ -849,7 +850,7 @@ impl Chat {
 
     /// Whether the details panel is on screen.
     pub fn panel_shown(&self) -> bool {
-        self.panel.is_visible()
+        self.surface.panel_shown()
     }
 
     fn face_panel(&self, showing: bool) {
@@ -859,7 +860,7 @@ impl Chat {
         if showing {
             self.panel_dragged.set(false);
         }
-        self.panel.set_visible(showing);
+        self.surface.show_panel(showing);
         let (icon, tip) = if showing {
             ("window-close-symbolic", "Hide the details panel")
         } else {
@@ -887,7 +888,7 @@ impl Chat {
     /// was folded: a hidden pane cannot take the keyboard, and the walk
     /// asking for it is the reader asking to see it.
     pub fn focus_panel(&self) -> bool {
-        if !self.panel.is_visible() {
+        if !self.surface.panel_shown() {
             self.set_panel_shown(true);
         }
         focus_first(self.panel.upcast_ref()) || self.panel_toggle.grab_focus()
@@ -1055,7 +1056,7 @@ impl Chat {
             let weak = Rc::downgrade(&chat);
             split.connect_position_notify(move |split| {
                 let Some(chat) = weak.upgrade() else { return };
-                if chat.panel_dragged.get() || !chat.panel.is_visible() {
+                if chat.panel_dragged.get() || !chat.surface.panel_shown() {
                     return;
                 }
                 if chat.panel_press.get() {

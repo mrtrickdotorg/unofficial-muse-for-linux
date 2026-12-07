@@ -37,4 +37,8 @@ pub(crate) trait ChatSurface {
     fn model_select(&self, id: Option<&str>);
     /// Take one press of the picker: the id it now shows.
     fn on_model_changed(&self, picked: std::rc::Rc<dyn Fn(String)>);
+    /// Whether the profile panel is standing open.
+    fn panel_shown(&self) -> bool;
+    /// Open or fold the profile panel.
+    fn show_panel(&self, shown: bool);
 }
