@@ -261,7 +261,15 @@ rather than overwriting. No retries; a PUT transport failure is `Uncertain`. Pro
 loopback tests (the If-Match header and preserved fields; a moved card refused with the handle
 spent; invalid href/name refused before the wire). **Remaining:** the app layer —
 `contacts.edit`/`contacts.edit_confirm` commands, the in-memory sheet, the edit form in the
-React detail pane, and their command/DOM tests.
+React detail pane, and their command/DOM tests. **App half landed (Dec 6, 2026):** `contacts.edit`
+stages the two fields in memory (one staged edit at a time; restaging drops the old handle),
+`contacts.edit_confirm` approves on a worker (one `If-Match` PUT, then the books are read
+again), the held state carries `stagedEdit`/`edited`/`editError` with their own sentence lines,
+and the React detail pane shows the prefilled name/organization fields with **Stage edit** /
+**Save edit**. Proven by the command layer refusing an unlinked edit and an empty approval
+before any worker, and by the page test staging locally then confirming the approving press
+(304 web tests across 28 files). Only the React window carries the form — the GTK renderer is
+in retirement and ships no new page for this.
 
 **G4 — Dictation streaming (existing M3).** 15.1 ships
 `hatch_web:enable_dictation_asr_streaming` and the duplex endpoint; the staged blocker is

@@ -404,3 +404,60 @@ describe("the Contacts add-contact sheet", () => {
     expect(screen.queryByText(/read did not finish/)).toBeNull();
   });
 });
+
+describe("editing an opened contact", () => {
+  it("stages locally, then saves with one approving press", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (command) => {
+        const base = boot({ linked: true, books: colleagues, rows, loaded: true, detail: ada });
+        if (command === "contacts.edit") {
+          return {
+            ...base,
+            stagedEdit: {
+              href: ada.href,
+              name: "Ada King",
+              organization: "Analytical Engines Ltd",
+            },
+            sentence: "Staged an edit. Nothing has been sent yet.",
+          };
+        }
+        if (command === "contacts.edit_confirm") {
+          return {
+            ...base,
+            edited: ada.href,
+            sentence: "The service accepted the edit.",
+          };
+        }
+        return base;
+      },
+      (request) => seen.push(request),
+    );
+
+    render(<Contacts />);
+    await waitFor(() => expect(screen.getByLabelText("Open Ada Lovelace")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Open Ada Lovelace"));
+    await waitFor(() => expect(screen.getByLabelText("Edit name")).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Edit name"), { target: { value: "Ada King" } });
+    fireEvent.change(screen.getByLabelText("Edit organization"), {
+      target: { value: "Analytical Engines Ltd" },
+    });
+    fireEvent.click(screen.getByText("Stage edit"));
+
+    await waitFor(() => expect(commands).toContain("contacts.edit"));
+    const staged = seen.find((request) => request.cmd === "contacts.edit");
+    expect(staged).toMatchObject({
+      href: ada.href,
+      name: "Ada King",
+      organization: "Analytical Engines Ltd",
+    });
+    await waitFor(() => expect(screen.getByText(/Staged edit: Ada King/)).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Save edit"));
+    await waitFor(() => expect(commands).toContain("contacts.edit_confirm"));
+    await waitFor(() =>
+      expect(screen.getByText(/read again to prove it is listed/)).toBeTruthy(),
+    );
+  });
+});

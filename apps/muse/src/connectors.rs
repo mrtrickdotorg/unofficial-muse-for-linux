@@ -1400,6 +1400,14 @@ pub(crate) struct ContactStage {
     pub book_path: String,
 }
 
+/// An edit staged in memory: which card, and the two fields it will rewrite.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub(crate) struct ContactEditStage {
+    pub href: String,
+    pub name: String,
+    pub organization: String,
+}
+
 /// The contacts page's state. No field holds a password.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct HeldContacts {
@@ -1427,6 +1435,11 @@ pub(crate) struct HeldContacts {
     pub stage_error: Option<String>,
     /// An add press's refusal, kept apart from both.
     pub add_error: Option<String>,
+    /// An edit staged in memory, before approval.
+    pub staged_edit: Option<Box<ContactEditStage>>,
+    /// The href an accepted edit wrote, and its own refusal kept apart.
+    pub edited: Option<String>,
+    pub edit_error: Option<String>,
 }
 
 /// Credentials for one contacts session, kept apart from the paintable state.
@@ -1436,6 +1449,8 @@ struct ContactsSecret {
     books: Vec<muse_contacts::AddressBook>,
     /// The card staged by [`stage_contact`], before approval.
     pending: Option<muse_contacts::PendingCreate>,
+    /// The edit staged by [`stage_contact_edit`], before approval.
+    pending_edit: Option<muse_contacts::PendingEdit>,
     /// The one client this session stages and approves with: a staged draft
     /// lives in its client's own queue, so approval must reach that client.
     client: Arc<muse_contacts::ContactsClient>,
@@ -1527,6 +1542,9 @@ pub(crate) fn link_contacts(
             if let Some(pending) = old.pending.take() {
                 old.client.deny_create(&pending);
             }
+            if let Some(edit) = old.pending_edit.take() {
+                old.client.deny_edit(&edit);
+            }
             wipe(&mut old.password);
         }
         *secret = Some(ContactsSecret {
@@ -1534,6 +1552,7 @@ pub(crate) fn link_contacts(
             password: password.to_owned(),
             books: Vec::new(),
             pending: None,
+            pending_edit: None,
             client: Arc::new(muse_contacts::ContactsClient::new()),
         });
     }
@@ -1556,6 +1575,9 @@ pub(crate) fn forget_contacts() -> HeldContacts {
     {
         if let Some(pending) = old.pending.take() {
             old.client.deny_create(&pending);
+        }
+        if let Some(edit) = old.pending_edit.take() {
+            old.client.deny_edit(&edit);
         }
         wipe(&mut old.password);
     }
@@ -1864,6 +1886,109 @@ pub(crate) fn add_contact() -> HeldContacts {
     read
 }
 
+/// Stage one card edit in memory. The crate validates and stages it; nothing is
+/// sent until [`edit_contact`] approves it.
+pub(crate) fn stage_contact_edit(
+    href: &str,
+    name: &str,
+    organization: &str,
+) -> Result<HeldContacts, String> {
+    if !contacts_linked() {
+        return Err(
+            "Link an address book first: this page keeps no credentials of its own.".to_owned(),
+        );
+    }
+    let name = name.trim();
+    let organization = organization.trim();
+    if name.is_empty() {
+        return Err("Type the contact's name first.".to_owned());
+    }
+    if name.chars().count() > 200 {
+        return Err("That name is longer than 200 characters.".to_owned());
+    }
+    if organization.chars().count() > 200 {
+        return Err("That organization is longer than 200 characters.".to_owned());
+    }
+    if name.contains('\0') || organization.contains('\0') {
+        return Err("That field carries a control character.".to_owned());
+    }
+    let edit = muse_contacts::ContactEdit {
+        href: href.trim().to_owned(),
+        name: name.to_owned(),
+        organization: organization.to_owned(),
+    };
+    let mut locked = contacts_secret()
+        .lock()
+        .map_err(|_| "The contacts session is unavailable.".to_owned())?;
+    let secret = locked.as_mut().ok_or_else(|| {
+        "Link an address book first: this page keeps no credentials of its own.".to_owned()
+    })?;
+    let pending = secret
+        .client
+        .queue_edit(edit.clone())
+        .map_err(|failure| failure.to_string())?;
+    // One staged edit at a time: restaging drops the previous handle so an
+    // orphaned edit cannot be approved by a later press.
+    if let Some(old) = secret.pending_edit.take() {
+        secret.client.deny_edit(&old);
+    }
+    secret.pending_edit = Some(pending);
+    let mut held = contacts_snapshot();
+    held.linked = true;
+    held.staged_edit = Some(Box::new(ContactEditStage {
+        href: edit.href.clone(),
+        name: edit.name.clone(),
+        organization: edit.organization.clone(),
+    }));
+    held.edited = None;
+    held.edit_error = None;
+    drop(locked);
+    contacts_cache(held.clone());
+    Ok(held)
+}
+
+/// Approve the staged edit: exactly one `If-Match` PUT, then the address books
+/// read again, because the receipt is not the card being listed.
+pub(crate) fn edit_contact() -> HeldContacts {
+    let mut held = contacts_snapshot();
+    let Some((account, password, pending, client)) =
+        contacts_secret().lock().ok().and_then(|mut secret| {
+            let secret = secret.as_mut()?;
+            Some((
+                secret.account.clone(),
+                secret.password.clone(),
+                secret.pending_edit.take()?,
+                secret.client.clone(),
+            ))
+        })
+    else {
+        held.staged_edit = None;
+        held.edit_error = Some("Nothing is staged: stage an edit first.".to_owned());
+        held.busy = false;
+        contacts_cache(held.clone());
+        return held;
+    };
+    match client.approve_edit(&account, &password, &pending) {
+        Ok(receipt) => {
+            held.staged_edit = None;
+            held.edited = Some(receipt.href);
+            held.edit_error = None;
+        }
+        Err(failure) => {
+            // The handle was consumed by the attempt, so the edit cannot be
+            // approved again: drop the preview and keep the failure's words.
+            held.staged_edit = None;
+            held.edit_error = Some(failure.to_string());
+        }
+    }
+    let mut read = read_contacts();
+    read.edited = held.edited.take();
+    read.edit_error = held.edit_error.take();
+    read.staged_edit = None;
+    contacts_cache(read.clone());
+    read
+}
+
 /// The contacts page's one sentence: what was read, what could not be, or why
 /// there is nothing. Both windows print this, so they cannot disagree.
 pub(crate) fn contacts_sentence(held: &HeldContacts) -> String {
@@ -1876,6 +2001,9 @@ pub(crate) fn contacts_sentence(held: &HeldContacts) -> String {
     }
     if let Some(error) = &held.add_error {
         return format!("The contact could not be added: {error}");
+    }
+    if let Some(error) = &held.edit_error {
+        return format!("The contact could not be edited: {error}");
     }
     if let Some(error) = &held.error {
         return format!("The contacts read did not finish: {error}");
@@ -1916,6 +2044,21 @@ pub(crate) fn contacts_sentence(held: &HeldContacts) -> String {
         line.push_str(
             " The service accepted the card; the address books were read again to prove it is listed.",
         );
+    }
+    if let Some(staged) = &held.staged_edit {
+        line.push_str(&format!(
+            " Staged an edit of “{}”: the name becomes “{}”, organization “{}”. Nothing has been sent yet: press Save edit to approve it.",
+            staged.href,
+            staged.name,
+            if staged.organization.is_empty() {
+                "(none)"
+            } else {
+                staged.organization.as_str()
+            }
+        ));
+    }
+    if held.edited.is_some() {
+        line.push_str(" The service accepted the edit; the address books were read again to prove it is listed.");
     }
     line
 }

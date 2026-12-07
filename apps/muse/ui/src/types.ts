@@ -278,8 +278,20 @@ export type ContactsSnapshot = {
   // The presses' own refusals, kept apart from `error` (the books read).
   stageError?: string | null;
   addError?: string | null;
+  // An edit staged in memory: the card, its new name and organization, and
+  // the two fields the approving If-Match PUT will rewrite. Nothing leaves the
+  // process until Save edit is pressed.
+  stagedEdit?: ContactEditStage | null;
+  edited?: string | null;
+  editError?: string | null;
   sentence: string;
   detailSentence?: string;
+};
+
+export type ContactEditStage = {
+  href: string;
+  name: string;
+  organization: string;
 };
 
 // One Feed card: the native page's own meta line, relative time, action

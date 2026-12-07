@@ -28,6 +28,10 @@ export function Contacts() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [book, setBook] = useState("");
+  // The edit's two fields: prefilled from the opened card, staged locally, and
+  // only written by the approving Save edit press.
+  const [editName, setEditName] = useState("");
+  const [editOrg, setEditOrg] = useState("");
 
   // Opening the page costs nothing on the wire: the app answers with the
   // sheet, books, rows and opened card it already holds.
@@ -144,7 +148,61 @@ export function Contacts() {
   const books = data?.books ?? [];
   const card = data?.detail ?? null;
   const staged = data?.staged ?? null;
+  const stagedEdit = data?.stagedEdit ?? null;
   const target = book || data?.selected || books[0]?.path || "";
+
+  // The edit sheet follows the opened card: opening another contact replaces
+  // the fields rather than carrying the last name forward.
+  useEffect(() => {
+    setEditName(card?.name ?? "");
+    setEditOrg(card?.organization ?? "");
+  }, [card?.href, card?.name, card?.organization]);
+
+  // Staging an edit is local: the app validates it and keeps the handle.
+  const stageEdit = useCallback(async () => {
+    if (!card) return;
+    if (!editName.trim()) {
+      setHint("Type the contact's name first.");
+      return;
+    }
+    setHint(null);
+    if (!channelAvailable()) {
+      setError("The app's command channel is not available in this window.");
+      return;
+    }
+    setBusy(true);
+    try {
+      setData(
+        await call<ContactsSnapshot>("contacts.edit", 60_000, {
+          href: card.href,
+          name: editName.trim(),
+          organization: editOrg.trim(),
+        }),
+      );
+      setError(null);
+    } catch (failure) {
+      setError(failureText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }, [card, editName, editOrg]);
+
+  // The approving press: one If-Match PUT, then the app re-reads the books.
+  const saveEdit = useCallback(async () => {
+    if (!channelAvailable()) {
+      setError("The app's command channel is not available in this window.");
+      return;
+    }
+    setBusy(true);
+    try {
+      setData(await call<ContactsSnapshot>("contacts.edit_confirm", 120_000));
+      setError(null);
+    } catch (failure) {
+      setError(failureText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   // Staging is local: the app validates the card and keeps the exact bytes.
   const stage = useCallback(async () => {
@@ -319,6 +377,59 @@ export function Contacts() {
               </p>
             ))}
             {card.note && <p className="search-for">{card.note}</p>}
+            {/* Editing writes only the name and organization; every other
+                line on the card is preserved by the crate. */}
+            <div className="contact-edit">
+              <input
+                className="search-input"
+                aria-label="Edit name"
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+              />
+              <input
+                className="search-input"
+                aria-label="Edit organization"
+                placeholder="Organization"
+                value={editOrg}
+                onChange={(event) => setEditOrg(event.target.value)}
+              />
+              <div className="search-box">
+                <button
+                  className="refresh"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void stageEdit()}
+                >
+                  Stage edit
+                </button>
+                {stagedEdit && (
+                  <button
+                    className="refresh"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void saveEdit()}
+                  >
+                    Save edit
+                  </button>
+                )}
+              </div>
+              {stagedEdit && (
+                <p className="search-for">
+                  {`Staged edit: ${stagedEdit.name}${
+                    stagedEdit.organization ? ` · ${stagedEdit.organization}` : ""
+                  }. Nothing has been sent yet.`}
+                </p>
+              )}
+              {data?.edited && (
+                <p className="search-for">
+                  The service accepted the edit; the address books were read again to prove it is
+                  listed.
+                </p>
+              )}
+              {data?.editError && (
+                <div className="banner">Contact not edited: {data.editError}</div>
+              )}
+            </div>
           </div>
         )}
       </section>

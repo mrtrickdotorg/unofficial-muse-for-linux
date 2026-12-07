@@ -485,6 +485,9 @@ fn contacts_payload(held: &crate::connectors::HeldContacts) -> serde_json::Value
         "added": held.added,
         "stageError": held.stage_error,
         "addError": held.add_error,
+        "stagedEdit": held.staged_edit,
+        "edited": held.edited,
+        "editError": held.edit_error,
         "sentence": crate::connectors::contacts_sentence(held),
         "detailSentence": crate::connectors::contact_detail_sentence(held),
     })
@@ -1223,6 +1226,16 @@ fn fresh_contact_add() -> Receiver<Fetched> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = sender.send(Fetched::Contacts(crate::connectors::add_contact()));
+    });
+    receiver
+}
+
+/// Approve a staged contact edit on a worker thread: one `If-Match` PUT, then
+/// the address books read again. The href was checked when it was staged.
+fn fresh_contact_edit() -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(Fetched::Contacts(crate::connectors::edit_contact()));
     });
     receiver
 }
@@ -3286,6 +3299,33 @@ pub(crate) fn handle_command_with(
                 Answer::Later(fresh_contact_add())
             }
         }
+        "contacts.edit" => {
+            let text = |name: &str| {
+                request
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            };
+            match crate::connectors::stage_contact_edit(
+                text("href"),
+                text("name"),
+                text("organization"),
+            ) {
+                Err(error) => Answer::Now(serde_json::json!({"ok": false, "error": error})),
+                Ok(held) => Answer::Now(contacts_reply(&held)),
+            }
+        }
+        "contacts.edit_confirm" => {
+            let held = crate::connectors::contacts_snapshot();
+            if held.staged_edit.is_none() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "nothing is staged: stage an edit first",
+                }))
+            } else {
+                Answer::Later(fresh_contact_edit())
+            }
+        }
         "contacts.open" => {
             let href = request
                 .get("href")
@@ -5072,6 +5112,33 @@ mod tests {
             reply["error"]
                 .as_str()
                 .is_some_and(|error| error.contains("link an address book first"))
+        );
+        // An edit needs the same link a read does, and its approving press has
+        // nothing staged: both answer at once.
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":89,"cmd":"contacts.edit","href":"/dav/books/c1/a.vcf","name":"A","organization":""}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("an unlinked edit answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Link an address book first"))
+        );
+        let (_, answer, _) =
+            handle_command_with(r#"{"id":90,"cmd":"contacts.edit_confirm"}"#, None, None);
+        let Answer::Now(reply) = answer else {
+            panic!("an empty edit approval answers at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("nothing is staged"))
         );
         let (_, answer, _) = handle_command_with(r#"{"id":83,"cmd":"contacts.open"}"#, None, None);
         let Answer::Now(reply) = answer else {
