@@ -79,21 +79,63 @@ The web bundle pairs it with a CVM PIN surface (`CvmPinLockedScreen` chunk,
 
 ## 3. Web-layer delta
 
-The 14.1 bundle embedded its method registry (`{method,httpMethod,path,…}`, 444 entries).
-**15.1 no longer ships paths or verbs**: `httpMethod` appears 8× as runtime field handling
-only, and no registry array survives. Route evidence is therefore call-site literals:
-`sendRequest(\`<name>\`)` yields 123 distinct methods / 149 calls (a literal scan; names built
-dynamically would be missed).
+15.1 still ships its method registry, in backtick values this time
+(`{method:\`…\`,httpMethod:\`…\`,path:\`…\`,service:\`…\`}`): **580 objects, 471 distinct
+methods**. A first pass that searched only for double-quoted `method:"…"` missed it and read
+the bundle as registry-less; the corrected parse (brace-aware, backticks consumed whole) is
+what this page reports. Diff against the pin: **256 of 258** pinned methods are present with
+an unchanged verb and path — only `connectors.accounts_link` gained
+`?capabilities={capabilities}` — and the two pin names with no 15.1 entry are
+`feed.ingest` and `feed.unit.share`, the same rename candidates 14.1 named. **215 methods are
+new**, led by `peers` (39), `email` (19), `voice` (15), `peerSpaces` (14), `spaces` (13),
+`connectors` (11), `browser` (8), `browser_task` (7), `artifacts` (5), `egress` (4),
+`sharing` (4), `travelers` (4), `computer` (3), `credentials` (3), `hotels` (3). Call-site
+literals (`sendRequest(\`<name>\`)`, 123 distinct / 149 calls) are a second check, not the
+source of record.
 
-**The one entirely new route family is `peers.*` — 37 literals, a "Connections" product:**
+**The largest new family is `peers.*` — 39 registry entries, the "Connections" product:**
 
-`peers.list`, `peers.status`, `peers.update`, `peers.avatar`, `peers.photo`,
-`peers.connections.{list,get,connect,disconnect,related,resources}`,
-`peers.invites.{create,accept,decline,delivery,link,list,open,opened,revoke}`,
-`peers.requests.{list,confirm,sas,sas.confirm}`, `peers.inbox.{list,decline,deliver}`,
-`peers.rules.{list,delete}`, `peers.shared.target`, `peers.suggestions`(+`.search`),
-`peers.activity.{list,dismiss}`, `peers.discretion.write`, `peers.disconnect`,
-`peers.reset_conversation`.
+| verb | path | method |
+|---|---|---|
+| GET | `/peers/status` | `peers.status` |
+| GET | `/peers` | `peers.list` |
+| GET | `/peers/connections` | `peers.connections.list` |
+| GET | `/peers/connections/{connection_id}` | `peers.connections.get` |
+| GET | `/peers/connections/{connection_id}/related` | `peers.connections.related` |
+| GET | `/peers/connections/{connection_id}/resources` | `peers.connections.resources` |
+| POST | `/peers/connections/{connection_id}/connect` | `peers.connections.connect` |
+| POST | `/peers/connections/{connection_id}/disconnect` | `peers.connections.disconnect` |
+| POST | `/peers/invites` | `peers.invites.create` |
+| GET | `/peers/invites` | `peers.invites.list` |
+| POST | `/peers/invites/accept` | `peers.invites.accept` |
+| POST | `/peers/invites/decline` | `peers.invites.decline` |
+| POST | `/peers/invites/{invite_id}/delivery` | `peers.invites.delivery` |
+| GET | `/peers/invites/{invite_id}/link` | `peers.invites.link` |
+| POST | `/peers/invites/open` | `peers.invites.open` |
+| GET | `/peers/invites/opened` | `peers.invites.opened` |
+| DELETE | `/peers/invites/{invite_id}` | `peers.invites.revoke` |
+| GET | `/peers/requests` | `peers.requests.list` |
+| POST | `/peers/requests/{relationship_generation_id}/confirm` | `peers.requests.confirm` |
+| GET | `/peers/requests/{relationship_generation_id}/sas` | `peers.requests.sas` |
+| POST | `/peers/requests/{relationship_generation_id}/sas/confirm` | `peers.requests.sas.confirm` |
+| GET | `/peers/inbox` | `peers.inbox.list` |
+| POST | `/peers/inbox/{delivery_id}/accept` | `peers.inbox.acceptById` |
+| POST | `/peers/inbox/decline` | `peers.inbox.decline` |
+| POST | `/peers/inbox/deliver` | `peers.inbox.deliver` |
+| GET | `/peers/{muse_id}/rules` | `peers.rules.list` |
+| DELETE | `/peers/{muse_id}/rules/{rule_id}` | `peers.rules.delete` |
+| GET | `/peers/shared/{share_id}/target` | `peers.shared.target` |
+| GET | `/peers/suggestions` | `peers.suggestions` |
+| POST | `/peers/suggestions/search` | `peers.suggestions.search` |
+| GET | `/peers/activity` | `peers.activity.list` |
+| POST | `/peers/activity/{activity_id}/dismiss` | `peers.activity.dismiss` |
+| GET | `/peers/{muse_id}/avatar/{sha256}` | `peers.avatar` |
+| GET | `/peers/{muse_id}/photo/{sha256}` | `peers.photo` |
+| GET | `/peers/{connection_id}/photo/{sha256}` | `peers.groupPicture` |
+| PATCH | `/peers/{muse_id}` | `peers.update` |
+| DELETE | `/peers/{muse_id}?…` | `peers.disconnect` |
+| POST | `/peers/{muse_id}/reset_conversation` | `peers.reset_conversation` |
+| POST | `/fs/write` | `peers.discretion.write` (registry entry aliases the fs path) |
 
 Its UI namespaces ship with it: `route_connections`, `connections_people`,
 `connections_conversation`, `connections_sharing_rules`, `connections_suggestions`,
@@ -162,19 +204,42 @@ is not committed, so "new" means "not named in the 14.1 page".)
 
 ## 5. Additional work, in order
 
-**G1 — Connections page (the one new product, and the biggest).** Probe one read
-(`peers.list` or `peers.status`) through the bridge's `raw` escape hatch to record paths and
-params; the pin's 258-route table has no `peers.*`. Only then build: people list, invite
-create/accept/revoke, inbox and requests, sharing rules, space shares, suggestions. Treat
-`peers.requests.sas`/`.sas.confirm` as a security ceremony (SAS words shown to both sides,
-one press each, never auto-confirmed); `connect`/`disconnect`/`rules.delete` are writes —
-one press, one write, state proven by re-read. Gate: a read listing answered live; no write
-ships before its shape is recorded.
+**G1 — Connections (probed, Dec 6, 2026).** The registry already records every path (table
+above), and a live read through the bridge's own Noise transport answered on this seat:
 
-**G2 — Subscription and usage.** Probe the usage read (the copy exists, the method literal
-does not). If it answers, add the Settings usage meter and the "out of usage" sentence; keep
-checkout in the browser (Meta Pay's terms forbid embedding) and keep `wallet.get` as the
-read. Gate: a live read paints remaining usage; no payment field crosses the bridge.
+- `GET /peers/status` → **200**, `contract_version:1`, `availability:"disabled"`,
+  `allowed_operations:[]`, `has_existing_state:false`. Every feature flag false except
+  `peer_sidechats:true`; `connections_peer_fields:true`; `chat_pairing`,
+  `invite_open`, `invite_inbox`, `invite_decline` false; presets `restricted`/`trusted`
+  (capabilities `chat.send`, `chat.read_history`), `invite_presets:["restricted"]`; page
+  limits 50/100.
+- `GET /peers`, `/peers/connections`, `/peers/invites`, `/peers/requests`, `/peers/inbox`,
+  `/peers/suggestions`, `/peers/activity` → **503** `peer_operation_unavailable`
+  ("this peer operation is not available in the current runtime state") or
+  `connections_unavailable` ("Connections are not enabled for this conversation").
+
+Verdict: the account is not enabled for Connections, so no listing can be proven here yet.
+What ships now — and only this — is a **status-backed Connections section**: read
+`peers.status`, paint `availability` plus the capability catalog, and show the 503 codes as
+"Connections are not enabled for this account", never as an error banner. Nothing else until
+the service enables the account or a second seat answers. `peers.requests.sas`/`.sas.confirm`
+remain a security ceremony when it does (SAS words shown to both sides, one press each, never
+auto-confirmed); `connect`/`disconnect`/`rules.delete` stay unbuilt writes.
+
+**Observation (bridge, not this repo).** The pinned CLI's Netscape cookie parser skips lines
+starting with `#`, so it cannot read the app's own jar (`#HttpOnly_muse.ai … hatch_sess …`);
+the probe stripped the `#HttpOnly_` prefix in a scratch copy. The app's own bridge path never
+uses that parser, which is why it is unnoticed. Worth fixing upstream in `muse-mcp`.
+
+**G2 — Subscription and usage.** The billing routes that exist in the 15.1 registry are
+`wallet.get`/`set`, `wallet.checkout_info` (new), `subscription.callback` and
+`subscription.redeem_complimentary`; `subscriptions.upgrade/topup`, `wallet.add_card` and
+`payment_approval.create` appear only as literals, not registry entries. Usage therefore most
+likely rides `wallet.get` (already implemented here) or a field the registry does not name —
+probe `wallet.get` and `wallet.checkout_info` once on this seat and look for usage fields
+before planning a meter. Checkout stays in the browser (Meta Pay), and no payment field
+crosses the bridge. Gate: a live read paints remaining usage; failing that, the row stays a
+recorded boundary.
 
 **G3 — Reminders and contact writes.** EventKit's roles map to open standards we already
 speak: CalDAV `VTODO` for system reminders, CardDAV `PUT` for contact edits. Both are
@@ -209,8 +274,10 @@ probe per phase first.
 
 - No macOS analyzers here: entitlements, signing identity and ObjC class inventory for
   Locked Use are unknown beyond load commands and strings.
-- 15.1 removes paths/verbs from the bundle, so `peers.*` and usage paths are unrecorded until
-  a probe answers; literal counts cannot prove a route absent.
+- The 15.1 registry is captured (471 methods, `methods-15.1.json` kept out of the tree per
+  the protocol-table rule); what remains unknown is **enablement**, not shape: this account's
+  Connections runtime answers `availability:"disabled"`, so listing/write behaviour is
+  unobserved.
 - i18n keys are hashes; 9,682 counts leaves, not sentences.
 - The `hatchReleaseNotes` directory is empty in this artifact, so no first-party changelog
   corroborates the delta.

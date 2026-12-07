@@ -14,7 +14,10 @@ Use** subsystem (authorization plug-in + guardian/installer, paired with a CVM P
 Apple Events automation, EventKit/Contacts/Photos/Speech/ScreenCaptureKit integrations, and
 79 client gates against 14.1's 72. The ordered work is G1 Connections probe → G2 usage read →
 G3 reminders/contact writes → the staged dictation probe, with the macOS-only mechanisms
-recorded as boundaries.
+recorded as boundaries. 15.1 still ships its full method registry (471 methods, 215 new), so
+the `peers.*` shapes are recorded; a live read on this seat answered `peers.status` 200 with
+`availability:"disabled"` and every other peers read 503, so the account's Connections
+runtime is off and only a status-backed section can be proven today.
 
 **Nov 30, 2026 — 14.1 recon.** The `Muse-14.1.dmg` reference is frozen with its full parity
 evaluation and the resulting work order in [endo-14.1-recon.md](endo-14.1-recon.md):
