@@ -12,6 +12,7 @@ mod app;
 mod archived;
 mod chat;
 mod chat_surface;
+mod chat_surface_gtk;
 mod chat_view;
 mod composer;
 mod connectors;

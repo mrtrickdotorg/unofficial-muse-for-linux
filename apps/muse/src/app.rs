@@ -359,7 +359,6 @@ pub struct Chat {
     /// caches the React page reads once the renderer is gone.
     surface: Rc<dyn crate::chat_surface::ChatSurface>,
     header: gtk4::Box,
-    heading: gtk4::Label,
     delete: gtk4::Button,
     client: RefCell<Option<AccountClient>>,
     older_button: gtk4::Button,
@@ -461,7 +460,7 @@ pub(crate) enum SendHome {
 impl Chat {
     pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
         let composer_row = Rc::new(composer_row);
-        let surface = Rc::new(crate::chat_surface::GtkSurface::new(&composer_row));
+
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_child(Some(&transcript));
         scrolled.add_css_class("muse-transcript");
@@ -675,6 +674,26 @@ impl Chat {
         // Thinking lives in the composer card: the pill IS the model
         // picker, filled from the service listing like before.
         let model_combo = composer_row.thinking.clone();
+        let older_button = gtk4::Button::with_label("Load older");
+        let notice = {
+            let notice = gtk4::Label::new(None);
+            notice.set_wrap(true);
+            notice.set_halign(gtk4::Align::Center);
+            notice.set_visible(false);
+            // The status line's own words are the shell's other live
+            // region: a refused paste or a failed send replaces the
+            // text in place, and the node keeps its identity, so the
+            // change is heard instead of passing unseen.
+            live_region(&notice);
+            notice
+        };
+        let surface = Rc::new(crate::chat_surface_gtk::GtkSurface::new(
+            &composer_row,
+            &heading,
+            &delete,
+            &notice,
+            &older_button,
+        ));
         let chat = Rc::new(Self {
             session: Rc::new(RefCell::new(Session::new())),
             composer: Rc::new(RefCell::new(Composer::new())),
@@ -683,22 +702,10 @@ impl Chat {
             composer_row,
             surface,
             header,
-            heading,
             delete,
             client: RefCell::new(None),
-            older_button: gtk4::Button::with_label("Load older"),
-            notice: {
-                let notice = gtk4::Label::new(None);
-                notice.set_wrap(true);
-                notice.set_halign(gtk4::Align::Center);
-                notice.set_visible(false);
-                // The status line's own words are the shell's other live
-                // region: a refused paste or a failed send replaces the
-                // text in place, and the node keeps its identity, so the
-                // change is heard instead of passing unseen.
-                live_region(&notice);
-                notice
-            },
+            older_button,
+            notice,
             armed_delete: RefCell::new(None),
             send_note: RefCell::new(None),
             painted: RefCell::new(None),
@@ -2500,10 +2507,9 @@ impl Chat {
             .or_else(|| self.session.borrow().latest_quota.clone());
         match &line {
             Some(text) => {
-                self.notice.set_text(text);
-                self.notice.set_visible(true);
+                self.surface.notice(text, true);
             }
-            None => self.notice.set_visible(false),
+            None => self.surface.notice("", false),
         }
         // The page shows the same sentence, and it is one sentence: publish the
         // line on its own rather than rebuilding the transcript to carry it.
@@ -2517,7 +2523,7 @@ impl Chat {
             *self.armed_delete.borrow_mut() = None;
         }
         let armed = self.delete_armed();
-        self.delete.set_label(delete_label(armed));
+        self.surface.delete_label(delete_label(armed));
         // The page prints the same label: a press there and a press here arm
         // one state, so both surfaces have to be told when it changes.
         crate::pages::turn_cache(armed);
@@ -2589,7 +2595,7 @@ impl Chat {
     /// "New chat" before anything is picked. Cheap enough to repaint
     /// on every render; the label only changes on a thread switch.
     fn refresh_title(&self) {
-        self.heading.set_text(&self.thread_title());
+        self.surface.heading_text(&self.thread_title());
     }
 
     /// Keep the web slice's copy of the transcript in step with the native
@@ -2702,13 +2708,11 @@ impl Chat {
     /// ready. Never a second dispatch while one is in flight.
     fn refresh_older(&self) {
         if *self.older_exhausted.borrow() {
-            self.older_button.set_label("No older messages");
-            self.older_button.set_sensitive(false);
+            self.surface.older_label("No older messages", false);
         } else if self.session.borrow().is_busy() {
-            self.older_button.set_label("Loading older\u{2026}");
-            self.older_button.set_sensitive(false);
+            self.surface.older_label("Loading older\u{2026}", false);
         } else {
-            self.older_button.set_label("Load older");
+            self.surface.older_label("Load older", true);
             self.older_button
                 .set_sensitive(self.client.borrow().is_some());
         }
