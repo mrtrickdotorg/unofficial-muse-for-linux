@@ -20,7 +20,9 @@ use super::session::Op;
 use crate::ANSWER_POLL;
 pub(crate) use crate::account_state::*;
 pub(crate) use crate::surface_state::*;
-use muse_account::{ArtifactSummary, ListingItem, Schedule, ServiceListing, TaskRun};
+use muse_account::{ArtifactSummary, ListingItem, ServiceListing};
+#[cfg(test)]
+use muse_account::{Schedule, TaskRun};
 
 // The sidebar's own context, remembered while its page is shown. A connect
 // that fails after the launch painted History can then refill that section

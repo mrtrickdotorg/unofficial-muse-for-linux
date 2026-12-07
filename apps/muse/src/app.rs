@@ -3088,7 +3088,6 @@ impl Chat {
                     // The native drawer was painted before this connect
                     // finished: refill History now, so its failure sentence
                     // is not left waiting for the next page visit.
-                    crate::pages::refresh_history();
                 }
             },
         );

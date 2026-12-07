@@ -10,8 +10,7 @@ use std::rc::Rc;
 
 use crate::pages::{
     ACTIVITY_STORE, CONNECTOR_DETAIL, CONNECTOR_DISCONNECT_ARMED, CONNECTOR_STORE,
-    CONNECTOR_WRITES, CUSTOM_DELETE_ARMED, FEED_SEARCH_STORE, HISTORY_CONTEXT, QUICK_SENDS,
-    SETTINGS_VOICE_PAGE,
+    CONNECTOR_WRITES, CUSTOM_DELETE_ARMED, FEED_SEARCH_STORE, QUICK_SENDS,
 };
 use std::time::Instant;
 
@@ -729,18 +728,6 @@ pub(crate) fn split_side_chats(
     (side, main)
 }
 
-/// The sidebar's History section: the thread listing, pinned first,
-/// with the open thread marked. Refilled on every page visit, so a
-/// new or renamed thread appears without a restart. A failed connect
-/// writes its own sentence instead of leaving an empty account, and
-/// the profile row names the linked identity beside it.
-pub(crate) fn refresh_history() {
-    HISTORY_CONTEXT.with(|slot| {
-        let ctx = slot.borrow().clone();
-        if let Some(ctx) = ctx.as_ref() {}
-    });
-}
-
 /// Whether this copy may press anything in the updater at all. Only the
 /// AppImage release updates itself, and a press that arrives on the page's
 /// command channel is no exception: the views hide the press, but they are not
@@ -1187,8 +1174,6 @@ pub(crate) fn warm_dialog_heroes(
         },
     );
 }
-
-/// Repaint an open native Settings page's voice section, if the page is up.
 
 /// One activity event, in the page's own row wording.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]

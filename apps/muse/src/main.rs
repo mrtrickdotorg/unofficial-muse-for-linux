@@ -1276,6 +1276,24 @@ fn show_signin(split: &adw::OverlaySplitView) -> bool {
 mod tests {
     use super::{APP_ID, application_id};
 
+    /// The retired renderer's replacement modules name no GTK type. This is the
+    /// migration's own guard: adding one here is how GTK comes back.
+    #[test]
+    fn the_state_modules_name_no_gtk_type() {
+        for (module, source) in [
+            ("settings_view", include_str!("settings_view.rs")),
+            ("listings_view", include_str!("listings_view.rs")),
+            ("page_state", include_str!("page_state.rs")),
+            ("account_state", include_str!("account_state.rs")),
+            ("surface_state", include_str!("surface_state.rs")),
+        ] {
+            assert!(
+                !source.contains("gtk4::") && !source.contains("adw::"),
+                "{module} named a GTK type"
+            );
+        }
+    }
+
     #[test]
     fn the_sandbox_id_replaces_the_bundled_one() {
         assert_eq!(
