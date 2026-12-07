@@ -20,6 +20,7 @@ jobs:
           which cargo || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y)
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo vendor flatpak/vendor > /dev/null
+          cargo vendor --manifest-path apps/muse-window/Cargo.toml flatpak/vendor-window > /dev/null
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: unofficial-muse-for-linux-x86_64.flatpak
