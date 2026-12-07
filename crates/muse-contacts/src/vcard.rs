@@ -5,7 +5,7 @@
 //! tolerant by design (unknown properties are ignored, a malformed block is
 //! skipped) but it never invents a value: a field that is absent stays empty.
 
-use crate::client::ContactDraft;
+use crate::client::{ContactDraft, ContactsError};
 
 /// One contact as the wire delivered it. Every string is the card's own text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +47,56 @@ pub(crate) fn render_contact(uid: &str, draft: &ContactDraft) -> String {
     }
     card.push_str("END:VCARD\r\n");
     card
+}
+
+/// Rewrite one existing card's display name and organization, preserving every
+/// other line (addresses, phones, notes, photos, and properties this reader
+/// does not model). `FN` and `ORG` are replaced; a non-empty organization is
+/// inserted beside the name, an empty one is removed. Refuses a body with no
+/// `BEGIN:VCARD` rather than inventing a card.
+pub(crate) fn update_card(
+    original: &str,
+    name: &str,
+    organization: &str,
+) -> Result<String, ContactsError> {
+    let name = name.trim();
+    let organization = organization.trim();
+    if name.is_empty() {
+        return Err(ContactsError::InvalidDraft("a card needs a name".into()));
+    }
+    let separator = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines: Vec<&str> = original.split(separator).collect();
+    if !lines
+        .iter()
+        .any(|line| line.trim().eq_ignore_ascii_case("BEGIN:VCARD"))
+    {
+        return Err(ContactsError::Malformed("the card holds no VCARD".into()));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 2);
+    let mut inserted = false;
+    for line in lines {
+        let upper = line.trim_start().to_ascii_uppercase();
+        if upper.starts_with("FN:")
+            || upper.starts_with("FN;")
+            || upper.starts_with("ORG:")
+            || upper.starts_with("ORG;")
+        {
+            continue;
+        }
+        out.push(line.to_string());
+        if !inserted && upper == "BEGIN:VCARD" {
+            out.push(format!("FN:{}", escape(name)));
+            if !organization.is_empty() {
+                out.push(format!("ORG:{}", escape(organization)));
+            }
+            inserted = true;
+        }
+    }
+    Ok(out.join(separator))
 }
 
 /// vCard TEXT escaping: backslash, `;` and `,` are escaped, a newline becomes

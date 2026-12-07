@@ -38,6 +38,7 @@ struct Scripted {
     path: &'static str,
     status: u16,
     body: Vec<u8>,
+    headers: Vec<(&'static str, &'static str)>,
 }
 
 impl Scripted {
@@ -47,7 +48,14 @@ impl Scripted {
             path,
             status,
             body: body.as_bytes().to_vec(),
+            headers: Vec::new(),
         }
+    }
+
+    /// A response carrying its own headers (an ETag for the edit path).
+    fn with_headers(mut self, headers: &[(&'static str, &'static str)]) -> Self {
+        self.headers = headers.to_vec();
+        self
     }
 }
 
@@ -148,11 +156,16 @@ impl Fake {
                         let _ = stream.write_all(r.as_bytes());
                     }
                     Some(s) => {
+                        let mut extra = String::new();
+                        for (name, value) in &s.headers {
+                            extra.push_str(&format!("{name}: {value}\r\n"));
+                        }
                         let head = format!(
-                            "HTTP/1.1 {} {}\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            "HTTP/1.1 {} {}\r\ncontent-type: application/xml\r\ncontent-length: {}\r\n{}connection: close\r\n\r\n",
                             s.status,
                             reason(s.status),
-                            s.body.len()
+                            s.body.len(),
+                            extra
                         );
                         let _ = stream.write_all(head.as_bytes());
                         let _ = stream.write_all(&s.body);
@@ -447,6 +460,7 @@ fn put_script(status: u16) -> Vec<Scripted> {
         path: "/dav/addressbooks/user/colleagues/*",
         status,
         body: b"".to_vec(),
+        headers: Vec::new(),
     }]
 }
 
@@ -535,6 +549,7 @@ fn a_creation_lands_in_the_book_that_was_picked() {
             path,
             status: 201,
             body: b"".to_vec(),
+            headers: Vec::new(),
         }]);
         let c = client();
         let pending = c.queue_create(contact_draft(picked)).unwrap();
@@ -604,4 +619,115 @@ fn the_servers_refusals_keep_their_own_words() {
             .unwrap_err(),
         ContactsError::Auth
     ));
+}
+
+// ---------------------------------------------------------------------------
+// The edit path: one If-Match PUT that rewrites only the name and organization
+// ---------------------------------------------------------------------------
+
+const ALICE: &str = "/dav/books/c1/alice.vcf";
+
+fn alice_card() -> &'static str {
+    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Old Name\r\nN:Old;Name;;;\r\n\
+     EMAIL;TYPE=INTERNET:old@example.com\r\nTEL;TYPE=VOICE:+155****0100\r\n\
+     ORG:Old Co\r\nNOTE:keep me\r\nX-CUSTOM:keep\r\nEND:VCARD\r\n"
+}
+
+fn edit_script(get_status: u16, put_status: u16) -> Vec<Scripted> {
+    vec![
+        Scripted::text("GET", ALICE, get_status, alice_card()).with_headers(&[("etag", "\"v1\"")]),
+        Scripted::text("PUT", ALICE, put_status, "").with_headers(&[("etag", "\"v2\"")]),
+    ]
+}
+
+#[test]
+fn an_edit_puts_if_match_and_preserves_every_other_field() {
+    let fake = Fake::spawn(edit_script(200, 204));
+    let c = client();
+    let pending = c
+        .queue_edit(muse_contacts::ContactEdit {
+            href: ALICE.to_string(),
+            name: "New Name".to_string(),
+            organization: "New Co".to_string(),
+        })
+        .unwrap();
+    let receipt = c.approve_edit(&account(&fake), "pw", &pending).unwrap();
+    assert_eq!(receipt.href, ALICE);
+    assert_eq!(receipt.etag.as_deref(), Some("\"v2\""));
+
+    let logged = fake.logged();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert_eq!(logged[0].method, "GET");
+    let put = &logged[1];
+    assert_eq!(put.method, "PUT");
+    assert_eq!(
+        put.headers.get("if-match").map(String::as_str),
+        Some("\"v1\"")
+    );
+    assert_eq!(
+        put.headers.get("content-type").map(String::as_str),
+        Some("text/vcard; charset=utf-8")
+    );
+    let body = String::from_utf8(put.body.clone()).unwrap();
+    assert!(body.contains("FN:New Name"), "{body}");
+    assert!(body.contains("ORG:New Co"), "{body}");
+    assert!(!body.contains("FN:Old Name"), "{body}");
+    assert!(!body.contains("ORG:Old Co"), "{body}");
+    // Every line this client does not edit survives byte for byte.
+    for kept in [
+        "N:Old;Name;;;",
+        "EMAIL;TYPE=INTERNET:old@example.com",
+        "TEL;TYPE=VOICE:+155****0100",
+        "NOTE:keep me",
+        "X-CUSTOM:keep",
+    ] {
+        assert!(body.contains(kept), "{kept} missing from {body}");
+    }
+}
+
+#[test]
+fn a_card_that_moved_is_refused_not_overwritten() {
+    let fake = Fake::spawn(edit_script(200, 412));
+    let c = client();
+    let pending = c
+        .queue_edit(muse_contacts::ContactEdit {
+            href: ALICE.to_string(),
+            name: "New Name".to_string(),
+            organization: String::new(),
+        })
+        .unwrap();
+    assert!(matches!(
+        c.approve_edit(&account(&fake), "pw", &pending).unwrap_err(),
+        ContactsError::Changed
+    ));
+    // The staged handle is spent: a replay is an unknown edit, never a second PUT.
+    assert!(matches!(
+        c.approve_edit(&account(&fake), "pw", &pending).unwrap_err(),
+        ContactsError::UnknownEdit
+    ));
+    assert_eq!(
+        fake.logged().iter().filter(|r| r.method == "PUT").count(),
+        1
+    );
+}
+
+#[test]
+fn an_edit_needs_a_name_and_a_clean_path() {
+    let c = client();
+    for (href, name) in [
+        ("", "Name"),
+        ("relative.vcf", "Name"),
+        ("/dav/../etc/passwd", "Name"),
+        (ALICE, "   "),
+    ] {
+        assert!(matches!(
+            c.queue_edit(muse_contacts::ContactEdit {
+                href: href.to_string(),
+                name: name.to_string(),
+                organization: String::new(),
+            })
+            .unwrap_err(),
+            ContactsError::InvalidDraft(_)
+        ));
+    }
 }

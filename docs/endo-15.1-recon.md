@@ -250,10 +250,18 @@ session does not carry and whose persisted-query ids are unrecorded. Verdict: no
 ships; the row stays a recorded boundary until the Abra document shape is recorded — that is
 a separate authentication surface, not a gateway probe.
 
-**G3 — Reminders and contact writes.** EventKit's roles map to open standards we already
-speak: CalDAV `VTODO` for system reminders, CardDAV `PUT` for contact edits. Both are
-buildable without new service shapes, behind the existing armed-press rule. Gate: a created
-reminder and an edited contact survive a re-read.
+**G3 — Contact update (crate half landed, Dec 6, 2026).** Scoping note: EventKit's reminder
+role is the macOS *system* Reminders store, which this tree already mirrors with its own
+reminder store and runner, so the real connector gap is contacts, which ship read-only.
+`muse-contacts` now stages and approves an edit: `queue_edit`/`approve_edit` re-hash the staged
+fields, GET the card as it is now, rewrite only `FN`/`ORG` while preserving every other line
+(`N`, `EMAIL*`, `TEL*`, `NOTE`, unknown properties), and send exactly one `PUT` with `If-Match`
+on the ETag that read carried (or `*` when the server sent none), refusing `412` as `Changed`
+rather than overwriting. No retries; a PUT transport failure is `Uncertain`. Proven by three
+loopback tests (the If-Match header and preserved fields; a moved card refused with the handle
+spent; invalid href/name refused before the wire). **Remaining:** the app layer —
+`contacts.edit`/`contacts.edit_confirm` commands, the in-memory sheet, the edit form in the
+React detail pane, and their command/DOM tests.
 
 **G4 — Dictation streaming (existing M3).** 15.1 ships
 `hatch_web:enable_dictation_asr_streaming` and the duplex endpoint; the staged blocker is

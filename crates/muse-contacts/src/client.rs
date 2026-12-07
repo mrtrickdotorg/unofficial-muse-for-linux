@@ -95,6 +95,33 @@ pub struct ContactDetail {
     pub organization: String,
     pub title: String,
     pub note: String,
+    /// The server's ETag for this card, when it sent one. An edit is only
+    /// written with `If-Match` against it, so a card that changed elsewhere is
+    /// never overwritten.
+    pub etag: Option<String>,
+}
+
+/// One existing contact to rewrite, as the reader typed it: the card's address
+/// plus the two fields this client edits. Everything else on the card
+/// (addresses, phones, notes, unknown properties) is preserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactEdit {
+    pub href: String,
+    pub name: String,
+    pub organization: String,
+}
+
+/// Handle to a locally staged (not yet sent) contact edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingEdit {
+    pub id: u64,
+    tag: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditReceipt {
+    pub href: String,
+    pub etag: Option<String>,
 }
 
 /// One contact to create, as the reader typed it. The book path is where the
@@ -158,6 +185,9 @@ pub enum ContactsError {
     Uncertain,
     TamperedDraft,
     UnknownCreate,
+    /// The edit's `If-Match` did not hold: the card changed since it was read.
+    Changed,
+    UnknownEdit,
     InvalidDraft(String),
 }
 
@@ -188,6 +218,11 @@ impl fmt::Display for ContactsError {
                 write!(f, "pending contact failed integrity check; fails closed")
             }
             Self::UnknownCreate => write!(f, "unknown or already-consumed contact id"),
+            Self::Changed => write!(
+                f,
+                "the card changed on the server since it was read; not overwritten"
+            ),
+            Self::UnknownEdit => write!(f, "unknown or already-consumed edit id"),
             Self::InvalidDraft(m) => write!(f, "invalid contact draft: {m}"),
         }
     }
@@ -208,6 +243,15 @@ struct StoredPending {
     draft: ContactDraft,
 }
 
+/// A staged edit: the fields to write, its integrity tag, and the hash the
+/// approving `PUT` re-checks.
+#[derive(Clone)]
+struct StoredEdit {
+    tag: u64,
+    hash: u64,
+    edit: ContactEdit,
+}
+
 /// CardDAV client. Cheap to build; the transport is shared.
 pub struct ContactsClient {
     transport: Arc<dyn HttpTransport>,
@@ -216,6 +260,7 @@ pub struct ContactsClient {
     /// calendar connector does.
     scheme: &'static str,
     pending: Mutex<HashMap<u64, StoredPending>>,
+    edits: Mutex<HashMap<u64, StoredEdit>>,
     next_id: AtomicU64,
 }
 
@@ -226,6 +271,7 @@ impl ContactsClient {
             transport: Arc::new(ReqwestTransport::default()),
             scheme: "https",
             pending: Mutex::new(HashMap::new()),
+            edits: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -236,6 +282,7 @@ impl ContactsClient {
             transport,
             scheme: "http",
             pending: Mutex::new(HashMap::new()),
+            edits: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -439,6 +486,7 @@ impl ContactsClient {
             &[],
             None,
         )?;
+        let etag = r.header("etag").map(|s| s.to_string());
         let body = self.check_status(r, MAX_CONTACT_BYTES)?;
         let card = vcard::parse_cards(&body)
             .into_iter()
@@ -453,6 +501,7 @@ impl ContactsClient {
             organization: card.organization,
             title: card.title,
             note: card.note,
+            etag,
         })
     }
     // -- approval-gated create --------------------------------------------
@@ -540,6 +589,99 @@ impl ContactsClient {
         self.pending
             .lock()
             .map(|mut p| p.remove(&create.id).is_some())
+            .unwrap_or(false)
+    }
+
+    // -- approval-gated edit ------------------------------------------------
+
+    /// Validate an edit and stage it locally. Sends nothing.
+    pub fn queue_edit(&self, edit: ContactEdit) -> Result<PendingEdit, ContactsError> {
+        validate_edit(&edit)?;
+        let hash = edit_hash(&edit);
+        let tag = mix(hash, self.next_id.fetch_add(1, Ordering::SeqCst));
+        let id = mix(tag, 0x0F1E_2D3C_4B5A_6978);
+        let mut edits = self
+            .edits
+            .lock()
+            .map_err(|_| ContactsError::Transport("contact edit staging lock poisoned".into()))?;
+        edits.insert(id, StoredEdit { tag, hash, edit });
+        Ok(PendingEdit { id, tag })
+    }
+
+    /// Approve a staged edit: read the card as it is now, rewrite only the
+    /// name and organization, and send exactly one `PUT` with `If-Match` on
+    /// the ETag that read carried (or `*` when the server sent none), so a card
+    /// that moved since the reader opened it is never overwritten. The staged
+    /// entry is re-hashed first and consumed only after verification.
+    pub fn approve_edit(
+        &self,
+        account: &ContactsAccount,
+        password: &str,
+        edit: &PendingEdit,
+    ) -> Result<EditReceipt, ContactsError> {
+        validate_account(account)?;
+        let stored = {
+            let edits = self.edits.lock().map_err(|_| {
+                ContactsError::Transport("contact edit staging lock poisoned".into())
+            })?;
+            let stored = edits.get(&edit.id).ok_or(ContactsError::UnknownEdit)?;
+            if stored.tag != edit.tag || stored.hash != edit_hash(&stored.edit) {
+                return Err(ContactsError::TamperedDraft);
+            }
+            stored.clone()
+        };
+        {
+            let mut edits = self.edits.lock().map_err(|_| {
+                ContactsError::Transport("contact edit staging lock poisoned".into())
+            })?;
+            edits.remove(&edit.id);
+        }
+        let r = self.send(
+            "GET",
+            &self.url(account, &stored.edit.href),
+            account,
+            password,
+            &[],
+            None,
+        )?;
+        let etag = r.header("etag").map(|s| s.to_string());
+        let body = self.check_status(r, MAX_CONTACT_BYTES)?;
+        let updated = vcard::update_card(&body, &stored.edit.name, &stored.edit.organization)?;
+        let auth = Self::auth_value(&account.username, password);
+        let if_match = etag.as_deref().unwrap_or("*");
+        let headers: [(&str, &str); 3] = [
+            ("authorization", &auth),
+            ("if-match", if_match),
+            ("content-type", "text/vcard; charset=utf-8"),
+        ];
+        // Any PUT transport failure is Uncertain: the bytes may be on the
+        // server even if the response never arrived. Never retry.
+        let r = self
+            .transport
+            .request(
+                "PUT",
+                &self.url(account, &stored.edit.href),
+                &headers,
+                Some(updated.as_bytes()),
+            )
+            .map_err(|_| ContactsError::Uncertain)?;
+        match r.status {
+            200 | 201 | 204 => Ok(EditReceipt {
+                href: stored.edit.href.clone(),
+                etag: r.header("etag").map(|s| s.to_string()),
+            }),
+            401 | 403 => Err(ContactsError::Auth),
+            404 => Err(ContactsError::NotFound),
+            412 => Err(ContactsError::Changed),
+            s => Err(ContactsError::Http(s)),
+        }
+    }
+
+    /// Drop a staged edit without touching the network.
+    pub fn deny_edit(&self, edit: &PendingEdit) -> bool {
+        self.edits
+            .lock()
+            .map(|mut e| e.remove(&edit.id).is_some())
             .unwrap_or(false)
     }
 }
@@ -631,6 +773,48 @@ fn validate_draft(draft: &ContactDraft) -> Result<(), ContactsError> {
         }
     }
     Ok(())
+}
+
+fn validate_edit(edit: &ContactEdit) -> Result<(), ContactsError> {
+    if !clean_path(edit.href.trim()) {
+        return Err(ContactsError::InvalidDraft(
+            "the contact address must be an absolute path".into(),
+        ));
+    }
+    let name = edit.name.trim();
+    if name.is_empty() {
+        return Err(ContactsError::InvalidDraft("a card needs a name".into()));
+    }
+    for (field, value) in [("name", name), ("organization", edit.organization.trim())] {
+        if value.chars().count() > 200 {
+            return Err(ContactsError::InvalidDraft(format!(
+                "the {field} is longer than 200 characters"
+            )));
+        }
+        if value.contains('\0') {
+            return Err(ContactsError::InvalidDraft(format!(
+                "the {field} carries a control character"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn edit_hash(e: &ContactEdit) -> u64 {
+    let mut h: u64 = 0xCBF2_9CE4_4842_2225;
+    for chunk in [
+        e.href.trim().as_bytes(),
+        &[0],
+        e.name.trim().as_bytes(),
+        &[0],
+        e.organization.trim().as_bytes(),
+    ] {
+        for byte in chunk {
+            h ^= u64::from(*byte);
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    h
 }
 
 fn draft_hash(d: &ContactDraft) -> u64 {
