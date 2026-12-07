@@ -190,6 +190,24 @@ Source table: `mrtrick37/muse-mcp` @ `965cc2f` → `routes.json` (258 entries), 
 
 - **Deprecated feed endpoints** (`feed.unit.share`, `feed.ingest`): POST answers 410 `deprecated_endpoint` with no replacement, so the Linux port has no concept to mirror. Verdict: not-applicable.
 
+### The 15.1 boundaries (Dec 6, 2026)
+
+Recorded from the Muse 15.1 hatch registry (471 methods) so a future reader does not hunt for
+a route that never existed. Each row is a *labelled* capability, not unbuilt UI, and each
+verdict rests on the registry plus the Dec 2 probe sweep, not on a guess.
+
+| Mac capability | 15.1 registry evidence | Verdict |
+|---|---|---|
+| Locked Use / CVM PIN | `spaces.cvm.get/post/render`, `pin.update`, `pin.reminder_confirm`, `messenger.pin_status` exist; the Mac's Locked Use rewrites the login authorization chain and the screensaver policy through a privileged plug-in | **macOS boundary.** A Linux analog (PAM module, greeter lock, kiosk session) is a product decision with its own security review, not a client feature; the *read* has routes and could ride a Settings pane if the owner ever wants it |
+| Apple Events / automation | no `apple*`, `automation` or `plugin` method in the table | boundary — nothing to call |
+| Photos sync | only `peers.photo` (a peer's avatar); no library, album or import route | boundary |
+| ScreenCaptureKit capture | no screen or capture route; the `capture` family is `credentials.capture*`, the password-vault flow | boundary — the port's own screenshot path is the XDG portal, recorded in the screen-context row |
+| Meta Pay | no `pay`, checkout or transfer route; `wallet.get` reads billing, it does not pay | boundary |
+| Shopping and try-on | `shopping.cart/events/merchant_details/product_details` exist and were probed only as refusals (400 missing `type`, 403 on the wrong verb), so their contracts remain unknown and the Mac's cart is a web surface; try-on has no route at all | blocked-external (shapes) / boundary (try-on) |
+| Maps | no `map`, place or route method | boundary |
+| Podcasts | `podcasts.feeds.list`, `podcasts.feed.get`, `podcasts.episodes.list` are reachable reads and already ride Settings' route reader (Dec 2 sweep); `podcasts.episode.delete` is a write whose body is unrecorded | reads implemented, delete blocked-external |
+| Developer platform | no `develop`, `plugin` or extension route; the old developer-API loop remains the separate experiment this repo already records | boundary |
+
 ### Route table (258 rows, generated)
 
 Statuses: **implemented** = a bridge op reaches the route and a named test covers it; **reachable, not wired** = the route is live-in-principle and a Muse 14.1 surface would use it, with no port command yet; **blocked** = the evidence in the row.

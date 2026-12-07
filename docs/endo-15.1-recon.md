@@ -299,15 +299,19 @@ reply shapes in the module, the command wiring including a refused paste that an
 URL, and both page presses (306 web tests across 28 files, 363 Rust bin tests). The GTK
 renderer, in retirement, gets no new rows.
 
-**G6 — Locked Use / CVM PIN decision.** Record as a macOS boundary unless the owner wants a
-Linux analog: the Mac modifies the login authorization chain and the screensaver policy
-through a privileged plug-in. A Linux equivalent (PAM module, greeter lock, kiosk session)
-is a product decision with its own security review, not a client feature. If CVM PIN
-recovery has a service route, its *read* can ride a settings pane without any native lock.
+**G6 — Locked Use / CVM PIN (decided, Dec 6, 2026).** Recorded as a macOS boundary: the Mac
+rewrites the login authorization chain and the screensaver policy through a privileged
+plug-in, and a Linux analog (PAM module, greeter lock, kiosk session) is a product decision
+with its own security review, not a client feature. The read side has routes (`spaces.cvm.*`,
+`pin.*`, `messenger.pin_status`), so a Settings pane could show state later if the owner asks
+for one; no native lock is built or proposed here.
 
-**G7 — Record the new boundaries in the matrix.** Apple Events automation, Photos sync,
-ScreenCaptureKit capture, Meta Pay, shopping/try-on, maps, podcasts and the developer
-platform all lack desktop route evidence; they stay labelled, not built.
+**G7 — New boundaries recorded (Dec 6, 2026).** `docs/feature-parity.md` now files them in
+“The 15.1 boundaries”: Locked Use/CVM PIN, Apple Events automation, Photos sync,
+ScreenCaptureKit capture, Meta Pay, shopping and try-on, maps, podcasts and the developer
+platform, each with its registry evidence and a verdict — boundaries where the 471-method
+table has nothing, blocked-external where the shapes are unprobed (shopping), and already
+implemented where the reads are reachable (podcasts).
 
 **G8 — Close the existing native-parity debts.** The systemd unit's reboot proof, the AT-SPI
 live read, and native Wayland remain owed from M4/M6; 15.1 adds nothing there.
