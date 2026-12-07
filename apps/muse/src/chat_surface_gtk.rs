@@ -31,6 +31,8 @@ pub(crate) struct GtkSurface {
     panel_decisions_empty: gtk4::Label,
     panel_policy: gtk4::ListBox,
     panel_policy_empty: gtk4::Label,
+    panel_toggle: gtk4::Button,
+    scrolled: gtk4::ScrolledWindow,
 }
 
 /// The widgets a GTK surface paints, named once at build time.
@@ -53,6 +55,8 @@ pub(crate) struct GtkParts<'a> {
     pub panel_decisions: &'a gtk4::ListBox,
     pub panel_approvals_empty: &'a gtk4::Label,
     pub panel_approvals: &'a gtk4::ListBox,
+    pub panel_toggle: &'a gtk4::Button,
+    pub scrolled: &'a gtk4::ScrolledWindow,
 }
 
 impl GtkSurface {
@@ -73,6 +77,8 @@ impl GtkSurface {
             panel_identity_vm: parts.panel_identity_vm.clone(),
             panel_decisions_empty: parts.panel_decisions_empty.clone(),
             panel_policy_empty: parts.panel_policy_empty.clone(),
+            panel_toggle: parts.panel_toggle.clone(),
+            scrolled: parts.scrolled.clone(),
             panel_policy: parts.panel_policy.clone(),
             panel_decisions: parts.panel_decisions.clone(),
             panel_approvals_empty: parts.panel_approvals_empty.clone(),
@@ -490,5 +496,25 @@ impl ChatSurface for GtkSurface {
 
     fn policy_empty(&self, text: &str) {
         self.panel_policy_empty.set_text(text);
+    }
+
+    fn mic_label(&self, text: &str) {
+        if let Some(row) = self.row.upgrade() {
+            row.mic.set_label(text);
+        }
+    }
+
+    fn at_bottom(&self) -> bool {
+        let adjustment = self.scrolled.vadjustment();
+        adjustment.value() + adjustment.page_size() >= adjustment.upper() - 2.0
+    }
+
+    fn scroll_to_bottom(&self) {
+        let adjustment = self.scrolled.vadjustment();
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
+    }
+
+    fn focus_panel_toggle(&self) -> bool {
+        self.panel_toggle.grab_focus()
     }
 }

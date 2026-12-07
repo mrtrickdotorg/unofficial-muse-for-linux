@@ -694,6 +694,8 @@ impl Chat {
                 panel_decisions_empty: &panel_decisions_empty,
                 panel_policy: &panel_policy,
                 panel_policy_empty: &panel_policy_empty,
+                panel_toggle: &panel_toggle,
+                scrolled: &scrolled,
             },
         ));
         let chat = Rc::new(Self {
@@ -844,7 +846,7 @@ impl Chat {
 
     fn face_panel(&self, showing: bool) {
         if !showing && self.panel_holds_focus() {
-            self.panel_toggle.grab_focus();
+            self.surface.focus_panel_toggle();
         }
         if showing {
             self.panel_dragged.set(false);
@@ -880,7 +882,7 @@ impl Chat {
         if !self.surface.panel_shown() {
             self.set_panel_shown(true);
         }
-        focus_first(self.panel.upcast_ref()) || self.panel_toggle.grab_focus()
+        focus_first(self.panel.upcast_ref()) || self.surface.focus_panel_toggle()
     }
 
     /// Whether the keyboard is somewhere inside the panel: the panel is
@@ -2120,8 +2122,7 @@ impl Chat {
     /// follow to the bottom. Otherwise the reader is back-reading and
     /// the repaint holds still instead of yanking them down.
     fn at_bottom(&self) -> bool {
-        let adjustment = self.scrolled.vadjustment();
-        adjustment.value() + adjustment.page_size() >= adjustment.upper() - 2.0
+        self.surface.at_bottom()
     }
 
     /// A navigation click is an explicit request to read the newest turn,
@@ -2135,10 +2136,7 @@ impl Chat {
         let weak = Rc::downgrade(self);
         gtk4::glib::idle_add_local_once(move || {
             if let Some(chat) = weak.upgrade() {
-                let adjustment = chat.scrolled.vadjustment();
-                adjustment.set_value(
-                    (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()),
-                );
+                chat.surface.scroll_to_bottom();
             }
         });
     }
@@ -2962,7 +2960,7 @@ impl Chat {
         match super::voice::Recording::start() {
             Ok(recording) => {
                 *self.recording.borrow_mut() = Some(recording);
-                self.composer_row.mic.set_label("■");
+                self.surface.mic_label("■");
                 self.publish_composer();
                 self.say_send_note("Listening — press again to stop.");
                 let weak = Rc::downgrade(self);
@@ -2984,7 +2982,7 @@ impl Chat {
     /// sends. No words, or a refusal, is reported in the same line.
     fn finish_dictation(self: &Rc<Self>) {
         let recording = self.recording.borrow_mut().take();
-        self.composer_row.mic.set_label("🎤");
+        self.surface.mic_label("🎤");
         self.publish_composer();
         let Some(recording) = recording else {
             return;

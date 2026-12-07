@@ -85,4 +85,12 @@ pub(crate) trait ChatSurface {
     );
     /// The policy list's own words when it is empty.
     fn policy_empty(&self, text: &str);
+    /// The mic pill's own glyph: recording or idle.
+    fn mic_label(&self, text: &str);
+    /// Whether the transcript shows its newest row.
+    fn at_bottom(&self) -> bool;
+    /// Move the transcript to the newest row.
+    fn scroll_to_bottom(&self);
+    /// The panel's toggle took the keyboard, or say it would not.
+    fn focus_panel_toggle(&self) -> bool;
 }
