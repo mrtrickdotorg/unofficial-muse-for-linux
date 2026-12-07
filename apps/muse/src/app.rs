@@ -1689,6 +1689,7 @@ impl Chat {
                 match answer {
                     Ok(snapshot) => {
                         crate::pages::voices_cache(crate::pages::held_voices_from(&snapshot));
+                        crate::pages::repaint_settings_voices();
                     }
                     Err(error) => {
                         // A failed read keeps the rows the page already
@@ -1697,6 +1698,7 @@ impl Chat {
                         let mut held = crate::pages::voices_snapshot();
                         held.note = Some(format!("Could not read the voice inventory: {error}."));
                         crate::pages::voices_cache(held);
+                        crate::pages::repaint_settings_voices();
                     }
                 }
                 crate::webui::settings_voices_changed();
@@ -1712,6 +1714,7 @@ impl Chat {
                 note: Some("Link your account first.".to_owned()),
                 ..Default::default()
             });
+            crate::pages::repaint_feed_unit();
             crate::webui::feed_unit_changed();
             return;
         };
@@ -1728,6 +1731,7 @@ impl Chat {
                         ..Default::default()
                     }),
                 }
+                crate::pages::repaint_feed_unit();
                 crate::webui::feed_unit_changed();
             },
         );

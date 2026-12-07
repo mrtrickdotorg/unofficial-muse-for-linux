@@ -7541,6 +7541,16 @@ fn fill_settings(ctx: &Ctx, page: &gtk4::Box) -> bool {
     true
 }
 
+/// Repaint an open Settings page's voice section, if the page is up: the seam
+/// the app calls when a read's answer lands in the cache.
+pub(crate) fn repaint_settings_voices() {
+    let page =
+        SETTINGS_VOICE_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
+    if let Some(page) = page {
+        paint_settings_voices(&page);
+    }
+}
+
 /// Paint the Settings page's voice section from the held inventory. A picker
 /// names voices; it never selects one, so there is no press here.
 pub(crate) fn paint_settings_voices(page: &gtk4::Box) {
@@ -9864,6 +9874,7 @@ pub(crate) mod tests {
             },
         };
         feed_unit_cache(held_feed_unit_from(&answer));
+        repaint_feed_unit();
         let painted = detail.downcast::<gtk4::Label>().expect("detail is a label");
         assert!(heading.is_visible());
         assert!(painted.is_visible());
@@ -9990,6 +10001,7 @@ pub(crate) mod tests {
 
         // A search-result row is the other way in: one press starts the read.
         feed_unit_cache(HeldFeedUnitDetail::default());
+        repaint_feed_unit();
         assert!(
             !heading.is_visible() && !painted.is_visible(),
             "a cleared detail hides both"
@@ -11382,6 +11394,7 @@ pub(crate) mod tests {
             None => (recorded_voice_fixture(), false),
         };
         voices_cache(held_voices_from(&snapshot));
+        repaint_settings_voices();
 
         let current = snapshot
             .current
@@ -13508,6 +13521,12 @@ thread_local! {
 /// Paint the held search beside the feed cards, from the widget names the
 /// page built rather than the widgets themselves, so a repaint after the
 /// page is gone cannot borrow it.
+/// The Feed page's unit detail is repainted by the search repaint: one held
+/// snapshot paints both sections.
+pub(crate) fn repaint_feed_unit() {
+    repaint_feed_search();
+}
+
 pub(crate) fn repaint_feed_search() {
     let page = FEED_SEARCH_PAGE.with(|slot| slot.borrow().as_ref().and_then(|weak| weak.upgrade()));
     let Some(page) = page else {
