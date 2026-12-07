@@ -20,7 +20,9 @@ the `peers.*` shapes are recorded; a live read on this seat answered `peers.stat
 runtime is off and only a status-backed section can be proven today. That section shipped on
 Dec 6, 2026: `peers.status` in the pinned bridge (`muse-mcp` `7419708`), a copy-free projection,
 `connections.refresh`, and a Connections page that prints the disabled state and the runtime's
-own catalog.
+own catalog. G2 closed as a boundary on the same day: usage is served by Abra GraphQL
+(`abra_sess`/`abra_csrf`), not a gateway route, so no meter is buildable from the recorded
+surfaces.
 
 **Nov 30, 2026 — 14.1 recon.** The `Muse-14.1.dmg` reference is frozen with its full parity
 evaluation and the resulting work order in [endo-14.1-recon.md](endo-14.1-recon.md):

@@ -238,15 +238,17 @@ starting with `#`, so it cannot read the app's own jar (`#HttpOnly_muse.ai … h
 the probe stripped the `#HttpOnly_` prefix in a scratch copy. The app's own bridge path never
 uses that parser, which is why it is unnoticed. Worth fixing upstream in `muse-mcp`.
 
-**G2 — Subscription and usage.** The billing routes that exist in the 15.1 registry are
-`wallet.get`/`set`, `wallet.checkout_info` (new), `subscription.callback` and
-`subscription.redeem_complimentary`; `subscriptions.upgrade/topup`, `wallet.add_card` and
-`payment_approval.create` appear only as literals, not registry entries. Usage therefore most
-likely rides `wallet.get` (already implemented here) or a field the registry does not name —
-probe `wallet.get` and `wallet.checkout_info` once on this seat and look for usage fields
-before planning a meter. Checkout stays in the browser (Meta Pay), and no payment field
-crosses the bridge. Gate: a live read paints remaining usage; failing that, the row stays a
-recorded boundary.
+**G2 — Usage (probed, Dec 6, 2026; boundary).** The registry's billing routes answer as
+follows: `wallet.get` → 200 with `payment_methods` only (`stripe_link`, `shop_pay`, each with
+its supported credential kinds and no usage fields); `wallet.checkout_info` → 400
+`invalid_params` ("missing field `payment_method`"), a per-method checkout read, not usage;
+`wallet.set`, `subscription.callback` and `subscription.redeem_complimentary` are writes with
+bodies recorded nowhere. **No gateway route returns usage.** 15.1's Usage screen reads
+`hasActiveSubscription` and `usage.percentUsed` through the embedded web app's Abra GraphQL
+layer (`abra_sess`/`abra_csrf` cookies, the `hatch.abra.graphql` surface), which this client's
+session does not carry and whose persisted-query ids are unrecorded. Verdict: no usage meter
+ships; the row stays a recorded boundary until the Abra document shape is recorded — that is
+a separate authentication surface, not a gateway probe.
 
 **G3 — Reminders and contact writes.** EventKit's roles map to open standards we already
 speak: CalDAV `VTODO` for system reminders, CardDAV `PUT` for contact edits. Both are
@@ -285,6 +287,9 @@ probe per phase first.
   the protocol-table rule); what remains unknown is **enablement**, not shape: this account's
   Connections runtime answers `availability:"disabled"`, so listing/write behaviour is
   unobserved.
+- Usage is not a gateway route at all: the screen's numbers ride Abra GraphQL
+  (`abra_sess`/`abra_csrf`), whose API uses the `hatch.abra.graphql` surface and whose
+  persisted-query ids are unrecorded here.
 - i18n keys are hashes; 9,682 counts leaves, not sentences.
 - The `hatchReleaseNotes` directory is empty in this artifact, so no first-party changelog
   corroborates the delta.
