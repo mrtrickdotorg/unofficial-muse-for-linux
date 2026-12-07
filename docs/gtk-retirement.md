@@ -42,6 +42,30 @@ Only 15 methods contain literal `gtk4::`; the rest touch widgets indirectly
 through fields (`transcript: ListBox`, `composer_row: ComposerRow`, `panel_*`
 labels, `notice`, `model_combo`) — which is why no mechanical split is possible.
 
+**Status after the surface work (20 of 36 seam pairs routed).** `Chat` no longer
+holds the transcript, heading, model picker, any panel list or label, the
+identity labels, the scrolled window, the mic handle or the panel toggle —
+those are `ChatSurface` calls, and both impls exist (`chat_surface_gtk.rs`,
+`headless_surface.rs`).
+
+**What still ties `Chat` to widgets is now precisely three things, all inside
+`app.rs`:**
+
+1. `install(content: &gtk4::Box) -> Rc<Self>` assembles the window column from
+   `chat.header`, `chat.notice`, `chat.delete`, `chat.scrolled`,
+   `chat.composer_row.widget()` and `chat.panel`; it also calls `build()`.
+2. `wire()` connects `composer_row`'s buttons/entry and `panel_toggle`'s
+   signals to the logic.
+3. Six panel/focus methods (`toggle_panel`, `face_panel`, `panel_widget`,
+   `panel_holds_focus`, `focus_panel`) read `self.panel`/`self.panel_toggle`.
+
+The last refactor is therefore: a `ChatWidgets` struct (`scrolled`, `header`,
+`panel`, `composer_row`, `older_button`, `delete`, `notice`, `panel_toggle`),
+`build`/`install` returning it alongside the chat, `wire` and the six methods
+becoming free functions over `(&Rc<Chat>, &ChatWidgets)`, and only then
+`Chat::new(surface)` + `Chat::headless()`. Deleting a field before that step
+fails in `install()`, which is why the fields are still there.
+
 The logic it holds is the app's primary path: send (composer → provider or
 session), streaming deltas, stop, history/open/delete, model choice, approvals,
 policy, local host, dictation. `webui`'s `WebRoutes` are closures over these
