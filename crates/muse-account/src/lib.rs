@@ -38,6 +38,7 @@ fn deadline_for(op: Option<&str>) -> Duration {
         Some("dictate") => Duration::from_secs(90),
         Some("link_preview") => Duration::from_secs(30),
         Some("activity") => Duration::from_secs(35),
+        Some("peers_status") => Duration::from_secs(25),
         _ => Duration::from_secs(45),
     }
 }
@@ -1156,6 +1157,44 @@ pub struct ProductImprovements {
     pub objected_at_ms: Option<i64>,
 }
 
+/// One Connections preset (`peers.status`): an id and the capability names it
+/// grants. The service may add capabilities, so the list is carried as sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeersPreset {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+/// The Connections availability (`peers.status`). The 15.1 reference ships the
+/// whole Connections product behind this read; when `availability` is not
+/// `enabled`, the listing routes answer 503 and the client paints this catalog
+/// instead of an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeersStatus {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default)]
+    pub allowed_operations: Vec<String>,
+    #[serde(default)]
+    pub features: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub presets: Vec<PeersPreset>,
+    #[serde(default)]
+    pub invite_presets: Vec<String>,
+    #[serde(default)]
+    pub chat_pairing: bool,
+    #[serde(default)]
+    pub invite_open: bool,
+    #[serde(default)]
+    pub invite_inbox: bool,
+    #[serde(default)]
+    pub invite_decline: bool,
+}
+
 /// What the service said about a space share repair it took.
 ///
 /// Acceptance only: the sentence or the refusal is the answer, and the
@@ -2109,6 +2148,14 @@ impl AccountClient {
     /// Read the invite badge, once (path-only GET, no parameters).
     pub fn invite_badge(&self) -> Result<InviteBadge, AccountError> {
         self.request(serde_json::json!({ "op": "invite_badge" }), true)
+    }
+
+    /// Read the Connections availability, once (path-only GET, no parameters).
+    /// This is the only `peers.*` read the client makes: while the account's
+    /// runtime reports `availability` other than `enabled`, every listing
+    /// route answers 503, so the catalog is what a page can paint.
+    pub fn peers_status(&self) -> Result<PeersStatus, AccountError> {
+        self.request(serde_json::json!({ "op": "peers_status" }), true)
     }
 
     /// Read the product-improvement preference, once (path-only GET).

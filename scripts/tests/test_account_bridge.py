@@ -2339,6 +2339,47 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(calls, [("invite.badge.get", {"timeout": 20}),
                                  ("product_improvements.get", {"timeout": 20})])
 
+    def test_peers_status_reads_one_path_only_get_and_drops_identity(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {
+                    "contract_version": 1,
+                    "identity": {"muse_id": "muse-SECRET", "key_epoch": 1},
+                    "supported": True,
+                    "availability": "disabled",
+                    "allowed_operations": [],
+                    "features": {"pairing": False, "peer_sidechats": True},
+                    "presets": [{"id": "restricted",
+                                 "capabilities": [{"name": "chat.send"},
+                                                  {"name": "chat.read_history"},
+                                                  {"no_name": True}]}],
+                    "invite_presets": ["restricted"],
+                    "chat_pairing": False, "invite_open": False,
+                    "invite_inbox": False, "invite_decline": False,
+                    "extra": "dropped",
+                }
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(bridge.Adapter(Client(), {}).dispatch({"op": "peers_status"}), {
+            "supported": True,
+            "availability": "disabled",
+            "allowed_operations": [],
+            "features": {"pairing": False, "peer_sidechats": True},
+            "presets": [{"id": "restricted",
+                         "capabilities": ["chat.send", "chat.read_history"]}],
+            "invite_presets": ["restricted"],
+            "chat_pairing": False, "invite_open": False,
+            "invite_inbox": False, "invite_decline": False,
+        })
+        # One read, and the account's identity never crosses the bridge.
+        self.assertEqual(calls, [("peers.status", {"timeout": 20})])
+
     def test_space_share_fix_sends_one_path_only_post(self):
         from contextlib import contextmanager
         bridge = load_bridge()

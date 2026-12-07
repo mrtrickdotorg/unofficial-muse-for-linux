@@ -721,6 +721,8 @@ pub(crate) enum Fetched {
     },
     /// The account's payment-method inventory, as the billing read names it.
     Billing(Vec<muse_account::PaymentMethod>),
+    /// The Connections availability, as `peers.status` names it.
+    PeersStatus(muse_account::PeersStatus),
     /// One space's share answer: the service's own words, including the
     /// disclosure it wants accepted before anything is published.
     SpaceShare(muse_account::SpaceShareAnswer),
@@ -1037,6 +1039,24 @@ fn fresh_billing(client: Option<AccountClient>) -> Receiver<Fetched> {
             None => Fetched::Failed("no account link in this app".into()),
             Some(client) => match client.billing() {
                 Ok(answer) => Fetched::Billing(answer.payment_methods),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the Connections availability on a worker thread: one GET, nothing
+/// written. While the account's runtime reports it not enabled, every listing
+/// route answers 503, so this catalog is what a page can paint.
+fn fresh_peers_status(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.peers_status() {
+                Ok(status) => Fetched::PeersStatus(status),
                 Err(error) => Fetched::Failed(error.to_string()),
             },
         };
@@ -2501,6 +2521,10 @@ pub(crate) fn handle_command_with(
         // The wallet's own read: one GET on a worker thread, and the reply
         // carries the rows beside the sentence both windows print.
         "settings.billing" => Answer::Later(fresh_billing(client)),
+        // The Connections availability: one GET on a worker thread. The reply
+        // names what the account's runtime allows; while it is not enabled the
+        // listing routes answer 503, so the page prints that state in words.
+        "connections.refresh" => Answer::Later(fresh_peers_status(client)),
         // The panes that have a route behind them: one read each, on the press
         // that opens the pane. The reply is one projected line, never a raw
         // payload; the route-less panes' reason travels in the snapshot.
@@ -3772,6 +3796,29 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 "sentence": crate::pages::billing_sentence(&methods),
             })
         }
+        Fetched::PeersStatus(status) => {
+            eprintln!(
+                "muse webui: {command} read Connections: availability={} supported={} ms={}",
+                status.availability,
+                status.supported,
+                started.elapsed().as_millis()
+            );
+            let enabled = status.availability == "enabled";
+            serde_json::json!({
+                "ok": true,
+                "enabled": enabled,
+                "supported": status.supported,
+                "availability": status.availability,
+                "allowed_operations": status.allowed_operations,
+                "features": status.features,
+                "presets": status.presets,
+                "invite_presets": status.invite_presets,
+                "chat_pairing": status.chat_pairing,
+                "invite_open": status.invite_open,
+                "invite_inbox": status.invite_inbox,
+                "invite_decline": status.invite_decline,
+            })
+        }
         Fetched::Voices(held) => {
             let voice_count = held.voices.len();
             crate::pages::voices_cache(held);
@@ -4965,6 +5012,7 @@ mod tests {
             Fetched::Notes(..) => panic!("a library read must not answer with notes"),
             Fetched::SettingsPane { .. } => panic!("a library read must not answer a pane read"),
             Fetched::Billing(..) => panic!("a library read must not answer with billing"),
+            Fetched::PeersStatus(..) => panic!("a library read must not answer with peers"),
         }
         let request = server.join().expect("server");
         assert!(request.contains(r#""op":"artifacts""#), "{request}");
@@ -5595,6 +5643,7 @@ mod tests {
         {
             Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
             Fetched::Rows(..) => panic!("no client, no rows"),
+            Fetched::PeersStatus(..) => panic!("no client, no peers"),
             Fetched::Goals(..) => panic!("no client, no goals"),
             Fetched::Tasks(..) => panic!("no client, no tasks"),
             Fetched::Voices(..) => panic!("no client, no voices"),
@@ -5675,6 +5724,7 @@ mod tests {
         {
             Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
             Fetched::Billing(..) => panic!("no client, no wallet"),
+            Fetched::PeersStatus(..) => panic!("a wallet read must not answer with peers"),
             Fetched::Voices(..) => panic!("a wallet read must not answer with voices"),
             Fetched::Rows(..) => panic!("a wallet read must not answer with rows"),
             Fetched::Goals(..) => panic!("a wallet read must not answer with goals"),
@@ -5702,6 +5752,27 @@ mod tests {
             Fetched::Contacts(..) => panic!("a wallet read must not answer with contacts"),
             Fetched::Notes(..) => panic!("a wallet read must not answer with notes"),
             Fetched::SettingsPane { .. } => panic!("a wallet read must not answer a pane read"),
+        }
+    }
+
+    /// The Connections availability is a wire read of its own: one GET on a
+    /// worker thread, and a window with no link says so rather than painting a
+    /// listing it never read.
+    #[test]
+    fn connections_are_a_wire_read_and_report_a_missing_link() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":13,"cmd":"connections.refresh"}"#, None, None);
+        assert_eq!(id, serde_json::json!(13));
+        assert_eq!(command, "connections.refresh");
+        let Answer::Later(receiver) = answer else {
+            panic!("a Connections read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no peers"),
         }
     }
 
@@ -5775,6 +5846,7 @@ mod tests {
             Fetched::Tasks(..) => panic!("a local probe must not answer with tasks"),
             Fetched::Voices(..) => panic!("a local probe must not answer with voices"),
             Fetched::Billing(..) => panic!("a local probe must not answer with billing"),
+            Fetched::PeersStatus(..) => panic!("a local probe must not answer with peers"),
             Fetched::SpaceShare(..) => panic!("a local probe must not answer with a share"),
             Fetched::Activity(..) => panic!("a local probe must not answer with activity"),
             Fetched::Connectors(..) => panic!("a local probe must not answer with connectors"),

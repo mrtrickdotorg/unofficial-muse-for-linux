@@ -219,10 +219,17 @@ above), and a live read through the bridge's own Noise transport answered on thi
   `connections_unavailable` ("Connections are not enabled for this conversation").
 
 Verdict: the account is not enabled for Connections, so no listing can be proven here yet.
-What ships now — and only this — is a **status-backed Connections section**: read
-`peers.status`, paint `availability` plus the capability catalog, and show the 503 codes as
-"Connections are not enabled for this account", never as an error banner. Nothing else until
-the service enables the account or a second seat answers. `peers.requests.sas`/`.sas.confirm`
+**Shipped (Dec 6, 2026):** the status-backed Connections section — `peers.status` added to the
+bridge's pinned route table (`muse-mcp` `7419708`; `scripts/setup-account-bridge.sh` pins it),
+a `peers_status` adapter op that projects availability, features, presets and invite flags
+without ever carrying the account's `muse_id`, `AccountClient::peers_status`, the
+`connections.refresh` command (one GET on a worker thread; no link answers "no account link
+in this app"), and the `connections` page in the shell's page list and drawer. The page
+prints "Connections are not enabled for this account yet." with the runtime's own catalog and
+says the listing reads answer 503 — never an error banner, never invented rows. Proven by the
+bridge suite (262 tests), the Rust bin suite (357), the web bundle's tests (303 across 28
+files) and a render of the built `app.html` with a stubbed channel showing the disabled
+state. Nothing else ships until the service enables the account or a second seat answers. `peers.requests.sas`/`.sas.confirm`
 remain a security ceremony when it does (SAS words shown to both sides, one press each, never
 auto-confirmed); `connect`/`disconnect`/`rules.delete` stay unbuilt writes.
 

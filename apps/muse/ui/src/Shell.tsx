@@ -15,6 +15,7 @@ import { call, channelAvailable } from "./api";
 import { Activity } from "./Activity";
 import { Browser } from "./Browser";
 import { Computer } from "./Computer";
+import { Connections } from "./Connections";
 import { Calendar } from "./Calendar";
 import { Connectors } from "./Connectors";
 import { QuickChat } from "./QuickChat";
@@ -56,6 +57,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   notes: Notes,
   ideas: Ideas,
   goals: Goals,
+  connections: Connections,
   settings: Settings,
   activity: Activity,
   connectors: Connectors,
@@ -81,6 +83,8 @@ const ICONS: Record<string, string> = {
   notes: libraryIcon,
   ideas: ideasIcon,
   goals: tasksIcon,
+  // Connections borrows the Library glyph rather than inventing one.
+  connections: libraryIcon,
   settings: menuIcon,
   // The log's icon is the clock the native rail uses for Tasks, and the
   // pages the native rail does not carry borrow a sibling rather than
@@ -106,6 +110,7 @@ const DRAWER_ONLY = new Set([
   "search",
   "memory",
   "activity",
+  "connections",
   "connectors",
   "calendar",
   "mail",

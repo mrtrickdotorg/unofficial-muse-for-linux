@@ -849,6 +849,7 @@ def validate_request(request):
                "channels_status": set(),
                "billing": set(),
                "invite_badge": set(),
+               "peers_status": set(),
                "product_improvements": set(),
                "memory_search": {"query"},
                "memory_get": {"memory_uri"},
@@ -5643,6 +5644,50 @@ class Adapter:
                 "seen_badge_version": body.get("seen_badge_version")
                 if isinstance(body.get("seen_badge_version"), int)
                 and not isinstance(body.get("seen_badge_version"), bool) else 0,
+            }
+        if request["op"] == "peers_status":
+            # Read the Connections availability, once. Path-only GET
+            # (15.1 registry; probed Dec 6, 2026: 200 with
+            # availability "disabled" on this seat). The listing reads
+            # answer 503 while it is disabled, so this is the only
+            # Connections read the client makes.
+            with self.client._gateway(self.config) as gateway:
+                body = gateway.call_json("peers.status", timeout=20)
+            body = body if isinstance(body, dict) else {}
+            features = body.get("features")
+            features = features if isinstance(features, dict) else {}
+            presets = body.get("presets")
+            presets = presets if isinstance(presets, list) else []
+            allowed = body.get("allowed_operations")
+            allowed = allowed if isinstance(allowed, list) else []
+            invite_presets = body.get("invite_presets")
+            invite_presets = invite_presets if isinstance(invite_presets, list) else []
+
+            def projected_preset(row):
+                row = row if isinstance(row, dict) else {}
+                caps = row.get("capabilities")
+                caps = caps if isinstance(caps, list) else []
+                names = [cap.get("name") for cap in caps if isinstance(cap, dict)]
+                return {
+                    "id": (content_text(row.get("id")) or "")[:40],
+                    "capabilities": [name[:40] for name in names
+                                     if isinstance(name, str)][:12],
+                }
+
+            return {
+                "supported": body.get("supported") is True,
+                "availability": (content_text(body.get("availability")) or "")[:32],
+                "allowed_operations": [item[:64] for item in allowed
+                                       if isinstance(item, str)][:16],
+                "features": {str(key)[:40]: value is True
+                             for key, value in list(features.items())[:20]},
+                "presets": [projected_preset(row) for row in presets][:8],
+                "invite_presets": [item[:40] for item in invite_presets
+                                   if isinstance(item, str)][:8],
+                "chat_pairing": body.get("chat_pairing") is True,
+                "invite_open": body.get("invite_open") is True,
+                "invite_inbox": body.get("invite_inbox") is True,
+                "invite_decline": body.get("invite_decline") is True,
             }
         if request["op"] == "product_improvements":
             # Read the product-improvement preference, once. Path-only GET
