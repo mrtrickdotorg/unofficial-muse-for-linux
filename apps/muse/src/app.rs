@@ -139,8 +139,8 @@ type ReactCallback = std::rc::Rc<dyn Fn(String, String)>;
 pub(crate) type ReplyCallback = std::rc::Rc<dyn Fn(String, String)>;
 
 // One offered policy flip: the word the button writes.
-struct PolicyFlip {
-    next: String,
+pub(crate) struct PolicyFlip {
+    pub(crate) next: String,
 }
 pub(crate) type RemoveCallback = std::rc::Rc<dyn Fn(String)>;
 
@@ -389,12 +389,6 @@ pub struct Chat {
     panel_toggle: gtk4::Button,
     panel_name: gtk4::Label,
     panel_status: gtk4::Label,
-    panel_approvals: gtk4::ListBox,
-    panel_approvals_empty: gtk4::Label,
-    panel_decisions: gtk4::ListBox,
-    panel_decisions_empty: gtk4::Label,
-    panel_policy: gtk4::ListBox,
-    panel_policy_empty: gtk4::Label,
     panel_fetch: RefCell<bool>,
     panel_at: RefCell<Option<std::time::Instant>>,
     panel_tasks: RefCell<Option<muse_account::TasksSnapshot>>,
@@ -694,6 +688,12 @@ impl Chat {
                 panel_today: &panel_today,
                 panel_identity_name: &panel_identity_name,
                 panel_identity_vm: &panel_identity_vm,
+                panel_approvals: &panel_approvals,
+                panel_approvals_empty: &panel_approvals_empty,
+                panel_decisions: &panel_decisions,
+                panel_decisions_empty: &panel_decisions_empty,
+                panel_policy: &panel_policy,
+                panel_policy_empty: &panel_policy_empty,
             },
         ));
         let chat = Rc::new(Self {
@@ -720,12 +720,6 @@ impl Chat {
             panel_name,
             panel_toggle: panel_toggle.clone(),
             panel_status,
-            panel_approvals,
-            panel_approvals_empty,
-            panel_decisions,
-            panel_decisions_empty,
-            panel_policy,
-            panel_policy_empty,
             panel_fetch: RefCell::new(false),
             panel_at: RefCell::new(None),
             panel_tasks: RefCell::new(None),
@@ -1595,11 +1589,11 @@ impl Chat {
                     withheld: 0,
                 },
             );
-            self.panel_policy_empty.set_text("Link your account first.");
-            self.panel_decisions_empty
-                .set_text("Link your account first.");
-            self.panel_approvals_empty
-                .set_text("Link your account first.");
+            self.surface.empty_texts(
+                "Link your account first.",
+                "Link your account first.",
+                "Link your account first.",
+            );
             // The page reads the panel's own state, so its cards say the same
             // thing: nothing can be pending before there is an account.
             crate::pages::approvals_cache(crate::pages::ApprovalsView {
@@ -1609,8 +1603,8 @@ impl Chat {
             });
             return;
         };
-        self.panel_approvals_empty.set_text("No pending approvals.");
-        self.panel_decisions_empty.set_text("No recent decisions.");
+        self.surface
+            .empty_texts("No pending approvals.", "No recent decisions.", "");
         dispatch(
             self,
             move || {
@@ -1655,10 +1649,10 @@ impl Chat {
                     withheld: 0,
                 },
             );
-            self.panel_policy_empty.set_text("Link your account first.");
+            self.surface.policy_empty("Link your account first.");
             return;
         };
-        self.panel_policy_empty.set_text("No policy settings.");
+        self.surface.policy_empty("No policy settings.");
         dispatch(
             self,
             move || client.policy_settings(),
@@ -1996,55 +1990,15 @@ impl Chat {
         // them lands after any window opened: an open Upcoming asks its own
         // snapshot again instead of keeping the "not read yet" sentence.
         crate::webui::upcoming_changed();
-        while let Some(child) = chat.panel_approvals.first_child() {
-            chat.panel_approvals.remove(&child);
-        }
-        chat.panel_approvals_empty
-            .set_visible(list.pending.is_empty());
-        for approval in &list.pending {
-            let row = gtk4::ListBoxRow::new();
-            row.set_selectable(false);
-            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            let head = gtk4::Label::new(Some(&approval_headline(approval)));
-            head.set_xalign(0.0);
-            head.set_wrap(true);
-            head.set_max_width_chars(28);
-            column.append(&head);
-            if !approval.summary.is_empty() {
-                let summary = gtk4::Label::new(Some(&approval.summary));
-                summary.set_xalign(0.0);
-                summary.set_wrap(true);
-                summary.set_lines(3);
-                summary.set_max_width_chars(28);
-                summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                summary.add_css_class("dim-label");
-                column.append(&summary);
+        let decide: Rc<dyn Fn(String, muse_account::Decision)> = Rc::new({
+            let weak = Rc::downgrade(chat);
+            move |id: String, decision: muse_account::Decision| {
+                if let Some(chat) = weak.upgrade() {
+                    let _ = run_decision(&chat, &id, decision);
+                }
             }
-            for detail in &approval.details {
-                let line = gtk4::Label::new(Some(&format!("{}: {}", detail.label, detail.value)));
-                line.set_xalign(0.0);
-                line.set_wrap(true);
-                line.set_max_width_chars(28);
-                line.add_css_class("dim-label");
-                column.append(&line);
-            }
-            let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-            for decision in muse_account::Decision::all() {
-                let press = gtk4::Button::with_label(decision_label(decision));
-                let weak = Rc::downgrade(chat);
-                let approval_id = approval.approval_id.clone();
-                press.connect_clicked(move |_| {
-                    let Some(chat) = weak.upgrade() else { return };
-                    // The panel has no line for this: a dropped press is
-                    // repeatable, and the card stays until a refill says so.
-                    let _ = run_decision(&chat, &approval_id, decision);
-                });
-                buttons.append(&press);
-            }
-            column.append(&buttons);
-            row.set_child(Some(&column));
-            chat.panel_approvals.append(&row);
-        }
+        });
+        chat.surface.render_approvals(list, &decide);
     }
 
     /// The decided past, read-only rows: what it asked for, the
@@ -2052,59 +2006,7 @@ impl Chat {
     /// failed read keeps the last good log rather than blanking
     /// it, like the pending list above.
     fn paint_decisions(chat: &Rc<Self>, log: &muse_account::DecisionHistory) {
-        while let Some(child) = chat.panel_decisions.first_child() {
-            chat.panel_decisions.remove(&child);
-        }
-        chat.panel_decisions_empty
-            .set_visible(log.decisions.is_empty());
-        for decided in &log.decisions {
-            let row = gtk4::ListBoxRow::new();
-            row.set_selectable(false);
-            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            let title = decided
-                .display_name
-                .as_deref()
-                .filter(|text| !text.is_empty())
-                .or_else(|| {
-                    decided
-                        .action_label
-                        .as_deref()
-                        .filter(|text| !text.is_empty())
-                })
-                .unwrap_or("(decision)");
-            let head = gtk4::Label::new(Some(title));
-            head.set_xalign(0.0);
-            head.set_wrap(true);
-            head.set_max_width_chars(28);
-            column.append(&head);
-            let verdict = [decided.decision.as_deref(), decided.status.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-            if !verdict.is_empty() {
-                let line = gtk4::Label::new(Some(&verdict));
-                line.set_xalign(0.0);
-                line.set_wrap(true);
-                line.set_max_width_chars(28);
-                line.add_css_class("dim-label");
-                column.append(&line);
-            }
-            if let Some(reason) = decided.decision_reason.as_deref()
-                && !reason.is_empty()
-            {
-                let line = gtk4::Label::new(Some(reason));
-                line.set_xalign(0.0);
-                line.set_wrap(true);
-                line.set_lines(2);
-                line.set_max_width_chars(28);
-                line.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                line.add_css_class("dim-label");
-                column.append(&line);
-            }
-            row.set_child(Some(&column));
-            chat.panel_decisions.append(&row);
-        }
+        chat.surface.render_decisions(log);
     }
 
     /// The durable policy, one row per projected entry. The two
@@ -2125,86 +2027,31 @@ impl Chat {
             // re-asks its own snapshot instead of polling for the answer.
             crate::webui::settings_policy_changed();
         }
-        while let Some(child) = chat.panel_policy.first_child() {
-            chat.panel_policy.remove(&child);
-        }
-        let actionable = policy
-            .entries
-            .iter()
-            .filter(|entry| Self::policy_flip(&entry.label, &entry.value).is_some())
-            .count()
-            + policy.connectors.len();
-        chat.panel_policy_empty.set_visible(actionable == 0);
-        for entry in &policy.entries {
-            let row = gtk4::ListBoxRow::new();
-            row.set_selectable(false);
-            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            let head = gtk4::Label::new(Some(&format!("{}: {}", entry.label, entry.value)));
-            head.set_xalign(0.0);
-            head.set_wrap(true);
-            head.set_max_width_chars(28);
-            column.append(&head);
-            if let Some(flip) = Self::policy_flip(&entry.label, &entry.value) {
-                let press = gtk4::Button::with_label(&format!("Set to {}", flip.next));
-                let weak = Rc::downgrade(chat);
-                let (label, value) = (entry.label.clone(), flip.next.clone());
-                press.connect_clicked(move |_| {
-                    let Some(chat) = weak.upgrade() else { return };
-                    // The page's own flip press builds the same call from the
-                    // same table; a refusal there is shown, and here the panel
-                    // has no notice line to put it in.
-                    let (connector_default, network_default, protocols) =
-                        crate::pages::policy_update_args(&label, &value);
-                    let _ = Self::run_settings_update(
-                        &chat,
-                        connector_default,
-                        network_default,
-                        protocols,
-                    );
-                });
-                column.append(&press);
-            }
-            row.set_child(Some(&column));
-            chat.panel_policy.append(&row);
-        }
-        for connector in &policy.connectors {
-            let row = gtk4::ListBoxRow::new();
-            row.set_selectable(false);
-            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            let head = gtk4::Label::new(Some(connector));
-            head.set_xalign(0.0);
-            head.set_wrap(true);
-            head.set_max_width_chars(28);
-            column.append(&head);
-            let press = gtk4::Button::with_label("Reset");
-            press.add_css_class("muse-danger");
+        let flip: Rc<dyn Fn(String, String)> = Rc::new({
             let weak = Rc::downgrade(chat);
-            let name = connector.clone();
-            // Clones are handles to the same row: `armed`
-            // rides into the closure while `arm` takes the signal.
-            let arm = press.clone();
-            let armed = arm.clone();
-            arm.connect_clicked(move |_| {
+            move |label: String, value: String| {
                 let Some(chat) = weak.upgrade() else { return };
-                if armed.label().as_deref() != Some("Confirm reset") {
-                    armed.set_label("Confirm reset");
-                    return;
+                let (connector_default, network_default, protocols) =
+                    crate::pages::policy_update_args(&label, &value);
+                let _ =
+                    Self::run_settings_update(&chat, connector_default, network_default, protocols);
+            }
+        });
+        let reset: Rc<dyn Fn(String)> = Rc::new({
+            let weak = Rc::downgrade(chat);
+            move |name: String| {
+                if let Some(chat) = weak.upgrade() {
+                    let _ = Self::run_connector_reset(&chat, &name);
                 }
-                armed.set_label("Reset");
-                // The panel has no notice line: a refusal here is silence,
-                // and the re-read that follows a landed reset is the proof.
-                let _ = Self::run_connector_reset(&chat, &name);
-            });
-            column.append(&press);
-            row.set_child(Some(&column));
-            chat.panel_policy.append(&row);
-        }
+            }
+        });
+        chat.surface.render_policy(policy, &flip, &reset);
     }
 
     /// The flip a policy row offers, if any. The table is `pages::policy_next`,
     /// which the Settings page reads too: the panel and the page cannot offer
     /// different flips.
-    fn policy_flip(label: &str, value: &str) -> Option<PolicyFlip> {
+    pub(crate) fn policy_flip(label: &str, value: &str) -> Option<PolicyFlip> {
         crate::pages::policy_next(label, value).map(|next| PolicyFlip {
             next: next.to_owned(),
         })

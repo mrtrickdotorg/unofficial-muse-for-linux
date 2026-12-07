@@ -25,6 +25,12 @@ pub(crate) struct GtkSurface {
     panel_today: gtk4::ListBox,
     panel_identity_name: gtk4::Label,
     panel_identity_vm: gtk4::Label,
+    panel_approvals: gtk4::ListBox,
+    panel_approvals_empty: gtk4::Label,
+    panel_decisions: gtk4::ListBox,
+    panel_decisions_empty: gtk4::Label,
+    panel_policy: gtk4::ListBox,
+    panel_policy_empty: gtk4::Label,
 }
 
 /// The widgets a GTK surface paints, named once at build time.
@@ -41,6 +47,12 @@ pub(crate) struct GtkParts<'a> {
     pub panel_today: &'a gtk4::ListBox,
     pub panel_identity_name: &'a gtk4::Label,
     pub panel_identity_vm: &'a gtk4::Label,
+    pub panel_decisions_empty: &'a gtk4::Label,
+    pub panel_policy_empty: &'a gtk4::Label,
+    pub panel_policy: &'a gtk4::ListBox,
+    pub panel_decisions: &'a gtk4::ListBox,
+    pub panel_approvals_empty: &'a gtk4::Label,
+    pub panel_approvals: &'a gtk4::ListBox,
 }
 
 impl GtkSurface {
@@ -59,6 +71,12 @@ impl GtkSurface {
             panel_today: parts.panel_today.clone(),
             panel_identity_name: parts.panel_identity_name.clone(),
             panel_identity_vm: parts.panel_identity_vm.clone(),
+            panel_decisions_empty: parts.panel_decisions_empty.clone(),
+            panel_policy_empty: parts.panel_policy_empty.clone(),
+            panel_policy: parts.panel_policy.clone(),
+            panel_decisions: parts.panel_decisions.clone(),
+            panel_approvals_empty: parts.panel_approvals_empty.clone(),
+            panel_approvals: parts.panel_approvals.clone(),
         }
     }
 }
@@ -280,5 +298,197 @@ impl ChatSurface for GtkSurface {
                 self.panel_identity_vm.set_text("");
             }
         }
+    }
+    fn render_approvals(
+        &self,
+        list: &muse_account::PendingApprovals,
+        decide: &std::rc::Rc<dyn Fn(String, muse_account::Decision)>,
+    ) {
+        while let Some(child) = self.panel_approvals.first_child() {
+            self.panel_approvals.remove(&child);
+        }
+        self.panel_approvals_empty
+            .set_visible(list.pending.is_empty());
+        for approval in &list.pending {
+            let row = gtk4::ListBoxRow::new();
+            row.set_selectable(false);
+            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            let head = gtk4::Label::new(Some(&crate::app::approval_headline(approval)));
+            head.set_xalign(0.0);
+            head.set_wrap(true);
+            head.set_max_width_chars(28);
+            column.append(&head);
+            if !approval.summary.is_empty() {
+                let summary = gtk4::Label::new(Some(&approval.summary));
+                summary.set_xalign(0.0);
+                summary.set_wrap(true);
+                summary.set_lines(3);
+                summary.set_max_width_chars(28);
+                summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                summary.add_css_class("dim-label");
+                column.append(&summary);
+            }
+            for detail in &approval.details {
+                let line = gtk4::Label::new(Some(&format!("{}: {}", detail.label, detail.value)));
+                line.set_xalign(0.0);
+                line.set_wrap(true);
+                line.set_max_width_chars(28);
+                line.add_css_class("dim-label");
+                column.append(&line);
+            }
+            let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            for decision in muse_account::Decision::all() {
+                let press = gtk4::Button::with_label(crate::app::decision_label(decision));
+                let decide = decide.clone();
+                let approval_id = approval.approval_id.clone();
+                press.connect_clicked(move |_| {
+                    // The panel has no line for this: a dropped press is
+                    // repeatable, and the card stays until a refill says so.
+                    decide(approval_id.clone(), decision);
+                });
+                buttons.append(&press);
+            }
+            column.append(&buttons);
+            row.set_child(Some(&column));
+            self.panel_approvals.append(&row);
+        }
+    }
+    fn render_decisions(&self, log: &muse_account::DecisionHistory) {
+        while let Some(child) = self.panel_decisions.first_child() {
+            self.panel_decisions.remove(&child);
+        }
+        self.panel_decisions_empty
+            .set_visible(log.decisions.is_empty());
+        for decided in &log.decisions {
+            let row = gtk4::ListBoxRow::new();
+            row.set_selectable(false);
+            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            let title = decided
+                .display_name
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    decided
+                        .action_label
+                        .as_deref()
+                        .filter(|text| !text.is_empty())
+                })
+                .unwrap_or("(decision)");
+            let head = gtk4::Label::new(Some(title));
+            head.set_xalign(0.0);
+            head.set_wrap(true);
+            head.set_max_width_chars(28);
+            column.append(&head);
+            let verdict = [decided.decision.as_deref(), decided.status.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if !verdict.is_empty() {
+                let line = gtk4::Label::new(Some(&verdict));
+                line.set_xalign(0.0);
+                line.set_wrap(true);
+                line.set_max_width_chars(28);
+                line.add_css_class("dim-label");
+                column.append(&line);
+            }
+            if let Some(reason) = decided.decision_reason.as_deref()
+                && !reason.is_empty()
+            {
+                let line = gtk4::Label::new(Some(reason));
+                line.set_xalign(0.0);
+                line.set_wrap(true);
+                line.set_lines(2);
+                line.set_max_width_chars(28);
+                line.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                line.add_css_class("dim-label");
+                column.append(&line);
+            }
+            row.set_child(Some(&column));
+            self.panel_decisions.append(&row);
+        }
+    }
+
+    fn empty_texts(&self, approvals: &str, decisions: &str, policy: &str) {
+        self.panel_approvals_empty.set_text(approvals);
+        self.panel_decisions_empty.set_text(decisions);
+        self.panel_policy_empty.set_text(policy);
+    }
+    fn render_policy(
+        &self,
+        policy: &muse_account::PolicySettings,
+        flip: &std::rc::Rc<dyn Fn(String, String)>,
+        reset: &std::rc::Rc<dyn Fn(String)>,
+    ) {
+        while let Some(child) = self.panel_policy.first_child() {
+            self.panel_policy.remove(&child);
+        }
+        let actionable = policy
+            .entries
+            .iter()
+            .filter(|entry| crate::app::Chat::policy_flip(&entry.label, &entry.value).is_some())
+            .count()
+            + policy.connectors.len();
+        self.panel_policy_empty.set_visible(actionable == 0);
+        for entry in &policy.entries {
+            let row = gtk4::ListBoxRow::new();
+            row.set_selectable(false);
+            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            let head = gtk4::Label::new(Some(&format!("{}: {}", entry.label, entry.value)));
+            head.set_xalign(0.0);
+            head.set_wrap(true);
+            head.set_max_width_chars(28);
+            column.append(&head);
+            if let Some(next_flip) = crate::app::Chat::policy_flip(&entry.label, &entry.value) {
+                let flip_next = next_flip.next.clone();
+                let press = gtk4::Button::with_label(&format!("Set to {flip_next}"));
+                let flip = flip.clone();
+                let (label, value) = (entry.label.clone(), flip_next.clone());
+                press.connect_clicked(move |_| {
+                    // The page's own flip press builds the same call from the
+                    // same table; a refusal there is shown, and here the panel
+                    // has no notice line to put it in.
+                    flip(label.clone(), value.clone());
+                });
+                column.append(&press);
+            }
+            row.set_child(Some(&column));
+            self.panel_policy.append(&row);
+        }
+        for connector in &policy.connectors {
+            let row = gtk4::ListBoxRow::new();
+            row.set_selectable(false);
+            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            let head = gtk4::Label::new(Some(connector));
+            head.set_xalign(0.0);
+            head.set_wrap(true);
+            head.set_max_width_chars(28);
+            column.append(&head);
+            let press = gtk4::Button::with_label("Reset");
+            press.add_css_class("muse-danger");
+            let reset = reset.clone();
+            let name = connector.clone();
+            // Clones are handles to the same row: `armed`
+            // rides into the closure while `arm` takes the signal.
+            let arm = press.clone();
+            let armed = arm.clone();
+            arm.connect_clicked(move |_| {
+                if armed.label().as_deref() != Some("Confirm reset") {
+                    armed.set_label("Confirm reset");
+                    return;
+                }
+                armed.set_label("Reset");
+                // The panel has no notice line: a refusal here is silence,
+                // and the re-read that follows a landed reset is the proof.
+                reset(name.clone());
+            });
+            column.append(&press);
+            row.set_child(Some(&column));
+            self.panel_policy.append(&row);
+        }
+    }
+
+    fn policy_empty(&self, text: &str) {
+        self.panel_policy_empty.set_text(text);
     }
 }

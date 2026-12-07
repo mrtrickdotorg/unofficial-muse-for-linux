@@ -65,4 +65,24 @@ pub(crate) trait ChatSurface {
     fn render_panel(&self, snapshot: &muse_account::TasksSnapshot);
     /// Paint the profile panel's identity block.
     fn render_identity(&self, identity: Option<&muse_account::AccountIdentity>);
+    /// Paint the pending approvals, one card per request.
+    fn render_approvals(
+        &self,
+        list: &muse_account::PendingApprovals,
+        decide: &std::rc::Rc<dyn Fn(String, muse_account::Decision)>,
+    );
+    /// Paint the decided past.
+    fn render_decisions(&self, log: &muse_account::DecisionHistory);
+    /// The empty lists' own words: approvals, decisions, policy.
+    fn empty_texts(&self, approvals: &str, decisions: &str, policy: &str);
+    /// Paint the durable policy, one row per entry, with the flips and resets
+    /// the panel offers.
+    fn render_policy(
+        &self,
+        policy: &muse_account::PolicySettings,
+        flip: &std::rc::Rc<dyn Fn(String, String)>,
+        reset: &std::rc::Rc<dyn Fn(String)>,
+    );
+    /// The policy list's own words when it is empty.
+    fn policy_empty(&self, text: &str);
 }
