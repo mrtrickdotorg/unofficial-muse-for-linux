@@ -271,10 +271,21 @@ before any worker, and by the page test staging locally then confirming the appr
 (304 web tests across 28 files). Only the React window carries the form — the GTK renderer is
 in retirement and ships no new page for this.
 
-**G4 — Dictation streaming (existing M3).** 15.1 ships
-`hatch_web:enable_dictation_asr_streaming` and the duplex endpoint; the staged blocker is
-the wss auth handshake, not the UI. Probe it once with a live session and a mic; upgrade
-`voice.rs` only if the shape records.
+**G4 — Dictation streaming (probed, Dec 6, 2026; blocked-external).** The 15.1 chunk
+`voyagerDictationClient` records most of the protocol: the endpoint is
+`wss://shortwave.meta.ai/voyager/v1/asr/duplex?sessionId=<client uuid>`, `PCM_16KHZ`, 32 ms
+chunks with a 3000-chunk budget, the terminator `{"endStream":{}}`, transcript frames
+`{transcript:{transcript, audioProcessedMs, tokens, final}}`, and the server notices
+`ingress_below_real_time`, `no_ingress_activity`, `audio_backlog_too_large`. The **first
+message's authorization object is truncated in the shipped bundle** (`{mode:"DEFAULT",
+authorization:{acces…`), so its exact shape is unrecorded. Live probes: the socket opens with
+no authentication at all, and every first frame justifiable from the recorded text (empty
+JSON, `format`, `format+sample_rate_hz`, `mode+authorization` with
+`access_token`/`accessToken`/`token`/`Bearer …`, and raw PCM) is refused
+`invalid_request_error` "Bad request" carrying a **server-assigned** session id, so the query
+session id was not the missing piece either. Streaming stays unbuilt; single-shot
+`voice.dictation` remains the shipped path. The exit probe needs a seat that can capture the
+Mac app's full handshake (a local proxy), not more blind frames.
 
 **G5 — Small handoffs.** Chrome-extension upsell and invite redemption are link-outs with
 local copy, no wire write; they belong with the Freebuff-style handoff already shipped.
