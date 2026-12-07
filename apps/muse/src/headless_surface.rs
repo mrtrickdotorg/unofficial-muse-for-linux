@@ -17,6 +17,17 @@ impl ChatSurface for HeadlessSurface {
 
     fn set_input_text(&self, _text: &str) {}
 
+    fn paste_picture(&self, _on_image: std::rc::Rc<dyn Fn(Option<(Vec<u8>, i32, i32)>)>) -> bool {
+        false
+    }
+
+    fn paint_chips(
+        &self,
+        _images: &[crate::composer::StagedImage],
+        _on_remove: &crate::app::RemoveCallback,
+    ) {
+    }
+
     fn input_text(&self) -> String {
         String::new()
     }
@@ -110,8 +121,4 @@ impl ChatSurface for HeadlessSurface {
     }
 
     fn scroll_to_bottom(&self) {}
-
-    fn focus_panel_toggle(&self) -> bool {
-        false
-    }
 }

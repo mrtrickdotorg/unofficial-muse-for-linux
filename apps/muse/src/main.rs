@@ -555,8 +555,12 @@ fn pane_of(
 /// Step the keyboard to the next pane, forward or back. The drawer opens
 /// itself when the walk lands on it, because a folded list cannot take
 /// the keyboard; the details panel does the same inside Chat.
+// The pane walk reads the window's own rails and the shared widgets; the
+// argument count is the window's shape, not a bundle waiting to happen.
+#[allow(clippy::too_many_arguments)]
 fn step_pane(
     ctx: &pages::Ctx,
+    ui: &Rc<app::ChatWidgets>,
     rail: &gtk4::Box,
     drawer_body: &gtk4::Box,
     pages_list: &gtk4::ListBox,
@@ -567,7 +571,7 @@ fn step_pane(
     let Some(chat) = ctx.chat.upgrade() else {
         return;
     };
-    let panel = chat.panel_widget();
+    let panel = ui.panel_widget();
     let focus = rail
         .root()
         .and_then(|root| gtk4::prelude::RootExt::focus(&root));
@@ -626,7 +630,7 @@ fn step_pane(
             chat.focus_chat();
         }
         Pane::Details => {
-            chat.focus_panel();
+            ui.focus_panel(&chat);
         }
     }
 }
@@ -816,7 +820,10 @@ fn show_main(split: &adw::OverlaySplitView) {
     stack.set_vexpand(true);
     let chat_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     stack.add_named(&chat_box, Some("chat"));
-    let chat = app::Chat::install(&chat_box);
+    let (chat, widgets) = app::Chat::install(&chat_box);
+    // The window's own handles: the bundle is shared, never rebuilt.
+    let ui = widgets.clone();
+    let ui_handle = widgets.clone();
     // The schedules the service holds are this process's job, not a page's:
     // the timer starts here, once, and keeps arming and firing for as long as
     // the app runs, whatever the window is doing.
@@ -957,6 +964,7 @@ fn show_main(split: &adw::OverlaySplitView) {
     // never dropped on a pane that just disappeared.
     let drawer_opener: Rc<std::cell::RefCell<Option<gtk4::Button>>> =
         Rc::new(std::cell::RefCell::new(None));
+    let ui_fold = ui.clone();
     // The drawer pushes the page, so the chat column gives up the
     // drawer's width. When that would leave the column too narrow for
     // its header and transcript, the details panel steps aside for as
@@ -977,7 +985,7 @@ fn show_main(split: &adw::OverlaySplitView) {
                 && chat.panel_shown()
                 && stack.allocated_width() - DRAWER_WIDTH - app::PANEL_WIDTH < CHAT_MIN_WIDTH
             {
-                chat.set_panel_shown(false);
+                chat.set_panel_shown(false, &ui_fold);
                 panel_folded.set(true);
             }
         })
@@ -992,7 +1000,7 @@ fn show_main(split: &adw::OverlaySplitView) {
             if panel_folded.replace(false)
                 && let Some(chat) = chat.upgrade()
             {
-                chat.set_panel_shown(true);
+                chat.set_panel_shown(true, &ui);
             }
             if let Some(button) = opener.borrow().as_ref() {
                 button.grab_focus();
@@ -1053,6 +1061,7 @@ fn show_main(split: &adw::OverlaySplitView) {
                         gtk4::gdk::Key::F6 => {
                             step_pane(
                                 &ctx,
+                                &ui_handle,
                                 &rail_pane,
                                 &drawer_body,
                                 &pages_list,

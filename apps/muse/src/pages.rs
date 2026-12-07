@@ -9780,7 +9780,7 @@ pub(crate) mod tests {
         feed_unit_cache(HeldFeedUnitDetail::default());
         feed_search_cache(HeldFeedSearch::default());
         let transcript_list = gtk4::ListBox::new();
-        let chat = crate::app::Chat::build(
+        let (chat, _ui) = crate::app::Chat::build(
             transcript_list.clone(),
             crate::composer::ComposerRow::build(),
         );
@@ -10161,7 +10161,7 @@ pub(crate) mod tests {
         // A fresh process's stores, so a prior check cannot colour this one.
         let _ = take_space_writes();
         let _ = take_space_reads();
-        let chat =
+        let (chat, _ui) =
             crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
         let ctx = Ctx {
             chat: std::rc::Rc::downgrade(&chat),
@@ -10913,7 +10913,7 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         });
-        let chat =
+        let (chat, _ui) =
             crate::app::Chat::build(gtk4::ListBox::new(), crate::composer::ComposerRow::build());
         let ctx = Ctx {
             chat: std::rc::Rc::downgrade(&chat),
@@ -11141,7 +11141,7 @@ pub(crate) mod tests {
         // A panel with no client: nothing this check presses can reach the
         // wire, so a send here is the refusal path and nothing else.
         let transcript_list = gtk4::ListBox::new();
-        let chat = crate::app::Chat::build(
+        let (chat, _ui) = crate::app::Chat::build(
             transcript_list.clone(),
             crate::composer::ComposerRow::build(),
         );

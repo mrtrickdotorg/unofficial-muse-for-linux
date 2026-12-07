@@ -351,15 +351,10 @@ fn delete_action(latest: Option<&str>, armed: Option<&str>) -> DeleteAction {
 pub struct Chat {
     session: Rc<RefCell<Session>>,
     composer: Rc<RefCell<Composer>>,
-    scrolled: gtk4::ScrolledWindow,
-    composer_row: Rc<ComposerRow>,
     /// The one indirection to whatever paints this state: GTK today, the
     /// caches the React page reads once the renderer is gone.
     surface: Rc<dyn crate::chat_surface::ChatSurface>,
-    header: gtk4::Box,
-    delete: gtk4::Button,
     client: RefCell<Option<AccountClient>>,
-    older_button: gtk4::Button,
     older_exhausted: RefCell<bool>,
     live_tx: RefCell<Option<std::sync::mpsc::Sender<()>>>,
     on_option: RefCell<Option<OptionCallback>>,
@@ -368,7 +363,6 @@ pub struct Chat {
     on_reply: RefCell<Option<ReplyCallback>>,
     local_host: RefCell<super::local_host::Controller>,
     pub(crate) local_host_sync: RefCell<bool>,
-    notice: gtk4::Label,
     send_note: RefCell<Option<String>>,
     armed_delete: RefCell<Option<String>>,
     painted: RefCell<Option<super::session::HistoryFingerprint>>,
@@ -383,10 +377,8 @@ pub struct Chat {
     thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
     recording: RefCell<Option<super::voice::Recording>>,
     preview_fetch: RefCell<bool>,
-    panel: gtk4::Box,
     /// The header button that opens and folds the panel: the one place
     /// that names the next press, whoever makes it.
-    panel_toggle: gtk4::Button,
     panel_name: gtk4::Label,
     panel_status: gtk4::Label,
     panel_fetch: RefCell<bool>,
@@ -443,8 +435,75 @@ pub(crate) enum SendHome {
     Composer,
     QuickChat,
 }
+
+/// The widgets one chat surface paints, owned by whoever assembles the window.
+/// `Chat` itself names none of them: the logic reaches its surface, and the
+/// window reaches these.
+pub struct ChatWidgets {
+    pub scrolled: gtk4::ScrolledWindow,
+    pub header: gtk4::Box,
+    pub panel: gtk4::Box,
+    pub composer_row: Rc<ComposerRow>,
+    pub older_button: gtk4::Button,
+    pub delete: gtk4::Button,
+    pub notice: gtk4::Label,
+    pub panel_toggle: gtk4::Button,
+}
+
+impl ChatWidgets {
+    /// Open or fold the details panel, naming the press that brings it back.
+    fn toggle_panel(&self, chat: &Chat) {
+        self.face_panel(!chat.surface.panel_shown(), chat);
+    }
+
+    /// Show or fold the panel: the surface paints the state, the divider moves
+    /// with it, and a hidden panel leaves the column its room.
+    fn face_panel(&self, showing: bool, chat: &Chat) {
+        if !showing && self.panel_holds_focus(chat) {
+            self.panel_toggle.grab_focus();
+            return;
+        }
+        chat.surface.show_panel(showing);
+        self.panel_toggle.set_tooltip_text(Some(if showing {
+            "Hide the details panel"
+        } else {
+            "Show the details panel"
+        }));
+    }
+
+    /// The panel widget itself, for the split that holds it.
+    pub fn panel_widget(&self) -> gtk4::Widget {
+        self.panel.clone().upcast()
+    }
+
+    /// Put the keyboard in the panel, or on its toggle when it is folded.
+    pub fn focus_panel(&self, chat: &Chat) -> bool {
+        if !chat.surface.panel_shown() {
+            return false;
+        }
+        focus_first(self.panel.upcast_ref()) || self.panel_toggle.grab_focus()
+    }
+
+    /// Whether the keyboard is somewhere inside the panel.
+    fn panel_holds_focus(&self, chat: &Chat) -> bool {
+        if !chat.surface.panel_shown() {
+            return false;
+        }
+        let Some(focused) = self.panel.root().and_then(|root| {
+            let window = root.downcast::<gtk4::Window>().ok()?;
+            gtk4::prelude::GtkWindowExt::focus(&window)
+        }) else {
+            return false;
+        };
+        focused == self.panel || focused.is_ancestor(&self.panel)
+    }
+}
+
 impl Chat {
-    pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
+    pub fn build(
+        transcript: gtk4::ListBox,
+        composer_row: ComposerRow,
+    ) -> (Rc<Self>, Rc<ChatWidgets>) {
         let composer_row = Rc::new(composer_row);
 
         let scrolled = gtk4::ScrolledWindow::new();
@@ -694,21 +753,14 @@ impl Chat {
                 panel_decisions_empty: &panel_decisions_empty,
                 panel_policy: &panel_policy,
                 panel_policy_empty: &panel_policy_empty,
-                panel_toggle: &panel_toggle,
                 scrolled: &scrolled,
             },
         ));
         let chat = Rc::new(Self {
             session: Rc::new(RefCell::new(Session::new())),
             composer: Rc::new(RefCell::new(Composer::new())),
-            scrolled,
-            composer_row,
             surface,
-            header,
-            delete,
             client: RefCell::new(None),
-            older_button,
-            notice,
             armed_delete: RefCell::new(None),
             send_note: RefCell::new(None),
             painted: RefCell::new(None),
@@ -718,9 +770,7 @@ impl Chat {
             provider_turn: RefCell::new(None),
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
-            panel,
             panel_name,
-            panel_toggle: panel_toggle.clone(),
             panel_status,
             panel_fetch: RefCell::new(false),
             panel_at: RefCell::new(None),
@@ -766,6 +816,16 @@ impl Chat {
         // Call and Invite have no client route: the press says so in
         // the notice line rather than pretending. The × folds the
         // details panel and names the press that brings it back.
+        let widgets = Rc::new(ChatWidgets {
+            scrolled,
+            header,
+            panel,
+            composer_row: composer_row.clone(),
+            older_button,
+            delete,
+            notice,
+            panel_toggle: panel_toggle.clone(),
+        });
         {
             let weak = Rc::downgrade(&chat);
             call.connect_clicked(move |_| {
@@ -784,9 +844,10 @@ impl Chat {
         }
         {
             let weak = Rc::downgrade(&chat);
+            let ui = widgets.clone();
             panel_toggle.connect_clicked(move |_| {
                 if let Some(chat) = weak.upgrade() {
-                    chat.toggle_panel();
+                    ui.toggle_panel(&chat);
                 }
             });
         }
@@ -805,7 +866,7 @@ impl Chat {
                 }
             });
         }
-        chat.wire();
+        Self::wire(&chat, &widgets);
         // The conversation the reader left paints at once from its own last
         // rows, ahead of the first read: a cold start used to show an empty
         // window for as long as the service took to warm (op-timing, Dec 1,
@@ -817,55 +878,22 @@ impl Chat {
             chat.session.borrow_mut().history = rows;
             chat.render();
         }
-        chat
-    }
-
-    /// Fold the details panel away, or bring it back: the header ×
-    /// names what its next press does, so the panel is never lost. The
-    /// divider moves too -- a hidden child leaves an empty pane where
-    /// the panel was, and the column must take that room back. A
-    /// reader who dragged the divider gets it back where it was.
-    fn toggle_panel(&self) {
-        self.face_panel(!self.surface.panel_shown());
+        (chat, widgets)
     }
 
     /// Show or fold the panel without a reader press -- the page drawer
     /// steps aside for it while it is open. Same state a press leaves
     /// behind, header button included, so the two never disagree.
-    pub fn set_panel_shown(&self, showing: bool) {
+    pub fn set_panel_shown(&self, showing: bool, widgets: &ChatWidgets) {
         if self.surface.panel_shown() == showing {
             return;
         }
-        self.face_panel(showing);
+        widgets.face_panel(showing, self);
     }
 
     /// Whether the details panel is on screen.
     pub fn panel_shown(&self) -> bool {
         self.surface.panel_shown()
-    }
-
-    fn face_panel(&self, showing: bool) {
-        if !showing && self.panel_holds_focus() {
-            self.surface.focus_panel_toggle();
-        }
-        if showing {
-            self.panel_dragged.set(false);
-        }
-        self.surface.show_panel(showing);
-        let (icon, tip) = if showing {
-            ("window-close-symbolic", "Hide the details panel")
-        } else {
-            ("sidebar-show-symbolic", "Show the details panel")
-        };
-        self.panel_toggle
-            .set_child(Some(&gtk4::Image::from_icon_name(icon)));
-        describe(&self.panel_toggle, tip);
-    }
-
-    /// The panel widget itself, for the shell's pane walk: identity
-    /// only, so the walk can tell where the keyboard is.
-    pub fn panel_widget(&self) -> gtk4::Widget {
-        self.panel.clone().upcast()
     }
 
     /// Land the keyboard on the conversation: the transcript takes it so
@@ -875,53 +903,25 @@ impl Chat {
         self.surface.focus_transcript() || self.surface.focus_input()
     }
 
-    /// Land the keyboard on the details panel, showing it first if it
-    /// was folded: a hidden pane cannot take the keyboard, and the walk
-    /// asking for it is the reader asking to see it.
-    pub fn focus_panel(&self) -> bool {
-        if !self.surface.panel_shown() {
-            self.set_panel_shown(true);
-        }
-        focus_first(self.panel.upcast_ref()) || self.surface.focus_panel_toggle()
-    }
-
-    /// Whether the keyboard is somewhere inside the panel: the panel is
-    /// about to disappear, and focus inside it would have nowhere to go.
-    fn panel_holds_focus(&self) -> bool {
-        let Some(root) = self.panel.root() else {
-            return false;
-        };
-        let Some(focus) = gtk4::prelude::RootExt::focus(&root) else {
-            return false;
-        };
-        let mut widget = Some(focus);
-        while let Some(current) = widget {
-            if current == self.panel {
-                return true;
-            }
-            widget = current.parent();
-        }
-        false
-    }
-
     /// Build the whole chat surface for the chat page: transcript plus
     /// composer, linked to the saved account when one exists. No saved
     /// link, no dispatch -- the page simply waits for a sign-in.
-    pub fn install(content: &gtk4::Box) -> Rc<Self> {
+    pub fn install(content: &gtk4::Box) -> (Rc<Self>, Rc<ChatWidgets>) {
         content.set_orientation(gtk4::Orientation::Horizontal);
         content.set_spacing(0);
         let transcript = gtk4::ListBox::new();
         transcript.set_selection_mode(gtk4::SelectionMode::None);
         let composer_row = ComposerRow::build();
-        let chat = Self::build(transcript, composer_row);
-        chat.scrolled.set_vexpand(true);
-        chat.scrolled.set_hexpand(true);
-        chat.older_button.set_halign(gtk4::Align::Center);
+        let (chat, widgets) = Self::build(transcript, composer_row);
+        widgets.scrolled.set_vexpand(true);
+        widgets.scrolled.set_hexpand(true);
+        widgets.older_button.set_halign(gtk4::Align::Center);
         {
             let weak = Rc::downgrade(&chat);
-            chat.older_button.connect_clicked(move |_| {
+            let ui = widgets.clone();
+            widgets.older_button.connect_clicked(move |_| {
                 if let Some(chat) = weak.upgrade() {
-                    chat.load_older();
+                    chat.load_older(ui.clone());
                 }
             });
         }
@@ -934,16 +934,16 @@ impl Chat {
         // theme's view color behind everything, never a darker frame
         // around a lighter strip.
         left.add_css_class("muse-chat-column");
-        left.append(&chat.header);
-        left.append(&chat.older_button);
+        left.append(&widgets.header);
+        left.append(&widgets.older_button);
         // The web's transcript is a centered column, never full-bleed:
         // the clamp caps its width and centers it on wide windows.
         let clamp = adw::Clamp::new();
         clamp.set_maximum_size(800);
-        clamp.set_child(Some(&chat.scrolled));
+        clamp.set_child(Some(&widgets.scrolled));
         left.append(&clamp);
-        left.append(&chat.notice);
-        left.append(chat.composer_row.widget());
+        left.append(&widgets.notice);
+        left.append(widgets.composer_row.widget());
         // Scrolling anywhere over the middle column moves the
         // transcript: the clamp's side margins sit outside the scrolled
         // viewport, so without this a wheel over the margins does
@@ -955,7 +955,7 @@ impl Chat {
                 gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
             scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let left_weak = left.downgrade();
-            let scrolled_weak = chat.scrolled.downgrade();
+            let scrolled_weak = widgets.scrolled.downgrade();
             scroll.connect_scroll(move |controller, _dx, dy| {
                 use gtk4::glib::Propagation;
                 let (Some(left), Some(scrolled)) = (left_weak.upgrade(), scrolled_weak.upgrade())
@@ -990,7 +990,7 @@ impl Chat {
         split.set_resize_end_child(false);
         split.set_shrink_end_child(false);
         split.set_start_child(Some(&left));
-        split.set_end_child(Some(&chat.panel));
+        split.set_end_child(Some(&widgets.panel));
         content.append(&split);
         {
             let weak = Rc::downgrade(&chat);
@@ -1075,7 +1075,7 @@ impl Chat {
 
         {
             let weak = Rc::downgrade(&chat);
-            chat.delete.connect_clicked(move |_| {
+            widgets.delete.connect_clicked(move |_| {
                 if let Some(chat) = weak.upgrade() {
                     // The native press keeps its silence: the panel has no
                     // line to put a refusal in, while the page reports it.
@@ -1089,13 +1089,14 @@ impl Chat {
         {
             let weak = Rc::downgrade(&chat);
             let content_weak = content.downgrade();
+            let ui = widgets.clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_secs(3), move || {
-                if let (Some(chat), Some(content)) = (weak.upgrade(), content_weak.upgrade()) {
-                    let hadj = chat.scrolled.hadjustment();
+                if let (Some(_chat), Some(content)) = (weak.upgrade(), content_weak.upgrade()) {
+                    let hadj = ui.scrolled.hadjustment();
                     eprintln!(
                         "muse layout: page={} panel={} hadj upper={:.0} page={:.0}",
                         content.allocated_width(),
-                        chat.panel.allocated_width(),
+                        ui.panel.allocated_width(),
                         hadj.upper(),
                         hadj.page_size(),
                     );
@@ -1153,7 +1154,7 @@ impl Chat {
             }
             gtk4::glib::ControlFlow::Continue
         });
-        chat
+        (chat, widgets)
     }
 
     /// The model picker: the service's listing fills it, a change
@@ -1288,21 +1289,22 @@ impl Chat {
         Ok(())
     }
 
-    fn wire(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.composer_row.send.connect_clicked(move |_| {
+    pub(crate) fn wire(chat: &Rc<Chat>, widgets: &Rc<ChatWidgets>) {
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.send.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade() {
                 chat.send_pressed();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.composer_row.stop.connect_clicked(move |_| {
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.stop.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade() {
                 let _ = chat.stop_pressed();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.composer_row
+        let weak = Rc::downgrade(chat);
+        widgets
+            .composer_row
             .input
             .buffer()
             .connect_changed(move |buffer| {
@@ -1312,8 +1314,8 @@ impl Chat {
                     chat.composer
                         .borrow_mut()
                         .set_text(&buffer.text(&start, &end, false));
-                    chat.composer_row.sync_placeholder();
-                    chat.composer_row.refresh(&chat.composer.borrow());
+
+                    chat.surface.refresh_composer(&chat.composer.borrow());
                     chat.paint_pending();
                     // The page shows this same draft, so a keystroke here is a
                     // change there: one draft, whichever surface typed it.
@@ -1322,7 +1324,7 @@ impl Chat {
             });
         // Enter sends; Shift+Enter keeps a newline. The web's bar
         // behaves the same way.
-        let weak = Rc::downgrade(self);
+        let weak = Rc::downgrade(chat);
         let send_key = gtk4::EventControllerKey::new();
         send_key.connect_key_pressed(move |_, keyval, _, modifiers| {
             let Some(chat) = weak.upgrade() else {
@@ -1337,13 +1339,13 @@ impl Chat {
             chat.send_pressed();
             gtk4::glib::Propagation::Stop
         });
-        self.composer_row.input.add_controller(send_key);
+        widgets.composer_row.input.add_controller(send_key);
         // Clipboard pictures: Ctrl+V claims the press when the
         // clipboard offers an image, stages the bytes as a chip, and
         // stops the entry from swallowing it. Text pastes are never
         // touched -- the press falls through to the entry. The `+`
         // button is the same path on demand.
-        let weak = Rc::downgrade(self);
+        let weak = Rc::downgrade(chat);
         let paste = gtk4::EventControllerKey::new();
         paste.connect_key_pressed(move |_, keyval, _, modifiers| {
             let Some(chat) = weak.upgrade() else {
@@ -1354,17 +1356,17 @@ impl Chat {
             {
                 return gtk4::glib::Propagation::Proceed;
             }
-            if chat.paste_from_clipboard() {
+            if chat.paste_picture() {
                 gtk4::glib::Propagation::Stop
             } else {
                 gtk4::glib::Propagation::Proceed
             }
         });
-        self.composer_row.input.add_controller(paste);
-        let weak = Rc::downgrade(self);
-        self.composer_row.attach.connect_clicked(move |_| {
+        widgets.composer_row.input.add_controller(paste);
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.attach.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade()
-                && !chat.paste_from_clipboard()
+                && !chat.paste_picture()
             {
                 chat.say_send_note("The clipboard holds no picture to stage.");
             }
@@ -1372,8 +1374,8 @@ impl Chat {
         // Freebuff sits beside the model pill: the same handoff the Settings
         // card makes, through the same route, and the answer is the app's own
         // sentence in the composer's status line -- this window words nothing.
-        let weak = Rc::downgrade(self);
-        self.composer_row.freebuff.connect_clicked(move |_| {
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.freebuff.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade() {
                 let answer = crate::freebuff::open();
                 let line = answer
@@ -1385,40 +1387,40 @@ impl Chat {
         });
         // The mic pill starts and stops a dictation take; the second
         // press sends the take to the service for transcription.
-        let weak = Rc::downgrade(self);
-        self.composer_row.mic.connect_clicked(move |_| {
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.mic.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade() {
                 chat.toggle_dictation();
             }
         });
         // The chip's remove button hands the picture's name back.
-        let weak = Rc::downgrade(self);
+        let weak = Rc::downgrade(chat);
         let on_remove: RemoveCallback = std::rc::Rc::new(move |name: String| {
             if let Some(chat) = weak.upgrade() {
                 chat.composer.borrow_mut().unstage(&name);
                 chat.paint_chips();
-                chat.composer_row.refresh(&chat.composer.borrow());
+                chat.surface.refresh_composer(&chat.composer.borrow());
                 chat.paint_pending();
                 chat.cache_web_chat();
             }
         });
-        *self.on_remove.borrow_mut() = Some(on_remove);
-        self.paint_chips();
-        self.paint_reply();
-        let composer = self.composer.borrow();
-        self.surface.refresh_composer(&composer);
+        *chat.on_remove.borrow_mut() = Some(on_remove);
+        chat.paint_chips();
+        chat.paint_reply();
+        let composer = chat.composer.borrow();
+        chat.surface.refresh_composer(&composer);
         // The quote bar's × drops the staged reply without sending.
-        let weak = Rc::downgrade(self);
-        self.composer_row.reply_cancel.connect_clicked(move |_| {
+        let weak = Rc::downgrade(chat);
+        widgets.composer_row.reply_cancel.connect_clicked(move |_| {
             if let Some(chat) = weak.upgrade() {
                 chat.composer.borrow_mut().clear_reply();
                 chat.paint_reply();
-                chat.composer_row.refresh(&chat.composer.borrow());
+                chat.surface.refresh_composer(&chat.composer.borrow());
                 chat.paint_pending();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.surface.on_model_changed(Rc::new(move |id: String| {
+        let weak = Rc::downgrade(chat);
+        chat.surface.on_model_changed(Rc::new(move |id: String| {
             let Some(chat) = weak.upgrade() else {
                 return;
             };
@@ -2444,9 +2446,8 @@ impl Chat {
         } else if self.session.borrow().is_busy() {
             self.surface.older_label("Loading older\u{2026}", false);
         } else {
-            self.surface.older_label("Load older", true);
-            self.older_button
-                .set_sensitive(self.client.borrow().is_some());
+            self.surface
+                .older_label("Load older", self.client.borrow().is_some());
         }
     }
 
@@ -2919,34 +2920,20 @@ impl Chat {
     /// Stage the clipboard's picture as a chip. Returns whether the
     /// press was claimed: only when a picture is actually offered.
     /// Text clipboards are never touched.
-    fn paste_from_clipboard(self: &Rc<Self>) -> bool {
+    fn paste_picture(self: &Rc<Self>) -> bool {
         if self.composer.borrow().sending() {
             return false;
         }
-        let clipboard = self.composer_row.input.clipboard();
-        if !clipboard
-            .formats()
-            .contains_type(gtk4::gdk::Texture::static_type())
-        {
-            return false;
-        }
         let weak = Rc::downgrade(self);
-        gtk4::glib::spawn_future_local(async move {
-            match clipboard.read_texture_future().await {
-                Ok(Some(texture)) => {
-                    if let Some(chat) = weak.upgrade() {
-                        let bytes = texture.save_to_png_bytes().to_vec();
-                        chat.stage_pasted(bytes, texture.width(), texture.height());
-                    }
-                }
-                _ => {
-                    if let Some(chat) = weak.upgrade() {
-                        chat.say_send_note("The clipboard picture could not be read.");
-                    }
-                }
+        self.surface.paste_picture(Rc::new(move |image| {
+            let Some(chat) = weak.upgrade() else {
+                return;
+            };
+            match image {
+                Some((bytes, width, height)) => chat.stage_pasted(bytes, width, height),
+                None => chat.say_send_note("The clipboard picture could not be read."),
             }
-        });
-        true
+        }))
     }
 
     /// The mic pill: first press starts a take, second press stops it
@@ -3026,8 +3013,7 @@ impl Chat {
                                 format!("{} {}", draft.trim_end(), words.trim())
                             };
                             chat.composer.borrow_mut().set_text(&joined);
-                            chat.composer_row.set_input_text(&joined);
-                            chat.composer_row.refresh(&chat.composer.borrow());
+                            chat.surface.set_input_text(&joined);
                             chat.paint_pending();
                             // The dictation's words are the draft both
                             // surfaces show: the page's box fills with them.
@@ -3219,7 +3205,7 @@ impl Chat {
     /// Repaint the staged picture chips from the composer state.
     fn paint_chips(&self) {
         if let Some(on_remove) = self.on_remove.borrow().clone() {
-            self.composer_row
+            self.surface
                 .paint_chips(self.composer.borrow().staged(), &on_remove);
         }
     }
@@ -3341,7 +3327,7 @@ impl Chat {
                 super::providers::keep_turn(&this.provider_turn, &scope, session);
                 this.composer.borrow_mut().cancel_send();
                 this.say_send_note(&reason);
-                this.composer_row.refresh(&this.composer.borrow());
+                this.surface.refresh_composer(&this.composer.borrow());
                 this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
@@ -3349,7 +3335,7 @@ impl Chat {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 this.session.borrow_mut().accept(&ticket);
                 this.composer.borrow_mut().cancel_send();
-                this.composer_row.refresh(&this.composer.borrow());
+                this.surface.refresh_composer(&this.composer.borrow());
                 this.drain_queued_send();
                 gtk4::glib::ControlFlow::Break
             }
@@ -3555,7 +3541,7 @@ impl Chat {
                     chat.recover_failed_words(&draft);
                 }
                 let next = chat.composer.borrow_mut().finish_send();
-                chat.composer_row.refresh(&chat.composer.borrow());
+                chat.surface.refresh_composer(&chat.composer.borrow());
                 chat.paint_pending();
                 if answer.is_err() {
                     chat.restore_quote(reply);
@@ -3621,7 +3607,7 @@ impl Chat {
                             // never an automatic retry.
                             chat.recover_failed_words(&draft);
                         }
-                        chat.composer_row.refresh(&chat.composer.borrow());
+                        chat.surface.refresh_composer(&chat.composer.borrow());
                         chat.paint_pending();
                         chat.say_send_note(&format!(
                             "Send failed ({:?}{}).",
@@ -3659,7 +3645,7 @@ impl Chat {
                 // draft could duplicate a send that did land.
                 chat.session.borrow_mut().accept(&ticket);
                 let next = chat.composer.borrow_mut().finish_send();
-                chat.composer_row.refresh(&chat.composer.borrow());
+                chat.surface.refresh_composer(&chat.composer.borrow());
                 chat.paint_pending();
                 chat.say_send_note(
                     "The send stopped unexpectedly. The thread was re-read -- \
@@ -3772,7 +3758,7 @@ impl Chat {
                 "Still working — a picture can be staged when the send finishes.".to_owned(),
             );
         }
-        if self.paste_from_clipboard() {
+        if self.paste_picture() {
             Ok(())
         } else {
             Err("The clipboard holds no picture to stage.".to_owned())
@@ -4357,7 +4343,7 @@ impl Chat {
     /// Page one older window past what is loaded, anchored at the
     /// oldest held row. The window merges ahead of the transcript; the
     /// reader's place is left alone.
-    fn load_older(self: &Rc<Self>) {
+    fn load_older(self: &Rc<Self>, ui: Rc<ChatWidgets>) {
         let anchor = match self
             .session
             .borrow()
@@ -4387,14 +4373,14 @@ impl Chat {
                     if chat.session.borrow_mut().accept(&ticket) {
                         // Hold the reader's place: rows arrive above the
                         // viewport, so shift down by exactly the growth.
-                        let adjustment = chat.scrolled.vadjustment();
+                        let adjustment = ui.scrolled.vadjustment();
                         let before = adjustment.upper();
                         *chat.older_exhausted.borrow_mut() = !window.has_older;
                         chat.session.borrow_mut().prepend_history(window.messages);
                         chat.render();
-                        let grown = chat.scrolled.vadjustment().upper() - before;
+                        let grown = ui.scrolled.vadjustment().upper() - before;
                         if grown > 0.0 {
-                            let adjustment = chat.scrolled.vadjustment();
+                            let adjustment = ui.scrolled.vadjustment();
                             adjustment.set_value(adjustment.value() + grown);
                         }
                     }
@@ -4498,10 +4484,10 @@ fn run_decision(
 #[cfg(test)]
 pub(super) fn verify_chat_scroll_navigation() {
     let transcript = gtk4::ListBox::new();
-    let chat = Chat::build(transcript, ComposerRow::build());
+    let (chat, ui) = Chat::build(transcript, ComposerRow::build());
     let window = gtk4::Window::new();
     window.set_default_size(500, 320);
-    window.set_child(Some(&chat.scrolled));
+    window.set_child(Some(&ui.scrolled));
     window.present();
 
     let history = |prefix: &str| {
@@ -4527,7 +4513,7 @@ pub(super) fn verify_chat_scroll_navigation() {
     chat.session.borrow_mut().history = history("old");
     chat.render();
     pump_gtk(150);
-    let adjustment = chat.scrolled.vadjustment();
+    let adjustment = ui.scrolled.vadjustment();
     assert!(adjustment.upper() > adjustment.page_size() + 100.0);
     adjustment.set_value(adjustment.lower());
     pump_gtk(50);

@@ -31,7 +31,6 @@ pub(crate) struct GtkSurface {
     panel_decisions_empty: gtk4::Label,
     panel_policy: gtk4::ListBox,
     panel_policy_empty: gtk4::Label,
-    panel_toggle: gtk4::Button,
     scrolled: gtk4::ScrolledWindow,
 }
 
@@ -55,7 +54,6 @@ pub(crate) struct GtkParts<'a> {
     pub panel_decisions: &'a gtk4::ListBox,
     pub panel_approvals_empty: &'a gtk4::Label,
     pub panel_approvals: &'a gtk4::ListBox,
-    pub panel_toggle: &'a gtk4::Button,
     pub scrolled: &'a gtk4::ScrolledWindow,
 }
 
@@ -77,7 +75,6 @@ impl GtkSurface {
             panel_identity_vm: parts.panel_identity_vm.clone(),
             panel_decisions_empty: parts.panel_decisions_empty.clone(),
             panel_policy_empty: parts.panel_policy_empty.clone(),
-            panel_toggle: parts.panel_toggle.clone(),
             scrolled: parts.scrolled.clone(),
             panel_policy: parts.panel_policy.clone(),
             panel_decisions: parts.panel_decisions.clone(),
@@ -97,6 +94,39 @@ impl ChatSurface for GtkSurface {
     fn set_input_text(&self, text: &str) {
         if let Some(row) = self.row.upgrade() {
             row.set_input_text(text);
+        }
+    }
+
+    fn paste_picture(&self, on_image: std::rc::Rc<dyn Fn(Option<(Vec<u8>, i32, i32)>)>) -> bool {
+        let Some(row) = self.row.upgrade() else {
+            return false;
+        };
+        let clipboard = row.input.clipboard();
+        if !clipboard
+            .formats()
+            .contains_type(gtk4::gdk::Texture::static_type())
+        {
+            return false;
+        }
+        gtk4::glib::spawn_future_local(async move {
+            match clipboard.read_texture_future().await {
+                Ok(Some(texture)) => {
+                    let bytes = texture.save_to_png_bytes().to_vec();
+                    on_image(Some((bytes, texture.width(), texture.height())));
+                }
+                _ => on_image(None),
+            }
+        });
+        true
+    }
+
+    fn paint_chips(
+        &self,
+        images: &[crate::composer::StagedImage],
+        on_remove: &crate::app::RemoveCallback,
+    ) {
+        if let Some(row) = self.row.upgrade() {
+            row.paint_chips(images, on_remove);
         }
     }
 
@@ -512,9 +542,5 @@ impl ChatSurface for GtkSurface {
     fn scroll_to_bottom(&self) {
         let adjustment = self.scrolled.vadjustment();
         adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
-    }
-
-    fn focus_panel_toggle(&self) -> bool {
-        self.panel_toggle.grab_focus()
     }
 }

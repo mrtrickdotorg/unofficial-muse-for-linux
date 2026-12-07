@@ -713,7 +713,7 @@ mod tests {
         // quote bar paints from the same composer the button just
         // borrowed, so a borrow held across the repaint panics here
         // instead of in the reader's session.
-        let reply_chat = super::super::app::Chat::build(
+        let (reply_chat, _ui) = super::super::app::Chat::build(
             gtk4::ListBox::new(),
             super::super::composer::ComposerRow::build(),
         );

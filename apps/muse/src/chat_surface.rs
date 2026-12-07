@@ -12,11 +12,27 @@ use crate::composer::{Composer, ReplyQuote};
 /// What the chat's logic may ask of its surface. No GTK type appears in the
 /// trait: a surface that paints and one that only holds state are both
 /// implementations of the same words.
+/// The clipboard's answer: the picture's bytes and size, or None when the
+/// read failed. One sink type keeps the trait's signature readable.
+pub type ImageSink = std::rc::Rc<dyn Fn(Option<(Vec<u8>, i32, i32)>)>;
+
 pub(crate) trait ChatSurface {
     /// The composer's controls follow the composer's state (send/stop, chips).
     fn refresh_composer(&self, composer: &Composer);
     /// Replace the words in the composer's entry.
     fn set_input_text(&self, text: &str);
+
+    /// Offer the clipboard's picture, one time. Returns whether the press was
+    /// claimed: only a clipboard that actually holds a picture is read, and
+    /// text is never touched. The answer arrives later on the callback.
+    fn paste_picture(&self, on_image: ImageSink) -> bool;
+
+    /// Paint the staged picture chips, and wire each × to its name.
+    fn paint_chips(
+        &self,
+        images: &[crate::composer::StagedImage],
+        on_remove: &crate::app::RemoveCallback,
+    );
     /// The words currently in the composer's entry.
     fn input_text(&self) -> String;
     /// Paint the staged quote above the entry, or clear it.
@@ -91,6 +107,4 @@ pub(crate) trait ChatSurface {
     fn at_bottom(&self) -> bool;
     /// Move the transcript to the newest row.
     fn scroll_to_bottom(&self);
-    /// The panel's toggle took the keyboard, or say it would not.
-    fn focus_panel_toggle(&self) -> bool;
 }
