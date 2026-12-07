@@ -18,6 +18,7 @@ mod fixture;
 mod freebuff;
 mod handoffs;
 mod images;
+mod listings_view;
 mod local_host;
 mod login;
 mod pages;
