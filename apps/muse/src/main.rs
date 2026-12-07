@@ -21,6 +21,7 @@ mod images;
 mod listings_view;
 mod local_host;
 mod login;
+mod page_state;
 mod pages;
 mod providers;
 mod scheduler;
