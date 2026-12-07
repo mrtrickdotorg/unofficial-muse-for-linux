@@ -47,6 +47,15 @@ session), streaming deltas, stop, history/open/delete, model choice, approvals,
 policy, local host, dictation. `webui`'s `WebRoutes` are closures over these
 methods; `main.rs` builds the whole GTK window around them.
 
+The indirect reach is measurable: **36 distinct (widget, method) pairs** —
+`composer_row.refresh` ×18, `composer_row.set_input_text` ×5, `set_label`,
+`set_text`, `set_visible`, `append`/`remove` on the panel lists, `grab_focus`,
+`connect_changed`, and `self.panel`/`self.transcript` passed by value. That
+list is the trait's whole surface, and it is why a `ChatSurface` trait (GTK
+impl for now, cache-writing impl for the headless host) is cheaper than porting
+the methods by hand: the 4,244 lines of logic stay put while the 36 seams
+become one indirection.
+
 ## Port order
 
 1. **Dependencies.** Add `glib`/`gio` as direct deps (GLib, not GTK UI). They are
