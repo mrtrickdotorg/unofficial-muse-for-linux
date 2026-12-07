@@ -1688,7 +1688,6 @@ impl Chat {
                         crate::pages::voices_cache(held);
                     }
                 }
-                crate::pages::repaint_settings_voices();
                 crate::webui::settings_voices_changed();
             },
         );
@@ -1702,7 +1701,6 @@ impl Chat {
                 note: Some("Link your account first.".to_owned()),
                 ..Default::default()
             });
-            crate::pages::repaint_feed_unit();
             crate::webui::feed_unit_changed();
             return;
         };
@@ -1719,7 +1717,6 @@ impl Chat {
                         ..Default::default()
                     }),
                 }
-                crate::pages::repaint_feed_unit();
                 crate::webui::feed_unit_changed();
             },
         );

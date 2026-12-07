@@ -29,6 +29,7 @@ mod scheduler;
 mod session;
 mod settings_view;
 mod signin;
+mod surface_state;
 mod update;
 mod update_stream;
 mod voice;

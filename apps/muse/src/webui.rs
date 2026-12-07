@@ -3773,7 +3773,6 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
         }
         Fetched::FeedUnit(held) => {
             crate::pages::feed_unit_cache(held);
-            crate::pages::repaint_feed_unit();
             crate::webui::feed_unit_changed();
             feed_unit_reply(&crate::pages::feed_unit_snapshot())
         }
@@ -3874,7 +3873,6 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
         Fetched::Voices(held) => {
             let voice_count = held.voices.len();
             crate::pages::voices_cache(held);
-            crate::pages::repaint_settings_voices();
             crate::webui::settings_voices_changed();
             eprintln!(
                 "muse webui: {command} read the voice inventory: voices={} suggested={} ms={}",
