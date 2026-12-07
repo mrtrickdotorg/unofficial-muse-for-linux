@@ -11,6 +11,7 @@ mod account_state;
 mod app;
 mod archived;
 mod chat;
+mod chat_surface;
 mod chat_view;
 mod composer;
 mod connectors;

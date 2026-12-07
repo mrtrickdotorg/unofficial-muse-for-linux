@@ -354,7 +354,10 @@ pub struct Chat {
     composer: Rc<RefCell<Composer>>,
     transcript: gtk4::ListBox,
     scrolled: gtk4::ScrolledWindow,
-    composer_row: ComposerRow,
+    composer_row: Rc<ComposerRow>,
+    /// The one indirection to whatever paints this state: GTK today, the
+    /// caches the React page reads once the renderer is gone.
+    surface: Rc<dyn crate::chat_surface::ChatSurface>,
     header: gtk4::Box,
     heading: gtk4::Label,
     delete: gtk4::Button,
@@ -457,6 +460,8 @@ pub(crate) enum SendHome {
 }
 impl Chat {
     pub fn build(transcript: gtk4::ListBox, composer_row: ComposerRow) -> Rc<Self> {
+        let composer_row = Rc::new(composer_row);
+        let surface = Rc::new(crate::chat_surface::GtkSurface::new(&composer_row));
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_child(Some(&transcript));
         scrolled.add_css_class("muse-transcript");
@@ -676,6 +681,7 @@ impl Chat {
             transcript,
             scrolled,
             composer_row,
+            surface,
             header,
             heading,
             delete,
@@ -1401,7 +1407,8 @@ impl Chat {
         *self.on_remove.borrow_mut() = Some(on_remove);
         self.paint_chips();
         self.paint_reply();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         // The quote bar's × drops the staged reply without sending.
         let weak = Rc::downgrade(self);
         self.composer_row.reply_cancel.connect_clicked(move |_| {
@@ -2533,12 +2540,13 @@ impl Chat {
         // would repaint the same words and the "changed" handler would answer
         // with the same draft. The page batches its typing, but a write the app
         // has already agreed to should not cost a repaint either.
-        if self.composer_row.input_text() == text {
+        if self.surface.input_text() == text {
             return;
         }
         self.composer.borrow_mut().set_text(text);
-        self.composer_row.set_input_text(text);
-        self.composer_row.refresh(&self.composer.borrow());
+        self.surface.set_input_text(text);
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         self.publish_composer();
     }
 
@@ -3140,23 +3148,25 @@ impl Chat {
                 if self.composer.borrow_mut().queue_press(scope) {
                     // The entry clears exactly as a dispatched press
                     // clears it; the words live in the line now.
-                    self.composer_row.set_input_text("");
+                    self.surface.set_input_text("");
                     self.paint_chips();
                     self.paint_reply();
-                    self.composer_row.refresh(&self.composer.borrow());
+                    let composer = self.composer.borrow();
+                    self.surface.refresh_composer(&composer);
                     self.say_send_note("Queued — it sends as soon as this one lands.");
                 }
                 return;
             }
         };
-        self.composer_row.set_input_text("");
+        self.surface.set_input_text("");
         // A fresh send clears yesterday's send note; the outcome of
         // this one writes its own. The quote rides the dispatch: one
         // Reply quotes one send.
         *self.send_note.borrow_mut() = None;
         self.paint_chips();
         self.paint_reply();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         // The running status starts with the press, in both windows: the native
         // log paints its bubble, and the shell window is told at once instead of
         // waiting out its poll tick for a send it caused.
@@ -3317,7 +3327,8 @@ impl Chat {
             self.say_send_note(&format!("Picture not staged: {limit}."));
         }
         self.paint_chips();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         // A paste lands asynchronously, after the render that opened the
         // window: publish the chip now, or the page would not see it until
         // the next unrelated render.
@@ -3460,7 +3471,8 @@ impl Chat {
         {
             Ok(()) => {
                 self.paint_chips();
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
                 self.cache_web_chat();
                 Ok(())
             }
@@ -3490,7 +3502,8 @@ impl Chat {
     /// proposes, never sends. The reader reviews and presses send.
     pub(crate) fn propose_draft(&self, text: &str) {
         self.composer.borrow_mut().set_text(text);
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         self.publish_composer();
     }
 
@@ -3499,7 +3512,7 @@ impl Chat {
     /// surface's words into the composer.
     #[cfg(test)]
     pub(crate) fn draft_text(&self) -> String {
-        self.composer_row.input_text()
+        self.surface.input_text()
     }
 
     /// Quick Chat's send: one plain message into the thread this panel holds,
@@ -3532,7 +3545,8 @@ impl Chat {
             Err(reason) => {
                 if home == SendHome::Composer {
                     self.restore_words(&draft);
-                    self.composer_row.refresh(&self.composer.borrow());
+                    let composer = self.composer.borrow();
+                    self.surface.refresh_composer(&composer);
                 }
                 self.say_send_note(&reason);
                 return SendStart::Refused("That provider is not configured; nothing was sent.");
@@ -3548,7 +3562,8 @@ impl Chat {
         let prompt = draft;
         if home == SendHome::Composer {
             self.composer.borrow_mut().mark_sending();
-            self.composer_row.refresh(&self.composer.borrow());
+            let composer = self.composer.borrow();
+            self.surface.refresh_composer(&composer);
         }
         let session = super::providers::take_turn(&self.provider_turn, &scope);
         let sent = prompt.clone();
@@ -3648,7 +3663,8 @@ impl Chat {
             Ok(()) => {
                 self.composer.borrow_mut().mark_sending();
                 self.paint_chips();
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
                 eprintln!("muse: send pressed while the session slot is held; message queued");
                 self.say_send_note("Queued — it sends as soon as this one lands.");
                 SendStart::Queued
@@ -3662,7 +3678,8 @@ impl Chat {
                 self.restore_words(&dispatch.text);
                 self.paint_chips();
                 self.restore_quote(dispatch.reply.clone());
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
                 // A held slot is never silent: the reader sees the message
                 // is kept and the log names the contention.
                 eprintln!("muse: send pressed while the session slot is held; message kept");
@@ -3707,7 +3724,8 @@ impl Chat {
                 self.restore_words(&draft);
                 self.paint_chips();
                 self.restore_quote(reply.clone());
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
             }
             return SendStart::Refused("Sign in before sending.");
         };
@@ -3728,7 +3746,8 @@ impl Chat {
                 self.paint_chips();
                 self.restore_quote(reply.clone());
                 self.say_send_note("Sign in before sending pictures.");
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
             }
             return SendStart::Refused("Sign in before sending pictures.");
         }
@@ -3970,7 +3989,8 @@ impl Chat {
                 if self.composer.borrow_mut().queue_remote(text, reply, scope) {
                     self.paint_chips();
                     self.paint_reply();
-                    self.composer_row.refresh(&self.composer.borrow());
+                    let composer = self.composer.borrow();
+                    self.surface.refresh_composer(&composer);
                     self.say_send_note("Queued — it sends as soon as this one lands.");
                     self.web_draft("");
                     return Ok(());
@@ -3985,7 +4005,8 @@ impl Chat {
         *self.send_note.borrow_mut() = None;
         self.paint_chips();
         self.paint_reply();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         match self.send_text(dispatch.text, dispatch.images, reply, SendHome::Composer) {
             SendStart::Dispatched | SendStart::Queued => {
                 // One draft: the words the page sent leave the native window's
@@ -4027,7 +4048,8 @@ impl Chat {
     pub(crate) fn web_unstage(self: &Rc<Self>, name: &str) -> Result<(), String> {
         self.composer.borrow_mut().unstage(name);
         self.paint_chips();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         self.cache_web_chat();
         Ok(())
     }
@@ -4529,7 +4551,8 @@ impl Chat {
         match staged {
             Ok(()) => {
                 self.paint_reply();
-                self.composer_row.refresh(&self.composer.borrow());
+                let composer = self.composer.borrow();
+                self.surface.refresh_composer(&composer);
             }
             Err(_) => self.say_send_note("That message cannot be quoted."),
         }
@@ -4540,7 +4563,7 @@ impl Chat {
     /// on both surfaces and "kept" is literal.
     fn restore_words(&self, text: &str) {
         self.composer.borrow_mut().set_text(text);
-        self.composer_row.set_input_text(text);
+        self.surface.set_input_text(text);
         self.publish_composer();
     }
 
@@ -4548,7 +4571,7 @@ impl Chat {
     /// while its request was in flight; both are left editable for inspection.
     fn recover_failed_words(&self, text: &str) {
         let recovered = self.composer.borrow_mut().recover_failed_text(text);
-        self.composer_row.set_input_text(&recovered);
+        self.surface.set_input_text(&recovered);
         self.publish_composer();
     }
 
@@ -4561,7 +4584,8 @@ impl Chat {
             return;
         }
         let next = self.composer.borrow_mut().finish_send();
-        self.composer_row.refresh(&self.composer.borrow());
+        let composer = self.composer.borrow();
+        self.surface.refresh_composer(&composer);
         self.paint_pending();
         if let Some(next) = next {
             let _ = self.send_text_scoped(
@@ -4591,7 +4615,7 @@ impl Chat {
     /// Repaint the staged reply quote from the composer state.
     fn paint_reply(&self) {
         let composer = self.composer.borrow();
-        self.composer_row.paint_reply(composer.reply());
+        self.surface.paint_reply(composer.reply());
     }
 
     /// Page one older window past what is loaded, anchored at the
