@@ -3,12 +3,12 @@
 //! layer. The GTK renderer is retired: `main` runs a GLib loop, opens the
 //! shell window or nothing, and assembles no GTK window of its own.
 
-// The GTK renderer is retired: nothing below is reachable from `main` any
-// more, and its modules are deleted one per commit (see the deletion inventory
-// in docs/gtk-retirement.md). Until that deletion lands they are still
-// compiled -- the module tests and the widget checks drive them -- so their
-// unused items are expected rather than a regression. This is the one place
-// that says so, and it goes with the last renderer module.
+// The GTK renderer is retired. The page builders, the transcript painter, the
+// composer row and the sign-in form are deleted; what is left is the state the
+// shell reads and the code the old renderer drove but nothing else does yet.
+// Those items are expected rather than a regression: they are pure projections
+// and helpers the React page reaches through the caches, plus test-only
+// scaffolding compiled into the bin. This is the one place that says so.
 #![allow(dead_code)]
 
 use std::cell::RefCell;
@@ -22,12 +22,9 @@ mod app;
 mod archived;
 mod chat;
 mod chat_surface;
-mod chat_surface_gtk;
-mod chat_view;
 mod composer;
 mod connectors;
 mod desktop;
-mod fixture;
 mod freebuff;
 mod handoffs;
 mod headless_surface;
@@ -37,13 +34,14 @@ mod local_host;
 mod login;
 mod page_state;
 mod pages;
+mod pages_preview;
 mod providers;
 mod scheduler;
 mod session;
 mod settings_view;
-mod signin;
 mod surface_state;
 mod update;
+mod update_press;
 mod update_stream;
 mod voice;
 mod web_shell;
@@ -263,7 +261,7 @@ fn shell_routes(
 ) -> crate::webui::WebRoutes {
     let mut routes = chat.web_routes();
     routes.sign_out = sign_out_route(Rc::downgrade(chat), updates.clone());
-    let (check, install) = pages::headless_update_press_routes(updates);
+    let (check, install) = update_press::headless_update_press_routes(updates);
     routes.update_check = check;
     routes.update_install = install;
     routes

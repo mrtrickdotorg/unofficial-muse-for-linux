@@ -10,14 +10,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::widget::{describe, live_region};
 use crate::ANSWER_POLL;
-use adw::prelude::*;
 use muse_account::AccountClient;
 
 use super::chat::build_rows;
-use super::composer::{Composer, ComposerRow, StagedImage};
-use super::session::{Op, Session, bridge_script, load_saved_link};
+use super::composer::{Composer, StagedImage};
+use super::session::{Op, Session, bridge_script};
 
 /// Run `work` on a worker thread, then `done` on the main thread. The
 /// idle source is created on the main thread and owns the `Rc`, so no
@@ -170,62 +168,6 @@ pub const PANEL_TABS: [(&str, &str); 4] = [
     ("Identity", "avatar-default-symbolic"),
     ("Mail", "mail-unread-symbolic"),
 ];
-
-/// One 32px tile at a panel row's head: a rounded square holding a
-/// symbolic glyph, the web's list ornament.
-fn panel_tile(icon: &str) -> gtk4::Box {
-    let tile = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    tile.add_css_class("muse-panel-tile");
-    tile.set_valign(gtk4::Align::Center);
-    let glyph = gtk4::Image::from_icon_name(icon);
-    glyph.set_pixel_size(16);
-    glyph.set_halign(gtk4::Align::Center);
-    glyph.set_valign(gtk4::Align::Center);
-    tile.append(&glyph);
-    tile
-}
-
-/// One panel row: the tile, then the row's own text column, sized to
-/// the web's 56px pitch by the sheet.
-pub(crate) fn panel_row(icon: &str, body: &gtk4::Box) -> gtk4::ListBoxRow {
-    let row = gtk4::ListBoxRow::new();
-    row.set_selectable(false);
-    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    line.append(&panel_tile(icon));
-    body.set_valign(gtk4::Align::Center);
-    body.set_hexpand(true);
-    line.append(body);
-    row.set_child(Some(&line));
-    row
-}
-
-/// Hold the panel at its 359px width by pinning the divider to its
-/// largest position, which is exactly the panel's floor. Once the reader
-/// has dragged the divider, their position wins and this does nothing.
-fn pin_panel(chat: &Chat, split: &gtk4::Paned) {
-    if chat.panel_dragged.get() || !chat.surface.panel_shown() {
-        return;
-    }
-    let floor = split.max_position();
-    if floor <= 0 || floor == split.position() {
-        return;
-    }
-    split.set_position(floor);
-}
-
-/// The paned's own handle: the child that is neither of its two panes.
-fn split_handle(split: &gtk4::Paned) -> Option<gtk4::Widget> {
-    let start = split.start_child()?;
-    let end = split.end_child()?;
-    let mut child = split.first_child();
-    while let Some(widget) = child {
-        if widget != start && widget != end {
-            return Some(widget);
-        }
-        child = widget.next_sibling();
-    }
-    None
-}
 
 /// A decision button's words: the service's outcome in the reader's
 /// language. Pure so the wording is unit-tested.
@@ -382,33 +324,10 @@ pub struct Chat {
     panel_fetch: RefCell<bool>,
     panel_at: RefCell<Option<std::time::Instant>>,
     panel_tasks: RefCell<Option<muse_account::TasksSnapshot>>,
-    /// Set once the reader has moved the divider by hand: their
-    /// position then wins over the panel's pinned width.
-    panel_dragged: std::cell::Cell<bool>,
-    /// Whether a press is being held on the divider, the only way a
-    /// position change can be the reader's.
-    panel_press: std::cell::Cell<bool>,
     /// Sign-out retired this panel: it no longer owns the account, so its
     /// timers stop reading and its paints stop writing the state a later
     /// sign-in owns.
     retired: std::cell::Cell<bool>,
-}
-
-/// Move the keyboard to the first control under `widget` that will take
-/// it. `can_focus` alone is not a promise: a container can announce it
-/// and still refuse the grab, so the grab itself is the test.
-fn focus_first(widget: &gtk4::Widget) -> bool {
-    if widget.is_visible() && widget.is_sensitive() && widget.can_focus() && widget.grab_focus() {
-        return true;
-    }
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        if focus_first(&current) {
-            return true;
-        }
-        child = current.next_sibling();
-    }
-    false
 }
 
 /// What one press of Send did. The native window ignores this -- its refusals
@@ -432,69 +351,6 @@ pub(crate) enum SendStart {
 pub(crate) enum SendHome {
     Composer,
     QuickChat,
-}
-
-/// The widgets one chat surface paints, owned by whoever assembles the window.
-/// `Chat` itself names none of them: the logic reaches its surface, and the
-/// window reaches these.
-pub struct ChatWidgets {
-    pub scrolled: gtk4::ScrolledWindow,
-    pub header: gtk4::Box,
-    pub panel: gtk4::Box,
-    pub composer_row: Rc<ComposerRow>,
-    pub older_button: gtk4::Button,
-    pub delete: gtk4::Button,
-    pub notice: gtk4::Label,
-    pub panel_toggle: gtk4::Button,
-}
-
-impl ChatWidgets {
-    /// Open or fold the details panel, naming the press that brings it back.
-    fn toggle_panel(&self, chat: &Chat) {
-        self.face_panel(!chat.surface.panel_shown(), chat);
-    }
-
-    /// Show or fold the panel: the surface paints the state, the divider moves
-    /// with it, and a hidden panel leaves the column its room.
-    fn face_panel(&self, showing: bool, chat: &Chat) {
-        if !showing && self.panel_holds_focus(chat) {
-            self.panel_toggle.grab_focus();
-            return;
-        }
-        chat.surface.show_panel(showing);
-        self.panel_toggle.set_tooltip_text(Some(if showing {
-            "Hide the details panel"
-        } else {
-            "Show the details panel"
-        }));
-    }
-
-    /// The panel widget itself, for the split that holds it.
-    pub fn panel_widget(&self) -> gtk4::Widget {
-        self.panel.clone().upcast()
-    }
-
-    /// Put the keyboard in the panel, or on its toggle when it is folded.
-    pub fn focus_panel(&self, chat: &Chat) -> bool {
-        if !chat.surface.panel_shown() {
-            return false;
-        }
-        focus_first(self.panel.upcast_ref()) || self.panel_toggle.grab_focus()
-    }
-
-    /// Whether the keyboard is somewhere inside the panel.
-    fn panel_holds_focus(&self, chat: &Chat) -> bool {
-        if !chat.surface.panel_shown() {
-            return false;
-        }
-        let Some(focused) = self.panel.root().and_then(|root| {
-            let window = root.downcast::<gtk4::Window>().ok()?;
-            gtk4::prelude::GtkWindowExt::focus(&window)
-        }) else {
-            return false;
-        };
-        focused == self.panel || focused.is_ancestor(&self.panel)
-    }
 }
 
 impl Chat {
@@ -524,8 +380,6 @@ impl Chat {
             panel_fetch: RefCell::new(false),
             panel_at: RefCell::new(None),
             panel_tasks: RefCell::new(None),
-            panel_dragged: std::cell::Cell::new(false),
-            panel_press: std::cell::Cell::new(false),
             retired: std::cell::Cell::new(false),
             live_tx: RefCell::new(None),
             older_exhausted: RefCell::new(false),
@@ -575,347 +429,6 @@ impl Chat {
         )
     }
 
-    pub fn build(
-        transcript: gtk4::ListBox,
-        composer_row: ComposerRow,
-    ) -> (Rc<Self>, Rc<ChatWidgets>) {
-        let composer_row = Rc::new(composer_row);
-
-        let scrolled = gtk4::ScrolledWindow::new();
-        scrolled.set_child(Some(&transcript));
-        scrolled.add_css_class("muse-transcript");
-        // No bars are ever drawn: the scrollbar floats over the
-        // content instead of reserving a gutter, and the slider
-        // itself stays transparent (see the theme). The wheel and
-        // follow-to-latest drive the vertical adjustment, which stays
-        // fully functional: hiding the bar must never collapse it.
-        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        scrolled.set_overlay_scrolling(true);
-        // The Mac panel names its thread up top, centered, with the
-        // turn menu behind a "…" button at the row's end.
-        let column_title = gtk4::Label::new(Some("Chats"));
-        column_title.add_css_class("muse-column-title");
-        let heading = gtk4::Label::new(Some("New chat"));
-        heading.set_hexpand(true);
-        heading.set_halign(gtk4::Align::Center);
-        heading.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        heading.add_css_class("muse-thread-title");
-        let delete = gtk4::Button::with_label("Delete turn");
-        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        header.add_css_class("muse-chat-header");
-        header.append(&column_title);
-        header.append(&heading);
-        let menu = gtk4::MenuButton::new();
-        menu.set_label("…");
-        menu.add_css_class("muse-header-pill");
-        describe(&menu, "Turn options");
-        // The web slice, beside the native transcript: a read-only mirror
-        // that follows this window's reads. Kept in the turn menu rather
-        // than the header row, so the port costs the chat header no pixel.
-        let web_view = gtk4::Button::with_label("Open in web view");
-        web_view.add_css_class("flat");
-        web_view.set_tooltip_text(Some(
-            "Open this chat in the web UI slice of the port (read-only)",
-        ));
-        {
-            let popover = gtk4::Popover::new();
-            let body = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            body.append(&web_view);
-            body.append(&delete);
-            popover.set_child(Some(&body));
-            menu.set_popover(Some(&popover));
-        }
-        let call = gtk4::Button::with_label("Call");
-        call.add_css_class("muse-header-pill");
-        describe(&call, "Call");
-        let invite = gtk4::Button::with_label("Invite");
-        invite.add_css_class("muse-header-pill");
-        describe(&invite, "Invite");
-        let panel_toggle = gtk4::Button::new();
-        panel_toggle.add_css_class("muse-header-icon");
-        describe(&panel_toggle, "Hide the details panel");
-        panel_toggle.set_child(Some(&gtk4::Image::from_icon_name("window-close-symbolic")));
-        header.append(&call);
-        header.append(&invite);
-        header.append(&menu);
-        header.append(&panel_toggle);
-        // The web's right panel: profile, scheduled tasks, Today. It
-        // reads the same tasks snapshot as the Tasks page, refreshed
-        // beside the transcript instead of on a separate visit.
-        let panel = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        panel.add_css_class("muse-panel");
-        // 359px is the panel's smallest width, which is where its
-        // divider sits unless the reader drags it somewhere else.
-        panel.set_size_request(PANEL_WIDTH, -1);
-        panel.set_margin_start(8);
-        panel.set_margin_end(0);
-        panel.set_margin_top(12);
-        panel.set_margin_bottom(12);
-        let avatar = gtk4::Label::new(Some("✦"));
-        avatar.set_halign(gtk4::Align::Center);
-        avatar.add_css_class("muse-avatar-large");
-        let panel_name = gtk4::Label::new(Some("Sign in"));
-        panel_name.set_halign(gtk4::Align::Center);
-        panel_name.add_css_class("title-4");
-        let panel_status = gtk4::Label::new(None);
-        panel_status.set_halign(gtk4::Align::Center);
-        panel_status.add_css_class("dim-label");
-        panel.append(&avatar);
-        panel.append(&panel_name);
-        panel.append(&panel_status);
-        // The web's tabs above the panel body: Activity is the
-        // profile-and-tasks list already below; Approvals, Identity
-        // and Mail swap the body under the strip.
-        let panel_stack = gtk4::Stack::new();
-        panel_stack.set_vexpand(true);
-        // The web's strip is icons only: four equal segments in one
-        // raised well, the open one on the lighter overlay. The name
-        // each segment means rides its tooltip.
-        let tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        tabs.set_halign(gtk4::Align::Fill);
-        tabs.add_css_class("muse-panel-tabs");
-        let tab_bar: Rc<RefCell<Vec<(&'static str, gtk4::Button)>>> =
-            Rc::new(RefCell::new(Vec::new()));
-        for (name, icon) in PANEL_TABS {
-            let tab = gtk4::Button::new();
-            tab.set_child(Some(&gtk4::Image::from_icon_name(icon)));
-            describe(&tab, name);
-            tab.set_hexpand(true);
-            tab.add_css_class("muse-panel-tab");
-            let stack = panel_stack.clone();
-            let bar = tab_bar.clone();
-            tab.connect_clicked(move |_| {
-                stack.set_visible_child_name(&name.to_lowercase());
-                for (label, other) in bar.borrow().iter() {
-                    if *label == name {
-                        other.add_css_class("muse-panel-tab-active");
-                    } else {
-                        other.remove_css_class("muse-panel-tab-active");
-                    }
-                }
-            });
-            tab_bar.borrow_mut().push((name, tab.clone()));
-            tabs.append(&tab);
-        }
-        if let Some((_, first)) = tab_bar.borrow().first() {
-            first.add_css_class("muse-panel-tab-active");
-        }
-        panel.append(&tabs);
-        let panel_sched_head = gtk4::Label::new(Some("Scheduled tasks"));
-        panel_sched_head.set_halign(gtk4::Align::Start);
-        panel_sched_head.add_css_class("muse-section");
-        // The lists below hold the running day: unbounded natural
-        // height would set the window's minimum height, opening the
-        // app taller than the screen with no way to shrink it. The
-        // body scrolls instead.
-        let body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        body.append(&panel_sched_head);
-        let panel_schedules = gtk4::ListBox::new();
-        panel_schedules.set_selection_mode(gtk4::SelectionMode::None);
-        body.append(&panel_schedules);
-        let panel_today = gtk4::ListBox::new();
-        panel_today.set_selection_mode(gtk4::SelectionMode::None);
-        body.append(&panel_today);
-        let body_scroll = gtk4::ScrolledWindow::new();
-        body_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        body_scroll.set_vexpand(true);
-        body_scroll.set_child(Some(&body));
-        panel_stack.add_named(&body_scroll, Some("activity"));
-        // Approvals: the pending list with the service's own five
-        // outcomes on every row. One press maps to one decide write;
-        // the refill afterwards proves what the press did.
-        let approvals_body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        let panel_approvals_empty = gtk4::Label::new(Some("No pending approvals."));
-        panel_approvals_empty.set_halign(gtk4::Align::Start);
-        panel_approvals_empty.add_css_class("dim-label");
-        panel_approvals_empty.set_wrap(true);
-        approvals_body.append(&panel_approvals_empty);
-        let panel_approvals = gtk4::ListBox::new();
-        panel_approvals.set_selection_mode(gtk4::SelectionMode::None);
-        approvals_body.append(&panel_approvals);
-        // Recent decisions: the decided past, read-only. Answers
-        // "what did it do" without ever becoming a pending choice.
-        let panel_decisions_head = gtk4::Label::new(Some("Recent decisions"));
-        panel_decisions_head.set_halign(gtk4::Align::Start);
-        panel_decisions_head.add_css_class("muse-section");
-        approvals_body.append(&panel_decisions_head);
-        let panel_decisions_empty = gtk4::Label::new(Some("No recent decisions."));
-        panel_decisions_empty.set_halign(gtk4::Align::Start);
-        panel_decisions_empty.add_css_class("dim-label");
-        panel_decisions_empty.set_wrap(true);
-        approvals_body.append(&panel_decisions_empty);
-        let panel_decisions = gtk4::ListBox::new();
-        panel_decisions.set_selection_mode(gtk4::SelectionMode::None);
-        approvals_body.append(&panel_decisions);
-        // Policy: the durable settings reads alongside the pending
-        // list, with the flips the service accepts on each row. One
-        // press maps to one PATCH; the refill afterwards proves
-        // what the press did. Connector resets arm first.
-        let panel_policy_head = gtk4::Label::new(Some("Policy"));
-        panel_policy_head.set_halign(gtk4::Align::Start);
-        panel_policy_head.add_css_class("muse-section");
-        approvals_body.append(&panel_policy_head);
-        let panel_policy_empty = gtk4::Label::new(Some("No policy settings."));
-        panel_policy_empty.set_halign(gtk4::Align::Start);
-        panel_policy_empty.add_css_class("dim-label");
-        panel_policy_empty.set_wrap(true);
-        approvals_body.append(&panel_policy_empty);
-        let panel_policy = gtk4::ListBox::new();
-        panel_policy.set_selection_mode(gtk4::SelectionMode::None);
-        approvals_body.append(&panel_policy);
-        let approvals_scroll = gtk4::ScrolledWindow::new();
-        approvals_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        approvals_scroll.set_vexpand(true);
-        approvals_scroll.set_child(Some(&approvals_body));
-        panel_stack.add_named(&approvals_scroll, Some("approvals"));
-        // Identity: the account's own name and device id, read-only.
-        let identity_body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        identity_body.set_margin_top(8);
-        let panel_identity_name = gtk4::Label::new(None);
-        panel_identity_name.set_halign(gtk4::Align::Start);
-        panel_identity_name.add_css_class("title-4");
-        panel_identity_name.set_wrap(true);
-        identity_body.append(&panel_identity_name);
-        let panel_identity_vm = gtk4::Label::new(None);
-        panel_identity_vm.set_halign(gtk4::Align::Start);
-        panel_identity_vm.add_css_class("dim-label");
-        panel_identity_vm.set_wrap(true);
-        panel_identity_vm.set_selectable(true);
-        identity_body.append(&panel_identity_vm);
-        panel_stack.add_named(&identity_body, Some("identity"));
-        // Mail has no client route: the tab owns the note, never a
-        // fake list.
-        let mail_note = gtk4::Label::new(Some("Mail has no client route yet."));
-        mail_note.set_halign(gtk4::Align::Start);
-        mail_note.add_css_class("dim-label");
-        mail_note.set_wrap(true);
-        panel_stack.add_named(&mail_note, Some("mail"));
-        panel.append(&panel_stack);
-        // Thinking lives in the composer card: the pill IS the model
-        // picker, filled from the service listing like before.
-        let model_combo = composer_row.thinking.clone();
-        let older_button = gtk4::Button::with_label("Load older");
-        let notice = {
-            let notice = gtk4::Label::new(None);
-            notice.set_wrap(true);
-            notice.set_halign(gtk4::Align::Center);
-            notice.set_visible(false);
-            // The status line's own words are the shell's other live
-            // region: a refused paste or a failed send replaces the
-            // text in place, and the node keeps its identity, so the
-            // change is heard instead of passing unseen.
-            live_region(&notice);
-            notice
-        };
-        let surface = Rc::new(crate::chat_surface_gtk::GtkSurface::new(
-            &composer_row,
-            crate::chat_surface_gtk::GtkParts {
-                panel_name: &panel_name,
-                panel_status: &panel_status,
-                heading: &heading,
-                delete: &delete,
-                notice: &notice,
-                older: &older_button,
-                model: &model_combo,
-                panel: &panel,
-                transcript: &transcript,
-                panel_schedules: &panel_schedules,
-                panel_sched_head: &panel_sched_head,
-                panel_today: &panel_today,
-                panel_identity_name: &panel_identity_name,
-                panel_identity_vm: &panel_identity_vm,
-                panel_approvals: &panel_approvals,
-                panel_approvals_empty: &panel_approvals_empty,
-                panel_decisions: &panel_decisions,
-                panel_decisions_empty: &panel_decisions_empty,
-                panel_policy: &panel_policy,
-                panel_policy_empty: &panel_policy_empty,
-                scrolled: &scrolled,
-            },
-        ));
-        let chat = Self::new(
-            surface,
-            Rc::new(RefCell::new(Session::new())),
-            Rc::new(RefCell::new(Composer::new())),
-        );
-        // Call and Invite have no client route: the press says so in
-        // the notice line rather than pretending. The × folds the
-        // details panel and names the press that brings it back.
-        let widgets = Rc::new(ChatWidgets {
-            scrolled,
-            header,
-            panel,
-            composer_row: composer_row.clone(),
-            older_button,
-            delete,
-            notice,
-            panel_toggle: panel_toggle.clone(),
-        });
-        {
-            let weak = Rc::downgrade(&chat);
-            call.connect_clicked(move |_| {
-                if let Some(chat) = weak.upgrade() {
-                    chat.say_send_note("Calls have no client route yet.");
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(&chat);
-            invite.connect_clicked(move |_| {
-                if let Some(chat) = weak.upgrade() {
-                    chat.say_send_note("Invites have no client route yet.");
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(&chat);
-            let ui = widgets.clone();
-            panel_toggle.connect_clicked(move |_| {
-                if let Some(chat) = weak.upgrade() {
-                    ui.toggle_panel(&chat);
-                }
-            });
-        }
-        {
-            // Resolved per press: the mirror is the rows this window
-            // holds right now, so pressing after a reply shows the reply.
-            let weak = Rc::downgrade(&chat);
-            web_view.connect_clicked(move |_| {
-                let Some(chat) = weak.upgrade() else {
-                    return;
-                };
-                chat.cache_web_chat();
-                let held = crate::pages::chat_snapshot();
-                if !crate::webui::open_chat_window(held, chat.client_handle(), chat.web_routes()) {
-                    eprintln!("muse: web view unavailable in this build");
-                }
-            });
-        }
-        Self::wire(&chat, &widgets);
-        // The conversation the reader left paints at once from its own last
-        // rows, ahead of the first read: a cold start used to show an empty
-        // window for as long as the service took to warm (op-timing, Dec 1,
-        // 2026: the first transcript read took 2-10s, then 0.1s once warm).
-        // The read that follows replaces these rows; nothing here is claimed
-        // as fresh.
-        if let Some((id, rows)) = super::session::held_launch_rows() {
-            *chat.thread.borrow_mut() = Some(id);
-            chat.session.borrow_mut().history = rows;
-            chat.render();
-        }
-        (chat, widgets)
-    }
-
-    /// Show or fold the panel without a reader press -- the page drawer
-    /// steps aside for it while it is open. Same state a press leaves
-    /// behind, header button included, so the two never disagree.
-    pub fn set_panel_shown(&self, showing: bool, widgets: &ChatWidgets) {
-        if self.surface.panel_shown() == showing {
-            return;
-        }
-        widgets.face_panel(showing, self);
-    }
-
     /// Whether the details panel is on screen.
     pub fn panel_shown(&self) -> bool {
         self.surface.panel_shown()
@@ -926,215 +439,6 @@ impl Chat {
     /// fallback for when the list has nothing to focus yet.
     pub fn focus_chat(&self) -> bool {
         self.surface.focus_transcript() || self.surface.focus_input()
-    }
-
-    /// Build the whole chat surface for the chat page: transcript plus
-    /// composer, linked to the saved account when one exists. No saved
-    /// link, no dispatch -- the page simply waits for a sign-in.
-    pub fn install(content: &gtk4::Box) -> (Rc<Self>, Rc<ChatWidgets>) {
-        content.set_orientation(gtk4::Orientation::Horizontal);
-        content.set_spacing(0);
-        let transcript = gtk4::ListBox::new();
-        transcript.set_selection_mode(gtk4::SelectionMode::None);
-        let composer_row = ComposerRow::build();
-        let (chat, widgets) = Self::build(transcript, composer_row);
-        widgets.scrolled.set_vexpand(true);
-        widgets.scrolled.set_hexpand(true);
-        widgets.older_button.set_halign(gtk4::Align::Center);
-        {
-            let weak = Rc::downgrade(&chat);
-            widgets.older_button.connect_clicked(move |_| {
-                if let Some(chat) = weak.upgrade() {
-                    chat.load_older();
-                }
-            });
-        }
-        chat.refresh_older();
-        // The chat page is two columns like the web: the transcript
-        // on the left, the profile-and-tasks panel on the right.
-        let left = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        left.set_hexpand(true);
-        // The column reads as one surface with the transcript: the
-        // theme's view color behind everything, never a darker frame
-        // around a lighter strip.
-        left.add_css_class("muse-chat-column");
-        left.append(&widgets.header);
-        left.append(&widgets.older_button);
-        // The web's transcript is a centered column, never full-bleed:
-        // the clamp caps its width and centers it on wide windows.
-        let clamp = adw::Clamp::new();
-        clamp.set_maximum_size(800);
-        clamp.set_child(Some(&widgets.scrolled));
-        left.append(&clamp);
-        left.append(&widgets.notice);
-        left.append(widgets.composer_row.widget());
-        // Scrolling anywhere over the middle column moves the
-        // transcript: the clamp's side margins sit outside the scrolled
-        // viewport, so without this a wheel over the margins does
-        // nothing. Events the transcript itself can take are left
-        // alone — applying here too would double every notch — and
-        // only the dead margins forward.
-        {
-            let scroll =
-                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-            scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            let left_weak = left.downgrade();
-            let scrolled_weak = widgets.scrolled.downgrade();
-            scroll.connect_scroll(move |controller, _dx, dy| {
-                use gtk4::glib::Propagation;
-                let (Some(left), Some(scrolled)) = (left_weak.upgrade(), scrolled_weak.upgrade())
-                else {
-                    return Propagation::Proceed;
-                };
-                if let Some(event) = controller.current_event()
-                    && let Some((x, y)) = event.position()
-                    && let Some(target) = left.pick(x, y, gtk4::PickFlags::DEFAULT)
-                    && (target == scrolled.clone().upcast::<gtk4::Widget>()
-                        || target.is_ancestor(&scrolled))
-                {
-                    return Propagation::Proceed;
-                }
-                let adjustment = scrolled.vadjustment();
-                let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
-                let step = adjustment.step_increment().max(1.0);
-                adjustment
-                    .set_value((adjustment.value() + dy * step).clamp(adjustment.lower(), max));
-                Propagation::Stop
-            });
-            left.add_controller(scroll);
-        }
-        // The panel is held at its own 359px by pinning the divider to
-        // its largest position, which is exactly the panel's floor, so
-        // the transcript gets every pixel the window gains. A position
-        // short of that floor is the reader's drag and stops the pin.
-        let split = gtk4::Paned::new(gtk4::Orientation::Horizontal);
-        split.set_wide_handle(true);
-        split.set_resize_start_child(true);
-        split.set_shrink_start_child(true);
-        split.set_resize_end_child(false);
-        split.set_shrink_end_child(false);
-        split.set_start_child(Some(&left));
-        split.set_end_child(Some(&widgets.panel));
-        content.append(&split);
-        {
-            let weak = Rc::downgrade(&chat);
-            let split_weak = split.downgrade();
-            split.connect_max_position_notify(move |_| {
-                if let (Some(chat), Some(split)) = (weak.upgrade(), split_weak.upgrade()) {
-                    pin_panel(&chat, &split);
-                }
-            });
-            // Only a press held on the divider makes a position change
-            // the reader's: a clamp or a relayout moves it without one,
-            // and that belongs to the pin, which puts it straight back
-            // rather than giving the width away for good.
-            if let Some(handle) = split_handle(&split) {
-                let weak = Rc::downgrade(&chat);
-                let handle_weak = handle.downgrade();
-                let split_weak = split.downgrade();
-                let press = gtk4::EventControllerLegacy::new();
-                press.set_propagation_phase(gtk4::PropagationPhase::Capture);
-                press.connect_event(move |_, event| {
-                    if let Some(chat) = weak.upgrade() {
-                        match event.event_type() {
-                            gtk4::gdk::EventType::ButtonPress => {
-                                // Only a press on the divider is the reader
-                                // taking the width; one on the column is not.
-                                // The event arrives in the window's
-                                // coordinates, so the handle's bounds are
-                                // measured against the root before the two
-                                // are compared.
-                                let on_divider = match (
-                                    event.position(),
-                                    handle_weak.upgrade(),
-                                    split_weak.upgrade(),
-                                ) {
-                                    (Some((x, _)), Some(handle), Some(split)) => split
-                                        .root()
-                                        .and_then(|root| handle.compute_bounds(&root))
-                                        .is_some_and(|rect| {
-                                            let left = f64::from(rect.x());
-                                            x >= left && x < left + f64::from(rect.width())
-                                        }),
-                                    _ => false,
-                                };
-                                chat.panel_press.set(on_divider);
-                            }
-                            gtk4::gdk::EventType::ButtonRelease => chat.panel_press.set(false),
-                            _ => {}
-                        }
-                    }
-                    gtk4::glib::Propagation::Proceed
-                });
-                split.add_controller(press);
-            }
-            let weak = Rc::downgrade(&chat);
-            split.connect_position_notify(move |split| {
-                let Some(chat) = weak.upgrade() else { return };
-                if chat.panel_dragged.get() || !chat.surface.panel_shown() {
-                    return;
-                }
-                if chat.panel_press.get() {
-                    chat.panel_dragged.set(true);
-                    return;
-                }
-                let weak = Rc::downgrade(&chat);
-                let split_weak = split.downgrade();
-                gtk4::glib::idle_add_local_once(move || {
-                    if let (Some(chat), Some(split)) = (weak.upgrade(), split_weak.upgrade()) {
-                        pin_panel(&chat, &split);
-                    }
-                });
-            });
-        }
-        {
-            let weak = Rc::downgrade(&chat);
-            let split_weak = split.downgrade();
-            gtk4::glib::idle_add_local_once(move || {
-                if let (Some(chat), Some(split)) = (weak.upgrade(), split_weak.upgrade()) {
-                    pin_panel(&chat, &split);
-                }
-            });
-        }
-
-        {
-            let weak = Rc::downgrade(&chat);
-            widgets.delete.connect_clicked(move |_| {
-                if let Some(chat) = weak.upgrade() {
-                    // The native press keeps its silence: the panel has no
-                    // line to put a refusal in, while the page reports it.
-                    let _ = chat.delete_pressed();
-                }
-            });
-        }
-        // Temporary geometry probe: one line with the real widths so a
-        // shifted or overflowing column reports itself instead of
-        // getting described from a screenshot.
-        {
-            let weak = Rc::downgrade(&chat);
-            let content_weak = content.downgrade();
-            let ui = widgets.clone();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(3), move || {
-                if let (Some(_chat), Some(content)) = (weak.upgrade(), content_weak.upgrade()) {
-                    let hadj = ui.scrolled.hadjustment();
-                    eprintln!(
-                        "muse layout: page={} panel={} hadj upper={:.0} page={:.0}",
-                        content.allocated_width(),
-                        ui.panel.allocated_width(),
-                        hadj.upper(),
-                        hadj.page_size(),
-                    );
-                }
-                gtk4::glib::ControlFlow::Break
-            });
-        }
-        if let Some(link) = load_saved_link()
-            && link.consent
-        {
-            chat.load(&link.python, &link.config_dir);
-        }
-        chat.start_beats();
-        (chat, widgets)
     }
 
     /// The beats a launch runs beside its surface, with no widget named: the
@@ -1321,149 +625,6 @@ impl Chat {
         eprintln!("muse model: chat.model {id} selected");
         self.set_model(id.to_owned());
         Ok(())
-    }
-
-    pub(crate) fn wire(chat: &Rc<Chat>, widgets: &Rc<ChatWidgets>) {
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.send.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade() {
-                chat.send_pressed();
-            }
-        });
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.stop.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade() {
-                let _ = chat.stop_pressed();
-            }
-        });
-        let weak = Rc::downgrade(chat);
-        widgets
-            .composer_row
-            .input
-            .buffer()
-            .connect_changed(move |buffer| {
-                if let Some(chat) = weak.upgrade() {
-                    let start = buffer.start_iter();
-                    let end = buffer.end_iter();
-                    chat.composer
-                        .borrow_mut()
-                        .set_text(&buffer.text(&start, &end, false));
-
-                    chat.surface.refresh_composer(&chat.composer.borrow());
-                    chat.paint_pending();
-                    // The page shows this same draft, so a keystroke here is a
-                    // change there: one draft, whichever surface typed it.
-                    chat.publish_composer();
-                }
-            });
-        // Enter sends; Shift+Enter keeps a newline. The web's bar
-        // behaves the same way.
-        let weak = Rc::downgrade(chat);
-        let send_key = gtk4::EventControllerKey::new();
-        send_key.connect_key_pressed(move |_, keyval, _, modifiers| {
-            let Some(chat) = weak.upgrade() else {
-                return gtk4::glib::Propagation::Proceed;
-            };
-            if keyval != gtk4::gdk::Key::Return && keyval != gtk4::gdk::Key::KP_Enter {
-                return gtk4::glib::Propagation::Proceed;
-            }
-            if modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK) {
-                return gtk4::glib::Propagation::Proceed;
-            }
-            chat.send_pressed();
-            gtk4::glib::Propagation::Stop
-        });
-        widgets.composer_row.input.add_controller(send_key);
-        // Clipboard pictures: Ctrl+V claims the press when the
-        // clipboard offers an image, stages the bytes as a chip, and
-        // stops the entry from swallowing it. Text pastes are never
-        // touched -- the press falls through to the entry. The `+`
-        // button is the same path on demand.
-        let weak = Rc::downgrade(chat);
-        let paste = gtk4::EventControllerKey::new();
-        paste.connect_key_pressed(move |_, keyval, _, modifiers| {
-            let Some(chat) = weak.upgrade() else {
-                return gtk4::glib::Propagation::Proceed;
-            };
-            if keyval != gtk4::gdk::Key::v
-                || !modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-            {
-                return gtk4::glib::Propagation::Proceed;
-            }
-            if chat.paste_picture() {
-                gtk4::glib::Propagation::Stop
-            } else {
-                gtk4::glib::Propagation::Proceed
-            }
-        });
-        widgets.composer_row.input.add_controller(paste);
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.attach.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade()
-                && !chat.paste_picture()
-            {
-                chat.say_send_note("The clipboard holds no picture to stage.");
-            }
-        });
-        // Freebuff sits beside the model pill: the same handoff the Settings
-        // card makes, through the same route, and the answer is the app's own
-        // sentence in the composer's status line -- this window words nothing.
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.freebuff.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade() {
-                let answer = crate::freebuff::open();
-                let line = answer
-                    .get("sentence")
-                    .and_then(|sentence| sentence.as_str())
-                    .unwrap_or("");
-                chat.say_send_note(line);
-            }
-        });
-        // The mic pill starts and stops a dictation take; the second
-        // press sends the take to the service for transcription.
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.mic.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade() {
-                chat.toggle_dictation();
-            }
-        });
-        // The chip's remove button hands the picture's name back.
-        let weak = Rc::downgrade(chat);
-        let on_remove: RemoveCallback = std::rc::Rc::new(move |name: String| {
-            if let Some(chat) = weak.upgrade() {
-                chat.composer.borrow_mut().unstage(&name);
-                chat.paint_chips();
-                chat.surface.refresh_composer(&chat.composer.borrow());
-                chat.paint_pending();
-                chat.cache_web_chat();
-            }
-        });
-        *chat.on_remove.borrow_mut() = Some(on_remove);
-        chat.paint_chips();
-        chat.paint_reply();
-        let composer = chat.composer.borrow();
-        chat.surface.refresh_composer(&composer);
-        // The quote bar's × drops the staged reply without sending.
-        let weak = Rc::downgrade(chat);
-        widgets.composer_row.reply_cancel.connect_clicked(move |_| {
-            if let Some(chat) = weak.upgrade() {
-                chat.composer.borrow_mut().clear_reply();
-                chat.paint_reply();
-                chat.surface.refresh_composer(&chat.composer.borrow());
-                chat.paint_pending();
-            }
-        });
-        let weak = Rc::downgrade(chat);
-        chat.surface.on_model_changed(Rc::new(move |id: String| {
-            let Some(chat) = weak.upgrade() else {
-                return;
-            };
-            // Programmatic fills echo the held selection; only a real
-            // change dispatches.
-            if chat.session.borrow().selected_model.as_deref() != Some(id.as_str()) {
-                chat.set_model(id.to_string());
-            }
-        }));
     }
 
     /// Link cards resolve off the main thread: the first few urls in
@@ -1711,7 +872,6 @@ impl Chat {
                 match answer {
                     Ok(snapshot) => {
                         crate::pages::voices_cache(crate::pages::held_voices_from(&snapshot));
-                        crate::pages::repaint_settings_voices();
                     }
                     Err(error) => {
                         // A failed read keeps the rows the page already
@@ -1720,7 +880,6 @@ impl Chat {
                         let mut held = crate::pages::voices_snapshot();
                         held.note = Some(format!("Could not read the voice inventory: {error}."));
                         crate::pages::voices_cache(held);
-                        crate::pages::repaint_settings_voices();
                     }
                 }
                 crate::webui::settings_voices_changed();
@@ -1736,7 +895,6 @@ impl Chat {
                 note: Some("Link your account first.".to_owned()),
                 ..Default::default()
             });
-            crate::pages::repaint_feed_unit();
             crate::webui::feed_unit_changed();
             return;
         };
@@ -1753,7 +911,6 @@ impl Chat {
                         ..Default::default()
                     }),
                 }
-                crate::pages::repaint_feed_unit();
                 crate::webui::feed_unit_changed();
             },
         );
@@ -1821,7 +978,6 @@ impl Chat {
                 note: Some("Type a word to search the feed.".to_owned()),
                 ..Default::default()
             });
-            crate::pages::repaint_feed_search();
             crate::webui::feed_search_changed();
             return;
         }
@@ -1831,7 +987,6 @@ impl Chat {
                 note: Some("Link your account first.".to_owned()),
                 ..Default::default()
             });
-            crate::pages::repaint_feed_search();
             crate::webui::feed_search_changed();
             return;
         };
@@ -1840,7 +995,6 @@ impl Chat {
             requested: false,
             ..Default::default()
         });
-        crate::pages::repaint_feed_search();
         dispatch(
             self,
             move || client.feed_search(&query),
@@ -1854,7 +1008,6 @@ impl Chat {
                         ..Default::default()
                     }),
                 }
-                crate::pages::repaint_feed_search();
                 crate::webui::feed_search_changed();
             },
         );
@@ -1883,7 +1036,6 @@ impl Chat {
                     }
                 }
                 crate::pages::connector_detail_forget();
-                crate::pages::repaint_connectors();
                 crate::webui::connectors_changed();
             },
         );
@@ -1909,7 +1061,6 @@ impl Chat {
                         })
                     }
                 }
-                crate::pages::repaint_connectors();
                 crate::webui::connector_detail_changed();
             },
         );
@@ -1935,7 +1086,6 @@ impl Chat {
                         crate::pages::activity_cache(held);
                     }
                 }
-                crate::pages::repaint_activity();
                 crate::webui::activity_changed();
             },
         );
@@ -2429,7 +1579,6 @@ impl Chat {
         // Quick Chat reads the same held transcript, so the paint that grows a
         // streamed reply repaints its one reply line too. The hook is a no-op
         // until that surface has been opened.
-        crate::pages::repaint_quick_chat();
         // The name the pages print is this read's, and the shell window's boot
         // payload was painted before it: the window is told once, here, rather
         // than left asking the app until the drawer looks complete.
@@ -4527,119 +3676,6 @@ fn run_decision(
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn verify_chat_scroll_navigation() {
-    let transcript = gtk4::ListBox::new();
-    let (chat, ui) = Chat::build(transcript, ComposerRow::build());
-    let window = gtk4::Window::new();
-    window.set_default_size(500, 320);
-    window.set_child(Some(&ui.scrolled));
-    window.present();
-
-    let history = |prefix: &str| {
-        (0..80)
-            .map(|index| muse_account::HistoryMessage {
-                message_id: format!("{prefix}-{index}"),
-                seq: index,
-                role: if index % 2 == 0 { "user" } else { "assistant" }.to_owned(),
-                text: format!(
-                    "{prefix} message {index}: {}",
-                    "long transcript line ".repeat(8)
-                ),
-                timestamp: Some("2026-11-19T12:00:00Z".to_owned()),
-                status: None,
-                options: Vec::new(),
-                selected_option: None,
-                attachments: Vec::new(),
-                reply_to_message_id: None,
-                reply_to_text: None,
-            })
-            .collect::<Vec<_>>()
-    };
-    chat.session.borrow_mut().history = history("old");
-    chat.render();
-    pump_gtk(150);
-    let adjustment = ui.scrolled.vadjustment();
-    assert!(adjustment.upper() > adjustment.page_size() + 100.0);
-    adjustment.set_value(adjustment.lower());
-    pump_gtk(50);
-    let ctx = crate::pages::Ctx {
-        chat: Rc::downgrade(&chat),
-        stack: gtk4::Stack::new(),
-        sidebar: gtk4::ListBox::new(),
-        history: gtk4::ListBox::new(),
-        profile_name: gtk4::Label::new(None),
-        rail: Vec::new(),
-        show_signin: Rc::new(|| {}),
-        updates: Rc::new(RefCell::new(crate::update::UpdateCheck::default())),
-    };
-    ctx.stack.add_named(
-        &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
-        Some("chat"),
-    );
-    crate::pages::show(&ctx, "chat");
-    pump_gtk(50);
-    assert!(
-        adjustment.value() + adjustment.page_size() >= adjustment.upper() - 2.0,
-        "main chat navigation should show newest message",
-    );
-    adjustment.set_value(adjustment.lower());
-    pump_gtk(50);
-
-    // A fast history response can replace the cleared list before GTK
-    // updates its old scroll bounds; this matches the switch/render path.
-    chat.switch_thread(Some("next-thread".to_owned()));
-    chat.session.borrow_mut().history = history("new");
-    chat.render();
-    pump_gtk(150);
-
-    assert!(
-        adjustment.value() + adjustment.page_size() >= adjustment.upper() - 2.0,
-        "thread switch should show newest message: value={}, page={}, upper={}",
-        adjustment.value(),
-        adjustment.page_size(),
-        adjustment.upper(),
-    );
-
-    // A decision press the panel cannot take says so instead of reporting a
-    // decision: the page's card must never look decided on a dropped press.
-    let held = chat.page_begin(Op::Panel).expect("panel slot is free");
-    let refused = run_decision(&chat, "a-1", muse_account::Decision::Deny);
-    match refused {
-        Err(sentence) => assert!(
-            sentence.contains("still finishing"),
-            "the busy sentence is the app's own: {sentence}"
-        ),
-        Ok(()) => panic!("a held panel slot reported a decision"),
-    }
-    chat.page_accept(&held);
-    // The slot is free again, but this window has no account: that press is
-    // refused too, rather than sent to a service nobody is signed in to.
-    assert_eq!(
-        run_decision(&chat, "a-1", muse_account::Decision::Deny),
-        Err("Sign in before deciding approvals.".to_owned())
-    );
-    window.close();
-}
-
-/// The log's running-status child, if it has one. GTK wraps an appended widget
-/// in a `ListBoxRow`, so the marker name lives one level below the list's own
-/// child -- looking only at the top level is how a repaint appends a second
-/// spinner instead of finding the first.
-pub(crate) fn pending_child(transcript: &gtk4::ListBox) -> Option<gtk4::Widget> {
-    let mut child = transcript.first_child();
-    while let Some(widget) = child {
-        if let Some(row) = widget.downcast_ref::<gtk4::ListBoxRow>()
-            && let Some(inner) = row.child()
-            && inner.widget_name().as_str() == super::chat_view::PENDING_WIDGET
-        {
-            return Some(widget);
-        }
-        child = widget.next_sibling();
-    }
-    None
-}
-
 /// One row of the fixture turn: the smallest history message the transcript
 /// paints, with every optional field empty.
 #[cfg(debug_assertions)]
@@ -4656,65 +3692,6 @@ fn fixture_message(seq: u64, role: &str, text: &str) -> muse_account::HistoryMes
         attachments: Vec::new(),
         reply_to_message_id: None,
         reply_to_text: None,
-    }
-}
-
-/// The running-status row keeps its widget identity while a send is in flight.
-/// `render` runs for every streamed delta, and rebuilding the row there would
-/// restart its spinner, so a minute-long turn would look like a turn that keeps
-/// starting over. Only the flag flipping may add or remove the row.
-///
-/// Asserted inside the display-driven Quick Chat check
-/// (`native_quick_chat_sends_once_and_follows_the_stream`), which already owns
-/// a display and a built chat surface, rather than as a check of its own.
-#[cfg(test)]
-pub(crate) fn replying_row_identity_assertions(chat: &Rc<Chat>, transcript: &gtk4::ListBox) {
-    // Whatever the surrounding check left in flight, the idle composer is the
-    // starting point: no send, and no replying row left behind by one.
-    chat.composer.borrow_mut().finish_send();
-    chat.render();
-    assert!(
-        pending_child(transcript).is_none(),
-        "an idle composer shows no replying row"
-    );
-    chat.composer
-        .borrow_mut()
-        .set_text("a message worth waiting for");
-    assert!(
-        chat.composer.borrow_mut().begin_send().is_some(),
-        "a draft with words begins a send"
-    );
-
-    chat.render();
-    let first = pending_child(transcript).expect("a send in flight paints the replying row");
-
-    // A second render is what a streamed delta does: same history, same
-    // fingerprint, no rebuild. The row must be the very same widget.
-    chat.render();
-    let second = pending_child(transcript).expect("the row is still in the log");
-    assert!(
-        first == second,
-        "the replying row was rebuilt between renders, restarting its spinner"
-    );
-
-    // The flag going down is the one thing that removes it.
-    chat.composer.borrow_mut().finish_send();
-    chat.render();
-    assert!(
-        pending_child(transcript).is_none(),
-        "a landed send leaves no replying row"
-    );
-}
-
-#[cfg(test)]
-pub(crate) fn pump_gtk(milliseconds: u64) {
-    let context = gtk4::glib::MainContext::default();
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
-    while std::time::Instant::now() < until {
-        while context.pending() {
-            context.iteration(false);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

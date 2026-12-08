@@ -3691,7 +3691,7 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
             Ok(exported) => {
                 // The preview is the app's own window, drawn on the same main
                 // loop this reply already runs on.
-                crate::pages::space_preview_window(&name, &exported, None);
+                crate::pages_preview::space_preview_window(&name, &exported, None);
                 eprintln!(
                     "muse webui: {command} opened {name} ({} bytes, truncated={}) after {}ms",
                     exported.size,
@@ -3778,14 +3778,12 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
         }
         Fetched::FeedSearch(held) => {
             crate::pages::feed_search_cache(held);
-            crate::pages::repaint_feed_search();
             crate::webui::feed_search_changed();
             feed_search_reply(&crate::pages::feed_search_snapshot())
         }
         Fetched::Connectors(held) => {
             crate::pages::connectors_cache(held);
             crate::pages::connector_detail_forget();
-            crate::pages::repaint_connectors();
             crate::webui::connectors_changed();
             let held = crate::pages::connectors_snapshot();
             eprintln!(
@@ -3798,13 +3796,11 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
         }
         Fetched::ConnectorDetail(held) => {
             crate::pages::connector_detail_cache(held);
-            crate::pages::repaint_connectors();
             crate::webui::connector_detail_changed();
             connector_detail_reply(&crate::pages::connector_detail_snapshot())
         }
         Fetched::Activity(held) => {
             crate::pages::activity_cache(held);
-            crate::pages::repaint_activity();
             crate::webui::activity_changed();
             let held = crate::pages::activity_snapshot();
             eprintln!(
@@ -3873,7 +3869,6 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
         Fetched::Voices(held) => {
             let voice_count = held.voices.len();
             crate::pages::voices_cache(held);
-            crate::pages::repaint_settings_voices();
             crate::webui::settings_voices_changed();
             eprintln!(
                 "muse webui: {command} read the voice inventory: voices={} suggested={} ms={}",

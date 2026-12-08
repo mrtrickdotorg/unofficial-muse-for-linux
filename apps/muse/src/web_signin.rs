@@ -1,6 +1,6 @@
 //! The sign-in page's presses, answered by the app's own sign-in module.
 //!
-//! The page owns the typing; the rules are [`super::signin::validate_link`]'s and
+//! The page owns the typing; the rules are [`validate_link`]'s and
 //! [`super::session::save_saved_connection_in`]'s, exactly the ones the native
 //! form calls. That is the point of the slice: a page cannot accept a link the
 //! app would refuse, and the isolated browser flow is the same worker the
@@ -16,8 +16,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use std::path::Path;
+
 use crate::ANSWER_POLL;
 use crate::pages::{HeldSignin, signin_update};
+use crate::session::{
+    SavedConnection, cookie_jar_is_private, effective_config_dir, unsafe_folder_part,
+    unsafe_folder_sentence, unsafe_jar_sentence,
+};
 use crate::webui::{SigninPress, WebSigninPress};
 
 thread_local! {
@@ -53,7 +59,7 @@ pub(crate) fn routes(on_linked: impl Fn() + 'static) -> WebSigninPress {
 /// own writer, and only then call the app's next step.
 fn connect(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> {
     remember(press);
-    let link = super::signin::validate_link(&press.python, &press.folder, press.consent)?;
+    let link = validate_link(&press.python, &press.folder, press.consent)?;
     let Some(dir) = super::session::account_dir() else {
         return refuse("No config home to save the link into.");
     };
@@ -236,5 +242,174 @@ mod tests {
         let held = crate::pages::signin_snapshot();
         assert_eq!(held.folder, dir.display().to_string());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Validate a link the reader typed. Returns the normalized link: the
+/// session folder relocated out of fragile roots when needed. A folder or
+/// cookie jar the bridge would refuse is refused here, before the save,
+/// with the sentence that says which part to make private.
+fn validate_link(python: &str, config_dir: &str, consent: bool) -> Result<SavedConnection, String> {
+    if !consent {
+        return Err(
+            "Tick the consent box: the app may only use the session you approve.".to_owned(),
+        );
+    }
+    if python.is_empty() || python.len() > 4096 || python.contains('\0') {
+        return Err("Enter the Python interpreter path.".to_owned());
+    }
+    let python_path = Path::new(python);
+    if !python_path.is_absolute() {
+        return Err("The interpreter path must be absolute.".to_owned());
+    }
+    if !python_path.is_file() {
+        return Err(
+            "No interpreter at that path. Enter the Python the bridge setup printed.".to_owned(),
+        );
+    }
+    if config_dir.is_empty() || config_dir.len() > 4096 || config_dir.contains('\0') {
+        return Err("Enter a session folder.".to_owned());
+    }
+    let config_path = Path::new(config_dir);
+    if !config_path.is_absolute() {
+        return Err("The session folder path must be absolute.".to_owned());
+    }
+    let folder = effective_config_dir(python_path, config_path, true);
+    // The bridge's rule, asked before the link is saved. A folder the app's own
+    // sign-in created is already 0700, and the sheet's Create press makes a new
+    // one private; an existing folder a person picked must already qualify.
+    if let Some(part) = unsafe_folder_part(&folder).filter(|part| !part.is_missing()) {
+        // The sentence names the part that failed, which can be a folder
+        // above the one picked -- a group-writable `~/.config`, for one --
+        // rather than the session folder inside it.
+        return Err(unsafe_folder_sentence(&part));
+    }
+    // The bridge's other rule, asked at the same point: a private folder can
+    // still hold a cookie jar the bridge refuses at connect, and a link saved
+    // with one would load nothing until the next launch skipped it.
+    if !cookie_jar_is_private(&folder) {
+        return Err(unsafe_jar_sentence(&folder.join("cookies.txt")));
+    }
+    Ok(SavedConnection {
+        python: python_path.to_owned(),
+        config_dir: folder,
+        consent: true,
+    })
+}
+
+#[cfg(test)]
+mod link_rules {
+    use super::*;
+
+    fn real_interpreter() -> String {
+        // The test harness itself: always an absolute path to a real file.
+        std::env::current_exe().unwrap().display().to_string()
+    }
+
+    #[test]
+    fn link_needs_consent_absolute_paths_and_a_real_interpreter() {
+        assert!(validate_link(&real_interpreter(), "/tmp/x", false).is_err());
+        assert!(validate_link("relative/python", "/tmp/x", true).is_err());
+        assert!(validate_link("/nonexistent/python", "/tmp/x", true).is_err());
+        assert!(validate_link(&real_interpreter(), "relative/dir", true).is_err());
+        assert!(validate_link(&real_interpreter(), "", true).is_err());
+    }
+
+    #[test]
+    fn valid_link_normalizes_through_the_session_rules() {
+        let interpreter = real_interpreter();
+        let link =
+            validate_link(&interpreter, "/home/test/.config/muse", true).expect("valid link");
+        assert!(link.consent);
+        assert_eq!(link.python, std::path::PathBuf::from(&interpreter));
+    }
+
+    /// A fresh private session folder outside the temp/cache roots, which
+    /// sign-in relocates into the app's own folder: the test's custom folder
+    /// has to stay where it put it for the jar beside it to be the one read.
+    #[cfg(unix)]
+    fn private_custom_folder(tag: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+        if !home.is_absolute()
+            || crate::session::is_fragile_session_dir(&home, &crate::session::fragile_roots())
+        {
+            return None;
+        }
+        let folder = home.join(format!(
+            "muse-signin-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).ok()?;
+        Some(folder)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_private_folder_whose_cookie_jar_is_not_private_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(folder) = private_custom_folder("jar") else {
+            return;
+        };
+        let jar = folder.join("cookies.txt");
+        std::fs::write(&jar, "jar").expect("jar");
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o644)).expect("jar mode");
+        let refusal = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect_err("the form refuses the jar the bridge would refuse");
+        assert!(
+            refusal.contains(&jar.display().to_string()),
+            "the sentence names the jar to fix: {refusal}"
+        );
+        assert!(
+            refusal.contains("0600"),
+            "the sentence says which mode the jar needs: {refusal}"
+        );
+        // The form never repairs a custom folder's jar; once the person
+        // makes it private, the same link validates.
+        std::fs::set_permissions(&jar, std::fs::Permissions::from_mode(0o600)).expect("jar mode");
+        let link = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect("the private jar no longer refuses the link");
+        assert_eq!(link.config_dir, folder);
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_folder_above_the_session_folder_is_the_one_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(root) = private_custom_folder("above") else {
+            return;
+        };
+        let above = root.join("config");
+        std::fs::create_dir_all(&above).expect("above");
+        std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o775)).expect("mode");
+        let folder = above.join("account");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+            .expect("folder mode");
+        let refusal = validate_link(&real_interpreter(), &folder.display().to_string(), true)
+            .expect_err("the form refuses the folder above");
+        assert!(
+            refusal.contains(&above.display().to_string()),
+            "the sentence names the folder above: {refusal}"
+        );
+        assert!(refusal.contains("0775"), "and the mode it saw: {refusal}");
+        assert!(
+            !refusal.contains(&folder.display().to_string()),
+            "not the private session folder inside it: {refusal}"
+        );
+        // The form never repairs a folder above the session folder: the
+        // person has to make it group/other-unwritable.
+        let mode = std::fs::metadata(&above)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o775);
+        std::fs::remove_dir_all(&root).ok();
     }
 }
