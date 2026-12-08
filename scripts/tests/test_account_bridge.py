@@ -3213,15 +3213,12 @@ class SourceManifestTests(unittest.TestCase):
                     bridge.verify_source_manifests()
 
 
-class WidgetCspTests(unittest.TestCase):
-    def test_widget_document_disallows_service_scripts_and_network_fetches(self):
-        from pathlib import Path
-        widget_source = Path(__file__).resolve().parents[2] / "apps/muse/src/widget.rs"
-        shell = widget_source.read_text()
-        self.assertIn("script-src 'none'", shell)
-        self.assertIn("connect-src 'none'", shell)
-        self.assertIn("default-src 'none'", shell)
-        self.assertIn("img-src data: blob:", shell)
+# The service markup no longer becomes a native widget document: the React
+# page mounts it into a shadow root after sanitizing it, and that sanitizer's
+# behavior is covered where it lives (apps/muse/ui/src/Feed.test.tsx: script
+# elements and event handlers are stripped, script URLs neutralized). A source
+# assertion against the deleted Rust builder would only pin a file that no
+# longer paints anything.
 
 
 class FeedVisualTests(unittest.TestCase):
