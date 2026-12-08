@@ -80,6 +80,48 @@ impl for now, cache-writing impl for the headless host) is cheaper than porting
 the methods by hand: the 4,244 lines of logic stay put while the 36 seams
 become one indirection.
 
+## Deletion inventory (measured at `dabf68b`)
+
+The port order deletes code only after `main.rs` stops building the GTK window,
+but nothing recorded which modules the Tauri launch still constructs. It
+constructs nearly all of them: `build_ui_now` runs in the Tauri mode too -- it
+skips `window.present()`, not `show_main` -- so `show_startup_surface` →
+`show_main` → `app::Chat::install` → `GtkSurface` executes on every signed-in
+launch. A module is only deletable here when nothing in that assembly names it.
+
+| Module | Lines | Live inbound callers (non-test) | Tauri path? | Action |
+|---|---|---|---|---|
+| `pages.rs` | 13,582 (3,246 in its `#[cfg(test)]` block, 671 live lines after it) | `webui.rs` 356 refs (today's held-state reads), `app.rs` 86, `main.rs` 44, `web_signin.rs` 5, `web_shell.rs` 4 | yes -- `webui` imports the `Held*` types `pages` re-exports | keep |
+| `widget.rs` | 636 | `pages.rs` 27 (frames), `main.rs` 9 (probe, staging), `webui.rs` 3 (`widget_available`, `helpers_expected`), `account_state.rs` 1 | yes (`webui.rs:38`, `:1559`) | keep |
+| `chat_view.rs` | 798 | `chat_surface_gtk.rs:222,233,240,241` (`populate`, `set_newest_text`, `pending_row`, `PENDING_WIDGET`), `app.rs:4625` (`pending_child`) | no caller in `web_shell`/`webui`; reached only through `Chat::install` | **blocked** |
+| `composer.rs` | 1,013 | `chat_surface.rs:10,33` (the trait's `Composer`/`ReplyQuote`/`StagedImage`), `chat_surface_gtk.rs`, `headless_surface.rs`, `app.rs` 9 | yes -- the trait's signatures are the composer's pure state | **blocked** |
+| `signin.rs` | 431 | `main.rs:1273` (`SignIn::build` in `show_signin`, `!tauri` only), `web_signin.rs:56` (`validate_link`) | half -- `validate_link` is live, the form is not | **blocked** |
+| `settings_view.rs` | 356 | `account_state.rs:319` glob re-export → `pages.rs` → `webui.rs:30` (`HeldSettings`) | yes | keep (GTK-free state) |
+| `web_signin.rs` | 240 | `main.rs:1199` (`signin_in_shell`), `:1253` (`show_signin`), `webui.rs` 4 | yes | keep |
+| `pages.rs` tests | 9,666–12,911 | `pages.rs` only; `chat_view.rs:728` calls `pages::tests::a_press_rewords_every_row_from_the_one_arm` | tests only | **blocked** |
+| `dashboard.rs` | — | does not exist, and `git log --all -- '*dashboard*'` finds no such file ever | — | n/a |
+
+What blocks each removal, verified by taking the `mod` line out and compiling:
+
+- `chat_view.rs` — its only production painter is `GtkSurface::render_rows`,
+  `rewrite_newest` and `pending`; with the module gone the surface
+  `Chat::install` builds paints no transcript. Deleting it means moving those
+  builders into `chat_surface_gtk.rs`, not deleting them.
+- `composer.rs` — one file holds both the GTK row and the pure `Composer` /
+  `Dispatch` / `StagedImage` state that `ChatSurface` and `Chat` name in their
+  signatures. Only the row can leave, and only once the trait stops taking a
+  `Composer`.
+- `signin.rs` — `validate_link` is called by `web_signin.rs` on the Tauri path,
+  so the module stays; the `SignIn` form's only call site is `show_signin` in
+  `main.rs`, the no-WebView fallback, which this slice may not touch.
+- `pages.rs` tests — the block does not run to EOF (671 lines of live state
+  follow it), and `chat_view.rs`'s one test calls into it, so it cannot go
+  before `chat_view.rs` does.
+
+So no module qualifies at this commit; the first available deletion stays the
+one the port order names — `chat_view.rs` together with `chat_surface_gtk.rs`
+after step 5 — and it is gated on the `main.rs` port, not on a missing seam.
+
 ## Port order
 
 1. **Dependencies.** Add `glib`/`gio` as direct deps (GLib, not GTK UI). They are
