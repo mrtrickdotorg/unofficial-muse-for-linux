@@ -395,21 +395,44 @@ fn stage_helpers(helpers: &std::path::Path, stage: &std::path::Path) {
 mod tests {
     use super::{APP_ID, application_id};
 
-    /// The retired renderer's replacement modules name no GTK type. This is the
-    /// migration's own guard: adding one here is how GTK comes back.
+    /// The crate names no GTK type anywhere. This is the migration's own
+    /// guard, and it walks every source file rather than a chosen list:
+    /// adding one anywhere is how GTK comes back. `main.rs` is skipped for
+    /// the string literals in this test itself.
     #[test]
-    fn the_state_modules_name_no_gtk_type() {
-        for (module, source) in [
-            ("settings_view", include_str!("settings_view.rs")),
-            ("listings_view", include_str!("listings_view.rs")),
-            ("page_state", include_str!("page_state.rs")),
-            ("account_state", include_str!("account_state.rs")),
-            ("surface_state", include_str!("surface_state.rs")),
-        ] {
-            assert!(
-                !source.contains("gtk4::") && !source.contains("adw::"),
-                "{module} named a GTK type"
-            );
+    fn the_crate_names_no_gtk_type() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && path.file_name().is_some_and(|name| name != "main.rs")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut files,
+        );
+        assert!(!files.is_empty(), "the guard found no sources to read");
+        for path in files {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for retired in ["gtk4::", "adw::", "libadwaita"] {
+                assert!(
+                    !source.contains(retired),
+                    "{} names {retired}",
+                    path.display()
+                );
+            }
         }
     }
 
