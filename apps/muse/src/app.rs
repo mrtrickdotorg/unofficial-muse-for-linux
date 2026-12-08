@@ -56,11 +56,11 @@ where
     let mut on_dead = Some(on_dead);
     // The answer is looked at on the windows' cadence, not on every idle:
     // an idle source that keeps asking would spin a core for the wait.
-    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+    glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                return gtk4::glib::ControlFlow::Continue;
+                return glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 if let Some(on_dead) = on_dead.take()
@@ -68,7 +68,7 @@ where
                 {
                     on_dead(&chat);
                 }
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             }
         };
         if let Some(done) = done.take()
@@ -76,7 +76,7 @@ where
         {
             done(&chat, answer);
         }
-        gtk4::glib::ControlFlow::Break
+        glib::ControlFlow::Break
     });
 }
 
@@ -154,14 +154,11 @@ pub fn delete_label(armed: bool) -> &'static str {
     }
 }
 
-/// The details panel's width, measured on the web (359px): the divider
-/// opens there and the header × folds it from there.
-pub const PANEL_WIDTH: i32 = 359;
-
 /// The web's right-panel tabs, in the web's order: the name each one
 /// means plus the icon it shows. The web's strip is icons only, so the
 /// name lives in the tooltip. Mail has no client route yet; its tab
 /// owns the honest note, never a fake list.
+#[cfg(test)]
 pub const PANEL_TABS: [(&str, &str); 4] = [
     ("Activity", "utilities-system-monitor-symbolic"),
     ("Approvals", "dialog-question-symbolic"),
@@ -304,7 +301,6 @@ pub struct Chat {
     on_react: RefCell<Option<ReactCallback>>,
     on_reply: RefCell<Option<ReplyCallback>>,
     local_host: RefCell<super::local_host::Controller>,
-    pub(crate) local_host_sync: RefCell<bool>,
     send_note: RefCell<Option<String>>,
     armed_delete: RefCell<Option<String>>,
     painted: RefCell<Option<super::session::HistoryFingerprint>>,
@@ -319,11 +315,6 @@ pub struct Chat {
     thread_memo: std::cell::RefCell<crate::pages::TranscriptMemo>,
     recording: RefCell<Option<super::voice::Recording>>,
     preview_fetch: RefCell<bool>,
-    /// The header button that opens and folds the panel: the one place
-    /// that names the next press, whoever makes it.
-    panel_fetch: RefCell<bool>,
-    panel_at: RefCell<Option<std::time::Instant>>,
-    panel_tasks: RefCell<Option<muse_account::TasksSnapshot>>,
     /// Sign-out retired this panel: it no longer owns the account, so its
     /// timers stop reading and its paints stop writing the state a later
     /// sign-in owns.
@@ -377,9 +368,6 @@ impl Chat {
             provider_turn: RefCell::new(None),
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
-            panel_fetch: RefCell::new(false),
-            panel_at: RefCell::new(None),
-            panel_tasks: RefCell::new(None),
             retired: std::cell::Cell::new(false),
             live_tx: RefCell::new(None),
             older_exhausted: RefCell::new(false),
@@ -388,7 +376,6 @@ impl Chat {
             on_react: RefCell::new(None),
             on_reply: RefCell::new(None),
             local_host: RefCell::new(super::local_host::Controller::new()),
-            local_host_sync: RefCell::new(false),
         });
         let weak = Rc::downgrade(&chat);
         *chat.on_option.borrow_mut() = Some(std::rc::Rc::new(move |text: String| {
@@ -429,18 +416,6 @@ impl Chat {
         )
     }
 
-    /// Whether the details panel is on screen.
-    pub fn panel_shown(&self) -> bool {
-        self.surface.panel_shown()
-    }
-
-    /// Land the keyboard on the conversation: the transcript takes it so
-    /// the page keys scroll the messages, and the composer is the
-    /// fallback for when the list has nothing to focus yet.
-    pub fn focus_chat(&self) -> bool {
-        self.surface.focus_transcript() || self.surface.focus_input()
-    }
-
     /// The beats a launch runs beside its surface, with no widget named: the
     /// live subscription's wake channel and the one-second loop that reads on
     /// a wake or on the eight-second fallback. `build` installs them beside the
@@ -456,17 +431,17 @@ impl Chat {
         *self.live_tx.borrow_mut() = Some(live_tx);
         let weak = Rc::downgrade(self);
         let mut ticks = 0u8;
-        gtk4::glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+        glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
             let mut woke = false;
             while live_rx.try_recv().is_ok() {
                 woke = true;
             }
             ticks = ticks.wrapping_add(1);
             let Some(chat) = weak.upgrade() else {
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             };
             if chat.retired.get() {
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             }
             let fallback = ticks >= 8;
             if fallback {
@@ -491,7 +466,7 @@ impl Chat {
                     chat.load_model();
                 }
             }
-            gtk4::glib::ControlFlow::Continue
+            glib::ControlFlow::Continue
         });
     }
 
@@ -710,52 +685,6 @@ impl Chat {
             },
         );
     }
-    /// The web's right panel beside the transcript: profile, scheduled
-    /// tasks, Today. Profile paints from held state on every visit;
-    /// the tasks snapshot refreshes beside it at most every two
-    /// minutes, so opening chat never waits on a read.
-    pub fn refresh_panel(self: &Rc<Self>) {
-        let name = self.session_name().unwrap_or_else(|| "Sign in".to_owned());
-        self.surface.panel_name(&name);
-        let linked = self.client.borrow().is_some();
-        self.surface
-            .panel_status(if linked { "● Connected" } else { "" }, linked);
-        if let Some(snapshot) = self.panel_tasks.borrow().clone() {
-            self.paint_panel(&snapshot);
-        }
-        let stale = self
-            .panel_at
-            .borrow()
-            .map(|at| at.elapsed() > std::time::Duration::from_secs(120))
-            .unwrap_or(true);
-        if !stale || *self.panel_fetch.borrow() {
-            return;
-        }
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        *self.panel_fetch.borrow_mut() = true;
-        dispatch(
-            self,
-            move || client.tasks(),
-            move |chat, answer| {
-                *chat.panel_fetch.borrow_mut() = false;
-                let Ok(snapshot) = answer else {
-                    return;
-                };
-                *chat.panel_at.borrow_mut() = Some(std::time::Instant::now());
-                *chat.panel_tasks.borrow_mut() = Some(snapshot.clone());
-                chat.paint_panel(&snapshot);
-            },
-        );
-        // Identity and approvals read fresh on every visit beside the
-        // cached tasks: approvals are time-sensitive, identity is
-        // cheap, and both clear honestly when signed out. Policy
-        // rides its own dispatch: it changes rarely, and a slow
-        // settings read must never hold up the pending list.
-        self.refresh_identity_and_approvals();
-        self.refresh_policy();
-    }
 
     /// Identity + approvals, fresh on every chat visit. Unlinked paints
     /// the link-first states; a failed approvals read keeps the last
@@ -854,239 +783,6 @@ impl Chat {
                 if let Ok(policy) = settings {
                     Self::paint_policy(chat, &policy);
                 }
-            },
-        );
-    }
-
-    /// The voice inventory, fresh on its own dispatch, only while unread and
-    /// not already requested. Nothing is written: the read lists voices and
-    /// which one is active; it never selects one.
-    pub fn refresh_voices(self: &Rc<Self>) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.voices(),
-            move |_chat, answer| {
-                match answer {
-                    Ok(snapshot) => {
-                        crate::pages::voices_cache(crate::pages::held_voices_from(&snapshot));
-                    }
-                    Err(error) => {
-                        // A failed read keeps the rows the page already
-                        // holds; the sentence says the read failed rather
-                        // than that the account offers no voices.
-                        let mut held = crate::pages::voices_snapshot();
-                        held.note = Some(format!("Could not read the voice inventory: {error}."));
-                        crate::pages::voices_cache(held);
-                    }
-                }
-                crate::webui::settings_voices_changed();
-            },
-        );
-    }
-
-    /// One feed unit's detail (`feed.unit` with its unit id), read-only.
-    /// A refusal keeps the feed and prints its own sentence.
-    pub fn load_feed_unit(self: &Rc<Self>, unit_id: String) {
-        let Some(client) = self.client.borrow().clone() else {
-            crate::pages::feed_unit_cache(crate::pages::HeldFeedUnitDetail {
-                note: Some("Link your account first.".to_owned()),
-                ..Default::default()
-            });
-            crate::webui::feed_unit_changed();
-            return;
-        };
-        dispatch(
-            self,
-            move || client.feed_unit(&unit_id),
-            move |_chat, answer| {
-                match answer {
-                    Ok(found) => {
-                        crate::pages::feed_unit_cache(crate::pages::held_feed_unit_from(&found));
-                    }
-                    Err(error) => crate::pages::feed_unit_cache(crate::pages::HeldFeedUnitDetail {
-                        note: Some(format!("Could not read that unit: {error}.")),
-                        ..Default::default()
-                    }),
-                }
-                crate::webui::feed_unit_changed();
-            },
-        );
-    }
-
-    /// One feed search on the service's own index, read-only. An empty query
-    /// is answered in place with its own sentence, never sent to the wire.
-    /// One Feed write per press: the native Feed page's controls call
-    /// these, and each maps to exactly one bridge op. No retry here.
-    pub fn feed_seen(self: &Rc<Self>, unit_id: String) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.feed_units_seen(&[unit_id]),
-            |_chat, _answer| {},
-        );
-    }
-
-    pub fn feed_tap(self: &Rc<Self>, unit_id: String, kind: String) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.feed_unit_tap(&unit_id, &kind),
-            |_chat, _answer| {},
-        );
-    }
-
-    pub fn feed_regenerate(self: &Rc<Self>) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(self, move || client.feed_regenerate(), |_chat, _answer| {});
-    }
-
-    pub fn feed_reorder(self: &Rc<Self>, unit_id: String, position: i64) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.feed_reorder(&unit_id, position, None),
-            |_chat, _answer| {},
-        );
-    }
-
-    pub fn feed_prompt_delete(self: &Rc<Self>, prompt_id: String) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.feed_prompts_delete(&prompt_id),
-            |_chat, _answer| {},
-        );
-    }
-
-    pub fn search_feed(self: &Rc<Self>, query: String) {
-        let query = query.trim().to_owned();
-        if query.is_empty() {
-            crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
-                note: Some("Type a word to search the feed.".to_owned()),
-                ..Default::default()
-            });
-            crate::webui::feed_search_changed();
-            return;
-        }
-        let Some(client) = self.client.borrow().clone() else {
-            crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
-                query,
-                note: Some("Link your account first.".to_owned()),
-                ..Default::default()
-            });
-            crate::webui::feed_search_changed();
-            return;
-        };
-        crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
-            query: query.clone(),
-            requested: false,
-            ..Default::default()
-        });
-        dispatch(
-            self,
-            move || client.feed_search(&query),
-            move |_chat, answer| {
-                match answer {
-                    Ok(found) => {
-                        crate::pages::feed_search_cache(crate::pages::held_feed_search_from(&found))
-                    }
-                    Err(error) => crate::pages::feed_search_cache(crate::pages::HeldFeedSearch {
-                        note: Some(format!("Could not search the feed: {error}.")),
-                        ..Default::default()
-                    }),
-                }
-                crate::webui::feed_search_changed();
-            },
-        );
-    }
-
-    /// The connector catalog, fresh on its own dispatch. Read-only: every
-    /// connector write route's body is unrecorded, so nothing here writes.
-    pub fn refresh_connectors(self: &Rc<Self>) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.connectors(),
-            move |_chat, answer| {
-                match answer {
-                    Ok(snapshot) => {
-                        crate::pages::connectors_cache(crate::pages::held_connectors_from(
-                            &snapshot,
-                        ));
-                    }
-                    Err(error) => {
-                        let mut held = crate::pages::connectors_snapshot();
-                        held.note = Some(format!("Could not read the connectors: {error}."));
-                        crate::pages::connectors_cache(held);
-                    }
-                }
-                crate::pages::connector_detail_forget();
-                crate::webui::connectors_changed();
-            },
-        );
-    }
-
-    /// One connector's detail: get + connect info + permissions, read-only.
-    pub fn load_connector_detail(self: &Rc<Self>, id: String) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.connector_detail(&id),
-            move |_chat, answer| {
-                match answer {
-                    Ok(detail) => crate::pages::connector_detail_cache(
-                        crate::pages::held_connector_detail_from(&detail),
-                    ),
-                    Err(error) => {
-                        crate::pages::connector_detail_cache(crate::pages::HeldConnectorDetail {
-                            note: Some(format!("Could not read that connector: {error}.")),
-                            ..Default::default()
-                        })
-                    }
-                }
-                crate::webui::connector_detail_changed();
-            },
-        );
-    }
-
-    /// The activity log, fresh on its own dispatch, only while unread and not
-    /// already requested. Read-only: `activity.list` has no write.
-    pub fn refresh_activity(self: &Rc<Self>) {
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        dispatch(
-            self,
-            move || client.activity_log(),
-            move |_chat, answer| {
-                match answer {
-                    Ok(snapshot) => {
-                        crate::pages::activity_cache(crate::pages::held_activity_from(&snapshot));
-                    }
-                    Err(error) => {
-                        let mut held = crate::pages::activity_snapshot();
-                        held.note = Some(format!("Could not read the activity log: {error}."));
-                        crate::pages::activity_cache(held);
-                    }
-                }
-                crate::webui::activity_changed();
             },
         );
     }
@@ -1240,13 +936,6 @@ impl Chat {
         })
     }
 
-    /// Fill the panel lists from a held snapshot: schedules with
-    /// their next runs, then agent activity grouped the way the web
-    /// groups it — Today, Yesterday, Earlier. Rows are text; the runs
-    /// themselves stay on the Tasks page.
-    fn paint_panel(&self, snapshot: &muse_account::TasksSnapshot) {
-        self.surface.render_panel(snapshot);
-    }
     /// The running status: while a send is in flight the log ends with one
     /// Muse bubble saying so, in the place the reply will land. Painted from
     /// the composer's own flag -- here on every render, and after every press
@@ -1259,58 +948,11 @@ impl Chat {
         self.surface.pending(sending);
     }
 
-    /// Fixture seam, debug builds only: the opening of a scripted turn
-    /// (`MUSE_FIXTURE=turn`, see `fixture.rs`). It sets the composer's own
-    /// `sending` flag and fills the session's own history, so the running-status
-    /// row is painted by the `paint_pending` a live press reaches, not by a
-    /// stand-in widget.
-    #[cfg(debug_assertions)]
-    pub(crate) fn fixture_begin(self: &Rc<Self>) {
-        {
-            let mut session = self.session.borrow_mut();
-            session.history.clear();
-            session
-                .history
-                .push(fixture_message(1, "user", "Where did the review get to?"));
-            session
-                .history
-                .push(fixture_message(2, "assistant", "Started."));
-        }
-        self.composer.borrow_mut().fixture_sending(true);
-        self.render();
-    }
-
-    /// Fixture seam, debug builds only: a streamed delta -- the reply grows and
-    /// the transcript repaints while the send is still in flight, which is the
-    /// moment the running-status row has to survive untouched.
-    #[cfg(debug_assertions)]
-    pub(crate) fn fixture_delta(self: &Rc<Self>, delta: &str) {
-        if let Some(last) = self.session.borrow_mut().history.last_mut() {
-            last.text.push_str(delta);
-        }
-        self.render();
-    }
-
-    /// Fixture seam, debug builds only: the turn lands. The flag goes down, so
-    /// the row the reader was watching must go with it.
-    #[cfg(debug_assertions)]
-    pub(crate) fn fixture_finish(self: &Rc<Self>) {
-        self.composer.borrow_mut().fixture_sending(false);
-        self.render();
-    }
-
     /// True when the transcript shows its newest row: a repaint may
     /// follow to the bottom. Otherwise the reader is back-reading and
     /// the repaint holds still instead of yanking them down.
     fn at_bottom(&self) -> bool {
         self.surface.at_bottom()
-    }
-
-    /// A navigation click is an explicit request to read the newest turn,
-    /// unlike a background repaint while the reader is back-scrolling.
-    pub fn scroll_to_latest(self: &Rc<Self>) {
-        *self.follow_after_render.borrow_mut() = true;
-        self.defer_scroll_to_bottom();
     }
 
     fn defer_scroll_to_bottom(self: &Rc<Self>) {
@@ -2051,52 +1693,6 @@ impl Chat {
         });
     }
 
-    /// One press dispatches once. The entry clears on dispatch; the
-    /// reply reloads history, and a quota-limited send lands as the
-    /// service's own notice row through the transcript builders.
-    /// A press while a send is in flight dispatches nothing itself:
-    /// it waits in line behind that send and goes out when the send
-    /// lands, so back-to-back messages both arrive, in order.
-    fn send_pressed(self: &Rc<Self>) {
-        let dispatch = match self.composer.borrow_mut().begin_send() {
-            Some(dispatch) => dispatch,
-            None => {
-                let scope = self.thread_scope();
-                if self.composer.borrow_mut().queue_press(scope) {
-                    // The entry clears exactly as a dispatched press
-                    // clears it; the words live in the line now.
-                    self.surface.set_input_text("");
-                    self.paint_chips();
-                    self.paint_reply();
-                    let composer = self.composer.borrow();
-                    self.surface.refresh_composer(&composer);
-                    self.say_send_note("Queued — it sends as soon as this one lands.");
-                }
-                return;
-            }
-        };
-        self.surface.set_input_text("");
-        // A fresh send clears yesterday's send note; the outcome of
-        // this one writes its own. The quote rides the dispatch: one
-        // Reply quotes one send.
-        *self.send_note.borrow_mut() = None;
-        self.paint_chips();
-        self.paint_reply();
-        let composer = self.composer.borrow();
-        self.surface.refresh_composer(&composer);
-        // The running status starts with the press, in both windows: the native
-        // log paints its bubble, and the shell window is told at once instead of
-        // waiting out its poll tick for a send it caused.
-        self.paint_pending();
-        self.cache_web_chat();
-        let _ = self.send_text(
-            dispatch.text,
-            dispatch.images,
-            dispatch.reply,
-            SendHome::Composer,
-        );
-    }
-
     /// Stage the clipboard's picture as a chip. Returns whether the
     /// press was claimed: only when a picture is actually offered.
     /// Text clipboards are never touched.
@@ -2131,13 +1727,13 @@ impl Chat {
                 self.publish_composer();
                 self.say_send_note("Listening — press again to stop.");
                 let weak = Rc::downgrade(self);
-                gtk4::glib::timeout_add_local(std::time::Duration::from_secs(30), move || {
+                glib::timeout_add_local(std::time::Duration::from_secs(30), move || {
                     if let Some(chat) = weak.upgrade()
                         && chat.recording.borrow().is_some()
                     {
                         chat.finish_dictation();
                     }
-                    gtk4::glib::ControlFlow::Break
+                    glib::ControlFlow::Break
                 });
             }
             Err(reason) => self.say_send_note(&format!("Dictation unavailable: {reason}.")),
@@ -2400,35 +1996,6 @@ impl Chat {
         self.refresh_notice();
     }
 
-    /// Stage another page's text as an editable chat draft: Discuss
-    /// proposes, never sends. The reader reviews and presses send.
-    pub(crate) fn propose_draft(&self, text: &str) {
-        self.composer.borrow_mut().set_text(text);
-        let composer = self.composer.borrow();
-        self.surface.refresh_composer(&composer);
-        self.publish_composer();
-    }
-
-    /// The reader's own draft, as the chat panel's entry holds it. Quick
-    /// Chat asserts against this: its send path must never write another
-    /// surface's words into the composer.
-    #[cfg(test)]
-    pub(crate) fn draft_text(&self) -> String {
-        self.surface.input_text()
-    }
-
-    /// Quick Chat's send: one plain message into the thread this panel holds,
-    /// through the same send slot, the same bridge stream and the same
-    /// repaint every composer press uses. The words come from Quick Chat's own
-    /// entry, so a refusal there never lands in the reader's draft.
-    pub fn quick_send(self: &Rc<Self>, text: &str) -> SendStart {
-        let text = text.trim().to_owned();
-        if text.is_empty() {
-            return SendStart::Refused("Type a message first.");
-        }
-        self.send_text(text, Vec::new(), None, SendHome::QuickChat)
-    }
-
     /// One turn through a provider the Models pane lists beside the account's
     /// model: the config (with the key the sheet holds, in process memory
     /// only) is read on this thread, the harness runs on a worker thread
@@ -2477,14 +2044,14 @@ impl Chat {
         let this = Rc::clone(self);
         // The answer is looked at on the windows' cadence, not on every idle:
         // an idle source that keeps asking would spin a core for the wait.
-        gtk4::glib::timeout_add_local(ANSWER_POLL, move || match answers.try_recv() {
+        glib::timeout_add_local(ANSWER_POLL, move || match answers.try_recv() {
             // The answer belongs to the transcript the window has left:
             // it is dropped, never painted into the one shown now.
             Ok(_) if !super::providers::still_shows(&scope, this.thread.borrow().as_ref()) => {
                 this.session.borrow_mut().accept(&ticket);
                 this.composer.borrow_mut().cancel_send();
                 this.drain_queued_send();
-                gtk4::glib::ControlFlow::Break
+                glib::ControlFlow::Break
             }
             Ok((session, Ok(words))) => {
                 // The slot is released whatever the answer says, so a press
@@ -2500,7 +2067,7 @@ impl Chat {
                 this.composer.borrow_mut().cancel_send();
                 this.render();
                 this.drain_queued_send();
-                gtk4::glib::ControlFlow::Break
+                glib::ControlFlow::Break
             }
             Ok((session, Err(reason))) => {
                 this.session.borrow_mut().accept(&ticket);
@@ -2509,15 +2076,15 @@ impl Chat {
                 this.say_send_note(&reason);
                 this.surface.refresh_composer(&this.composer.borrow());
                 this.drain_queued_send();
-                gtk4::glib::ControlFlow::Break
+                glib::ControlFlow::Break
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 this.session.borrow_mut().accept(&ticket);
                 this.composer.borrow_mut().cancel_send();
                 this.surface.refresh_composer(&this.composer.borrow());
                 this.drain_queued_send();
-                gtk4::glib::ControlFlow::Break
+                glib::ControlFlow::Break
             }
         });
         SendStart::Dispatched
@@ -2757,21 +2324,18 @@ impl Chat {
                         let weak = Rc::downgrade(chat);
                         let rounds: std::rc::Rc<std::cell::Cell<u8>> =
                             std::rc::Rc::new(std::cell::Cell::new(5));
-                        gtk4::glib::timeout_add_local(
-                            std::time::Duration::from_secs(2),
-                            move || {
-                                let left = rounds.get();
-                                rounds.set(left.saturating_sub(1));
-                                if let Some(chat) = weak.upgrade() {
-                                    chat.reload_history();
-                                }
-                                if left > 1 {
-                                    gtk4::glib::ControlFlow::Continue
-                                } else {
-                                    gtk4::glib::ControlFlow::Break
-                                }
-                            },
-                        );
+                        glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+                            let left = rounds.get();
+                            rounds.set(left.saturating_sub(1));
+                            if let Some(chat) = weak.upgrade() {
+                                chat.reload_history();
+                            }
+                            if left > 1 {
+                                glib::ControlFlow::Continue
+                            } else {
+                                glib::ControlFlow::Break
+                            }
+                        });
                         chat.reload_history();
                     }
                     Err(error) => {
@@ -3540,54 +3104,6 @@ impl Chat {
         self.surface.paint_reply(composer.reply());
     }
 
-    /// Page one older window past what is loaded, anchored at the
-    /// oldest held row. The window merges ahead of the transcript; the
-    /// reader's place is left alone.
-    fn load_older(self: &Rc<Self>) {
-        let anchor = match self
-            .session
-            .borrow()
-            .history
-            .iter()
-            .map(|row| row.seq)
-            .min()
-        {
-            Some(anchor) => anchor,
-            None => return,
-        };
-        let ticket = match self.session.borrow_mut().try_begin(Op::History) {
-            Some(ticket) => ticket,
-            None => return,
-        };
-        let Some(client) = self.client.borrow().clone() else {
-            self.session.borrow_mut().accept(&ticket);
-            return;
-        };
-        self.refresh_older();
-        let scope = self.thread_scope();
-        dispatch(
-            self,
-            move || client.history_window(scope.as_deref(), anchor, 20, 1),
-            move |chat, answer| match answer {
-                Ok(window) => {
-                    if chat.session.borrow_mut().accept(&ticket) {
-                        // Hold the reader's place: rows arrive above the
-                        // viewport, so shift down by exactly the growth.
-                        let before = chat.surface.scroll_anchor();
-                        *chat.older_exhausted.borrow_mut() = !window.has_older;
-                        chat.session.borrow_mut().prepend_history(window.messages);
-                        chat.render();
-                        chat.surface.restore_scroll_anchor(before);
-                    }
-                }
-                Err(_) => {
-                    chat.session.borrow_mut().accept(&ticket);
-                    chat.refresh_older();
-                }
-            },
-        );
-    }
-
     fn reload_history(self: &Rc<Self>) {
         if self.retired.get() {
             return;
@@ -3674,25 +3190,6 @@ fn run_decision(
         },
     );
     Ok(())
-}
-
-/// One row of the fixture turn: the smallest history message the transcript
-/// paints, with every optional field empty.
-#[cfg(debug_assertions)]
-fn fixture_message(seq: u64, role: &str, text: &str) -> muse_account::HistoryMessage {
-    muse_account::HistoryMessage {
-        message_id: format!("fixture-{seq}"),
-        seq,
-        role: role.to_owned(),
-        text: text.to_owned(),
-        timestamp: None,
-        status: None,
-        options: Vec::new(),
-        selected_option: None,
-        attachments: Vec::new(),
-        reply_to_message_id: None,
-        reply_to_text: None,
-    }
 }
 
 #[cfg(test)]

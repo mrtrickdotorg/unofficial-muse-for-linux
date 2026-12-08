@@ -1,15 +1,7 @@
 //! Mac-parity Muse client for Linux: the React document in the Tauri shell
 //! window (`apps/muse-window`), with this process behind it as the state
-//! layer. The GTK renderer is retired: `main` runs a GLib loop, opens the
-//! shell window or nothing, and assembles no GTK window of its own.
-
-// The GTK renderer is retired. The page builders, the transcript painter, the
-// composer row and the sign-in form are deleted; what is left is the state the
-// shell reads and the code the old renderer drove but nothing else does yet.
-// Those items are expected rather than a regression: they are pure projections
-// and helpers the React page reaches through the caches, plus test-only
-// scaffolding compiled into the bin. This is the one place that says so.
-#![allow(dead_code)]
+//! layer. `main` runs a GLib loop, opens the shell window or nothing, and
+//! names no toolkit type: GTK and WebKit are gone from this crate's graph.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -68,15 +60,6 @@ fn application_id(flatpak_id: Option<String>) -> String {
 /// the pages, the provider turns, and the helper probe), so no wait on
 /// startup spins a core and no two surfaces can drift apart.
 pub(crate) const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
-/// Register the bundled icon set. The native window's rail was its caller;
-/// the widget tests call it too, since resources register per process, not per
-/// call site. It stays until the last renderer module goes.
-pub(crate) fn register_icons() {
-    let data =
-        gtk4::glib::Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/muse.gresource")));
-    let resource = gtk4::gio::Resource::from_data(&data).expect("bundled icon resource loads");
-    gtk4::gio::resources_register(&resource);
-}
 /// Where the bundled libwebkit looks for its helper processes (see
 /// scripts/patch-webkit-path.py): the app points this path at the
 /// bundle's helpers on every launch. A WebView with no helpers
@@ -284,7 +267,7 @@ fn sign_out_route(
         // the name the retired panel last read.
         crate::pages::chat_cache(crate::pages::HeldChat::default());
         let updates = updates.clone();
-        gtk4::glib::idle_add_local_once(move || {
+        glib::idle_add_local_once(move || {
             // Installing the sign-in surface drops this session's page routes,
             // and the routes were the last strong reference to the chat panel
             // besides the app's own.
@@ -316,7 +299,7 @@ fn install_signin(updates: &Rc<RefCell<update::UpdateCheck>>) {
         // The press arrives inside the window's own message handler: the switch
         // is one line on the same pipe, landed on the next idle so the reply to
         // the press goes out first.
-        gtk4::glib::idle_add_local_once(move || {
+        glib::idle_add_local_once(move || {
             install_shell(&link, &updates);
             web_shell::show_shell();
             note_signin_surface("the shell window");

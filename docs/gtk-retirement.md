@@ -175,3 +175,25 @@ after step 5 — and it is gated on the `main.rs` port, not on a missing seam.
   `chat.snapshot`. That send is the only step that cannot be done unattended.
 - After the AppImage rebuild: launch with `env -u DISPLAY`, confirm the window
   paints, `xlsclients` stays empty, and the bundle size dropped.
+
+## Done: the dead items behind the allow
+
+The crate-level `#![allow(dead_code)]` and the code it covered are gone, and
+with them `gtk4`, `webkit6` and `libadwaita` leave `apps/muse/Cargo.toml` and
+`Cargo.lock`.
+
+- The renderer's projections, fixture builders and window-opening helpers were
+  deleted (179 items at the compiler's count). The pieces a surviving test
+  module reads -- the WebUI document builders, the window-state file format,
+  the composer's send gate, the space write/read records -- sit behind
+  `#[cfg(test)]` instead, so the binary carries none of them.
+- `gtk4::glib` call sites (`desktop.rs`, `scheduler.rs`, `web_signin.rs`,
+  `web_shell.rs`, `main.rs`) now name `glib::` directly; `gtk4::gio` became
+  `gio::`.
+- `widget.rs` keeps one job: the staged-WebKit helper probe that decides
+  whether a feed graphic may mount. Its frame builder went with the renderer.
+- `pages_preview.rs` (the `space.preview` answer) writes the exported HTML to a
+  temporary file and hands it to the seat's default handler; the app process
+  builds no window, and the old GTK window would have needed `gtk::init`.
+- `window_state.rs` keeps only the file-format contract its tests pin, behind
+  `#[cfg(test)]`; the shell window owns reading and writing the file.

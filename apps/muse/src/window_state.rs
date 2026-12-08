@@ -1,28 +1,18 @@
-//! The app window's geometry, in the same file the Tauri window writes.
+//! The window-state file's format, as the shell window writes it.
 //!
-//! The shell window is its own process (`apps/muse-window`), so this module and
-//! that crate's `window_state` share one contract rather than one code path:
-//! `$XDG_CONFIG_HOME/unofficial-muse-for-linux/window-state.json`. Whichever
-//! window a launch opens, the reader's size, maximized state and -- where the
-//! platform allows it -- position come back, and an XDG config home scopes the
-//! state completely, so a test home starts from its own geometry.
+//! The shell window is its own process (`apps/muse-window`) and owns both
+//! writing and reading `$XDG_CONFIG_HOME/unofficial-muse-for-linux/window-state.json`.
+//! This process no longer opens a window of its own, so the only thing left to
+//! keep honest here is the shape of the file: the decode/encode pair below
+//! pins the fields and the minimum a launch will restore. It is compiled for
+//! tests only -- nothing in the binary reads or writes window geometry.
 //!
-//! A launch with nothing saved opens maximized. This window is a whole app, not
-//! a utility panel, so its first size is the primary display; a GTK 4 window
-//! may not place itself on Wayland, which is why a saved position is carried
-//! over from the file rather than set here.
-
-use gtk4::prelude::*;
-
-use std::path::PathBuf;
-
-/// The smallest window the shell still reads in: every page stays listed and
-/// History scrolls below them.
-pub(crate) const MIN_WIDTH: i32 = 900;
-pub(crate) const MIN_HEIGHT: i32 = 600;
+//! A saved position is optional: the window cannot place itself, so it keeps
+//! whatever the Tauri window last wrote and never invents one.
 
 /// What the file remembers. `x`/`y` are optional: this window cannot place
 /// itself, so it keeps whatever position the Tauri window last wrote.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Geometry {
     pub width: i32,
@@ -32,24 +22,16 @@ pub(crate) struct Geometry {
     pub maximized: bool,
 }
 
-fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".config"))
-        })?;
-    Some(
-        base.join("unofficial-muse-for-linux")
-            .join("window-state.json"),
-    )
-}
+/// The smallest window the shell still reads in: every page stays listed and
+/// History scrolls below them.
+#[cfg(test)]
+pub(crate) const MIN_WIDTH: i32 = 900;
+#[cfg(test)]
+pub(crate) const MIN_HEIGHT: i32 = 600;
 
 /// The file's own text as geometry: a size below the minimum is not geometry,
 /// and a position needs both coordinates.
+#[cfg(test)]
 pub(crate) fn decode(text: &str) -> Option<Geometry> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let width = i32::try_from(value.get("width")?.as_u64()?).ok()?;
@@ -81,6 +63,7 @@ pub(crate) fn decode(text: &str) -> Option<Geometry> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn encode(geometry: &Geometry) -> String {
     let mut value = serde_json::json!({
         "width": geometry.width,
@@ -92,87 +75,6 @@ pub(crate) fn encode(geometry: &Geometry) -> String {
         value["y"] = serde_json::json!(y);
     }
     value.to_string()
-}
-
-fn load() -> Option<Geometry> {
-    let path = path()?;
-    decode(&std::fs::read_to_string(path).ok()?)
-}
-
-/// Atomic, like the window's own write: a temporary file beside it, then a
-/// rename, so a launch never reads half a geometry. Best effort.
-fn save(geometry: &Geometry) {
-    let Some(path) = path() else {
-        return;
-    };
-    let Some(dir) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let temporary = path.with_extension("json.part");
-    if std::fs::write(&temporary, encode(geometry)).is_err() {
-        return;
-    }
-    let _ = std::fs::rename(&temporary, &path);
-}
-
-/// Put the reader's geometry on the window before it is shown: the size and
-/// maximized state from the file, or the whole display on a first launch.
-pub(crate) fn apply(window: &gtk4::ApplicationWindow) {
-    window.set_size_request(MIN_WIDTH, MIN_HEIGHT);
-    match load() {
-        Some(saved) => {
-            window.set_default_size(saved.width, saved.height);
-            if saved.maximized {
-                window.maximize();
-            }
-        }
-        // A whole app, so a whole display: the window manager owns the rest.
-        None => window.maximize(),
-    }
-}
-
-/// Remember the geometry when the window closes and when it is maximized or
-/// restored, so the file is current even if the app is quit right after.
-pub(crate) fn remember(window: &gtk4::ApplicationWindow) {
-    window.connect_close_request(|window| {
-        save_window(window);
-        gtk4::glib::Propagation::Proceed
-    });
-    window.connect_maximized_notify(save_window);
-}
-
-fn save_window(window: &gtk4::ApplicationWindow) {
-    let (width, height) = logical_size(window);
-    // Before the window has a surface it has no size to remember: maximizing it
-    // for a first launch must not write the floor in as if it were the
-    // reader's window.
-    if width < MIN_WIDTH || height < MIN_HEIGHT {
-        return;
-    }
-    let previous = load();
-    save(&Geometry {
-        width,
-        height,
-        x: previous.and_then(|geometry| geometry.x),
-        y: previous.and_then(|geometry| geometry.y),
-        maximized: window.is_maximized(),
-    });
-}
-
-/// The window's size in logical pixels: its surface while it has one, and the
-/// size it asked for before that.
-fn logical_size(window: &gtk4::ApplicationWindow) -> (i32, i32) {
-    if let Some(surface) = window.surface() {
-        let width = surface.width();
-        let height = surface.height();
-        if width > 0 && height > 0 {
-            return (width, height);
-        }
-    }
-    window.default_size()
 }
 
 #[cfg(test)]
@@ -191,8 +93,9 @@ mod tests {
         assert_eq!(decode(&encode(&geometry)), Some(geometry));
     }
 
-    /// This window cannot place itself, so it writes the size and the maximized
-    /// flag, keeps the position the other window wrote, and never invents one.
+    /// The window cannot place itself, so the file carries the size and the
+    /// maximized flag, keeps the position the other window wrote, and never
+    /// invents one.
     #[test]
     fn a_geometry_without_a_position_still_round_trips() {
         let geometry = Geometry {

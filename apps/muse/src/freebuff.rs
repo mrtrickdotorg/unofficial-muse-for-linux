@@ -14,8 +14,7 @@
 //! browser profile with its own sign-in, and Google refuses OAuth in an
 //! embedded user agent. The reader's browser already holds their session.
 
-use gtk4::gio;
-use gtk4::gio::prelude::AppInfoExt;
+use gio::prelude::AppInfoExt;
 use std::path::{Path, PathBuf};
 
 /// Freebuff's own free chat surface.
@@ -23,8 +22,10 @@ pub(crate) const CHAT_URL: &str = "https://freebuff.com/chat";
 
 /// The card's words live here, beside the answer they describe, so the native
 /// page and the shell print one string rather than two that can drift.
+#[cfg(test)]
 pub(crate) const CARD_TITLE: &str = "Freebuff";
 pub(crate) const CARD_NOTE: &str = "Freebuff's free tier runs inside Freebuff's own product, so this card opens it rather than routing Muse turns to it: Freebuff Desktop when your desktop knows it, a Freebuff AppImage it finds on disk, or freebuff.com/chat. The conversation stays in Freebuff, and Muse's model picker above stays Muse-only.";
+#[cfg(test)]
 pub(crate) const BUTTON_LABEL: &str = "Open Freebuff chat";
 
 /// One application the desktop environment offers, as the choice needs it.

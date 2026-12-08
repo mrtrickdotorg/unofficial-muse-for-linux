@@ -474,19 +474,6 @@ pub(crate) fn held_feed_from(
     }
 }
 
-/// Fill the web cache from a listing the native page just painted.
-pub(crate) fn cache_feed_for_web(listing: &muse_account::ServiceListing) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|span| span.as_secs() as i64)
-        .unwrap_or(0);
-    feed_cache(held_feed_from(
-        listing,
-        now,
-        super::widget::helpers_expected(),
-    ));
-}
-
 /// One Tasks row as the web view shows it: the native page's own words, so
 /// the two renderers cannot drift on state, status or due wording.
 #[derive(Clone, Debug, Default, serde::Serialize)]

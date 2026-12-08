@@ -11,7 +11,6 @@ name = "muse"
 path = "src/main.rs"
 
 [dependencies]
-gtk4 = { version = "0.10.3", features = ["v4_8"] }
 muse-account = { path = "../../crates/muse-account" }
 # The connector pages' own wires: CalDAV reads plus staged creation, and IMAP
 # reads plus staged SMTP send. Both take a password per call and store none.
@@ -32,14 +31,13 @@ muse-agent-runtime = { path = "../../crates/muse-agent-runtime" }
 muse-meta-api = { path = "../../crates/muse-meta-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Already the app's through GTK: its checksum is the SHA-256 the
-# updater verifies downloads with, so the check needs no new crate.
+# GLib's own runtime: the main loop, timers and idle callbacks this process
+# runs on, plus the SHA-256 the updater verifies downloads with.
 glib = "0.21"
-# The launch's own application object: name ownership and activation without
-# GTK (the window is a child process with its own GTK generation).
+# The launch's own application object: name ownership and activation, and the
+# default-handler lookup the export preview uses. No toolkit behind either.
 gio = "0.21"
 libc = "0.2"
 # `proxy-from-env` so a seat behind a proxy can reach the release feed at all;
 # without it the check ignores the proxy its other traffic uses and hangs.
 ureq = { version = "2", default-features = false, features = ["tls", "json", "proxy-from-env"] }
-webkit6 = "0.5"

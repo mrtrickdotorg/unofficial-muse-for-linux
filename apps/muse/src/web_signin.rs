@@ -108,11 +108,11 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
     });
     let linked = on_linked.clone();
     // Read on the windows' cadence: an idle source would spin a core.
-    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+    glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                return gtk4::glib::ControlFlow::Continue;
+                return glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 CURRENT.with(|current| *current.borrow_mut() = None);
@@ -121,7 +121,7 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
                     held.status.clear();
                     held.error = "The sign-in helper stopped without answering.".to_owned();
                 });
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             }
         };
         CURRENT.with(|current| *current.borrow_mut() = None);
@@ -135,7 +135,7 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
                     signin_update(|held| {
                         held.error = "No config home to save the link into.".to_owned();
                     });
-                    return gtk4::glib::ControlFlow::Break;
+                    return glib::ControlFlow::Break;
                 };
                 match super::session::save_saved_connection_in(&dir, &link) {
                     Ok(()) => {
@@ -151,7 +151,7 @@ fn browser(press: &SigninPress, on_linked: &Rc<dyn Fn()>) -> Result<(), String> 
             }
             Err(message) => signin_update(|held| held.error = message),
         }
-        gtk4::glib::ControlFlow::Break
+        glib::ControlFlow::Break
     });
     Ok(())
 }

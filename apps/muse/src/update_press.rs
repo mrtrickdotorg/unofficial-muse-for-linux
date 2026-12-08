@@ -58,7 +58,7 @@ fn check_for_updates(updates: Updates) -> Result<(), String> {
         let _ = done_tx.send(crate::update::fetch_latest());
     });
     let updates_for_timer = updates;
-    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+    glib::timeout_add_local(ANSWER_POLL, move || {
         if started.elapsed() > crate::surface_state::CHECK_DEADLINE {
             {
                 let mut state = updates_for_timer.borrow_mut();
@@ -71,12 +71,12 @@ fn check_for_updates(updates: Updates) -> Result<(), String> {
                 "muse: update check answered: {}",
                 updates_for_timer.borrow().status
             );
-            return gtk4::glib::ControlFlow::Break;
+            return glib::ControlFlow::Break;
         }
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                return gtk4::glib::ControlFlow::Continue;
+                return glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let mut state = updates_for_timer.borrow_mut();
@@ -84,7 +84,7 @@ fn check_for_updates(updates: Updates) -> Result<(), String> {
                 state.status = "Update check stopped without an answer.".to_owned();
                 drop(state);
                 project(&updates_for_timer);
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             }
         };
         {
@@ -119,7 +119,7 @@ fn check_for_updates(updates: Updates) -> Result<(), String> {
             "muse: update check answered: {}",
             updates_for_timer.borrow().status
         );
-        gtk4::glib::ControlFlow::Break
+        glib::ControlFlow::Break
     });
     Ok(())
 }
@@ -173,11 +173,11 @@ fn install_update(updates: Updates) -> Result<(), String> {
             );
         });
         let updates_for_restart = updates.clone();
-        gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+        glib::timeout_add_local(ANSWER_POLL, move || {
             let answer = match done_rx.try_recv() {
                 Ok(answer) => answer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    return gtk4::glib::ControlFlow::Continue;
+                    return glib::ControlFlow::Continue;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let mut state = updates_for_restart.borrow_mut();
@@ -185,7 +185,7 @@ fn install_update(updates: Updates) -> Result<(), String> {
                     state.status = "Restart check stopped without an answer.".to_owned();
                     drop(state);
                     project(&updates_for_restart);
-                    return gtk4::glib::ControlFlow::Break;
+                    return glib::ControlFlow::Break;
                 }
             };
             match answer {
@@ -199,7 +199,7 @@ fn install_update(updates: Updates) -> Result<(), String> {
                     project(&updates_for_restart);
                 }
             }
-            gtk4::glib::ControlFlow::Break
+            glib::ControlFlow::Break
         });
         return Ok(());
     }
@@ -220,11 +220,11 @@ fn install_update(updates: Updates) -> Result<(), String> {
         let _ = done_tx.send(crate::update::download_staged(&info));
     });
     let updates_for_download = updates.clone();
-    gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
+    glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                return gtk4::glib::ControlFlow::Continue;
+                return glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let mut state = updates_for_download.borrow_mut();
@@ -232,7 +232,7 @@ fn install_update(updates: Updates) -> Result<(), String> {
                 state.status = "Update download stopped without an answer.".to_owned();
                 drop(state);
                 project(&updates_for_download);
-                return gtk4::glib::ControlFlow::Break;
+                return glib::ControlFlow::Break;
             }
         };
         {
@@ -252,7 +252,7 @@ fn install_update(updates: Updates) -> Result<(), String> {
             }
         }
         project(&updates_for_download);
-        gtk4::glib::ControlFlow::Break
+        glib::ControlFlow::Break
     });
     Ok(())
 }

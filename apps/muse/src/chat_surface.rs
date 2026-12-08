@@ -46,24 +46,12 @@ pub(crate) trait ChatSurface {
     /// The older-history button: its label and whether it takes a press.
     fn older_label(&self, text: &str, sensitive: bool);
 
-    /// The panel's headline: who this panel is about.
-    fn panel_name(&self, text: &str);
-
-    /// The panel's one line under the name, tinted when the account is
-    /// connected.
-    fn panel_status(&self, text: &str, connected: bool);
     /// Empty the model picker before it is refilled.
     fn model_reset(&self);
     /// Add one model id to the picker, in the account's order.
     fn model_add(&self, id: &str);
     /// Select a model in the picker.
     fn model_select(&self, id: Option<&str>);
-    /// Take one press of the picker: the id it now shows.
-    fn on_model_changed(&self, picked: std::rc::Rc<dyn Fn(String)>);
-    /// Whether the profile panel is standing open.
-    fn panel_shown(&self) -> bool;
-    /// Open or fold the profile panel.
-    fn show_panel(&self, shown: bool);
     /// Paint the whole transcript from its rows.
     fn render_rows(
         &self,
@@ -80,12 +68,6 @@ pub(crate) trait ChatSurface {
     fn rewrite_newest(&self, text: &str) -> bool;
     /// Show or drop the running-status row.
     fn pending(&self, showing: bool);
-    /// Put the keyboard in the transcript, or say it would not take it.
-    fn focus_transcript(&self) -> bool;
-    /// Put the keyboard in the composer's entry, or say it would not take it.
-    fn focus_input(&self) -> bool;
-    /// Paint the profile panel's scheduled tasks and today's activity.
-    fn render_panel(&self, snapshot: &muse_account::TasksSnapshot);
     /// Paint the profile panel's identity block.
     fn render_identity(&self, identity: Option<&muse_account::AccountIdentity>);
     /// Paint the pending approvals, one card per request.
@@ -115,10 +97,4 @@ pub(crate) trait ChatSurface {
     /// Move the transcript to the newest row once the layout has caught up
     /// with the rows just painted.
     fn defer_scroll_to_bottom(&self);
-    /// The transcript's scroll upper bound, so rows arriving above the
-    /// viewport can be paid for without moving the reader's place.
-    fn scroll_anchor(&self) -> f64;
-    /// Put the transcript back at `anchor`, shifted by however much grew above
-    /// it since the anchor was taken.
-    fn restore_scroll_anchor(&self, anchor: f64);
 }

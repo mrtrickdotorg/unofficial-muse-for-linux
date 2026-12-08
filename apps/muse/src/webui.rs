@@ -20,27 +20,24 @@
 //! worker thread and answers when that listing lands. A refresh that only
 //! re-read the cache would be a lie in the button's own label.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Receiver;
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use muse_account::{AccountClient, ArtifactSummary};
 
+#[cfg(test)]
 use crate::ANSWER_POLL;
 use crate::pages::{
     HeldChat, HeldFeed, HeldGoals, HeldIdeas, HeldLocalHost, HeldSearch, HeldSettings, HeldTasks,
     HeldThreads,
 };
 
-/// Whether a WebView can be constructed now: the staged helpers the probe
-/// says load, or the system's own outside the bundle (see
-/// `widget::widget_available`).
-pub(crate) fn available() -> bool {
-    crate::widget::widget_available()
-}
-
 /// The document: the built React bundle with this page's boot payload in it.
 /// Inlined rather than fetched so the page renders in one load with no local
 /// server and no custom URI scheme to audit.
+#[cfg(test)]
 fn document(boot: &serde_json::Value) -> String {
     // A title containing `</script>` must not be able to close the data
     // block; JSON's own escape preserves the string's meaning.
@@ -48,6 +45,7 @@ fn document(boot: &serde_json::Value) -> String {
     include_str!("../ui/built/app.html").replace("/*__BOOT__*/", &payload)
 }
 
+#[cfg(test)]
 fn library_document(artifacts: &[ArtifactSummary], total: u64) -> String {
     document(&serde_json::json!({
         "page": "library",
@@ -56,6 +54,7 @@ fn library_document(artifacts: &[ArtifactSummary], total: u64) -> String {
     }))
 }
 
+#[cfg(test)]
 fn goals_document(held: &HeldGoals) -> String {
     document(&serde_json::json!({
         "page": "goals",
@@ -79,6 +78,7 @@ fn tasks_payload(held: &HeldTasks) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn tasks_document(held: &HeldTasks) -> String {
     let mut boot = tasks_payload(held);
     boot["page"] = serde_json::json!("tasks");
@@ -101,6 +101,7 @@ fn ideas_payload(held: &HeldIdeas) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn ideas_document(held: &HeldIdeas) -> String {
     let mut boot = ideas_payload(held);
     boot["page"] = serde_json::json!("ideas");
@@ -126,6 +127,7 @@ fn threads_payload(held: &HeldThreads) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn threads_document(held: &HeldThreads) -> String {
     let mut boot = threads_payload(held);
     boot["page"] = serde_json::json!("threads");
@@ -151,6 +153,7 @@ fn feed_payload(held: &HeldFeed) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn feed_document(held: &HeldFeed) -> String {
     let mut boot = feed_payload(held);
     boot["page"] = serde_json::json!("feed");
@@ -278,6 +281,7 @@ fn search_payload(held: &HeldSearch) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn search_document(held: &HeldSearch) -> String {
     let mut boot = search_payload(held);
     boot["page"] = serde_json::json!("search");
@@ -390,12 +394,6 @@ fn activity_reply(held: &crate::pages::HeldActivity) -> serde_json::Value {
     reply
 }
 
-fn memory_document(held: &crate::pages::HeldMemory) -> String {
-    let mut boot = memory_payload(held);
-    boot["page"] = serde_json::json!("memory");
-    document(&boot)
-}
-
 fn memory_reply(held: &crate::pages::HeldMemory) -> serde_json::Value {
     let mut reply = memory_payload(held);
     reply["ok"] = serde_json::json!(true);
@@ -426,12 +424,6 @@ fn calendar_payload(held: &crate::connectors::HeldCalendar) -> serde_json::Value
         "addError": held.add_error,
         "sentence": crate::connectors::calendar_sentence(held),
     })
-}
-
-fn calendar_document(held: &crate::connectors::HeldCalendar) -> String {
-    let mut boot = calendar_payload(held);
-    boot["page"] = serde_json::json!("calendar");
-    document(&boot)
 }
 
 fn calendar_reply(held: &crate::connectors::HeldCalendar) -> serde_json::Value {
@@ -492,11 +484,6 @@ fn contacts_payload(held: &crate::connectors::HeldContacts) -> serde_json::Value
         "detailSentence": crate::connectors::contact_detail_sentence(held),
     })
 }
-fn contacts_document(held: &crate::connectors::HeldContacts) -> String {
-    let mut boot = contacts_payload(held);
-    boot["page"] = serde_json::json!("contacts");
-    document(&boot)
-}
 fn contacts_reply(held: &crate::connectors::HeldContacts) -> serde_json::Value {
     let mut reply = contacts_payload(held);
     reply["ok"] = serde_json::json!(true);
@@ -520,20 +507,10 @@ fn notes_payload(held: &crate::connectors::HeldNotes) -> serde_json::Value {
         "detailSentence": crate::connectors::note_detail_sentence(held),
     })
 }
-fn notes_document(held: &crate::connectors::HeldNotes) -> String {
-    let mut boot = notes_payload(held);
-    boot["page"] = serde_json::json!("notes");
-    document(&boot)
-}
 fn notes_reply(held: &crate::connectors::HeldNotes) -> serde_json::Value {
     let mut reply = notes_payload(held);
     reply["ok"] = serde_json::json!(true);
     reply
-}
-fn mail_document(held: &crate::connectors::HeldMail) -> String {
-    let mut boot = mail_payload(held);
-    boot["page"] = serde_json::json!("mail");
-    document(&boot)
 }
 
 fn mail_reply(held: &crate::connectors::HeldMail) -> serde_json::Value {
@@ -548,6 +525,7 @@ fn localhost_payload(held: &HeldLocalHost) -> serde_json::Value {
     serde_json::to_value(held).expect("muse webui: the local host payload always serializes")
 }
 
+#[cfg(test)]
 fn localhost_document(held: &HeldLocalHost) -> String {
     let mut boot = localhost_payload(held);
     boot["page"] = serde_json::json!("localhost");
@@ -557,10 +535,6 @@ fn localhost_document(held: &HeldLocalHost) -> String {
 fn signin_payload() -> serde_json::Value {
     serde_json::to_value(crate::pages::signin_snapshot())
         .expect("muse webui: the sign-in payload always serializes")
-}
-
-fn signin_document() -> String {
-    document(&signin_boot())
 }
 
 /// The sign-in page's boot payload, named: the switch line the window paints
@@ -580,12 +554,6 @@ fn signin_reply() -> serde_json::Value {
 fn first_run_payload() -> serde_json::Value {
     serde_json::to_value(crate::pages::first_run_snapshot())
         .expect("muse webui: the first-run payload always serializes")
-}
-
-fn first_run_document() -> String {
-    let mut boot = first_run_payload();
-    boot["page"] = serde_json::json!("firstrun");
-    document(&boot)
 }
 
 fn first_run_reply() -> serde_json::Value {
@@ -637,6 +605,7 @@ pub(crate) fn shell_boot(routes: Option<&WebRoutes>) -> serde_json::Value {
     boot
 }
 
+#[cfg(test)]
 pub(crate) fn shell_document(routes: Option<&WebRoutes>) -> String {
     document(&shell_boot(routes))
 }
@@ -654,6 +623,7 @@ fn settings_payload(held: &HeldSettings) -> serde_json::Value {
     serde_json::to_value(held).expect("muse webui: the settings payload always serializes")
 }
 
+#[cfg(test)]
 fn settings_document(held: &HeldSettings) -> String {
     let mut boot = settings_payload(held);
     boot["page"] = serde_json::json!("settings");
@@ -697,6 +667,7 @@ fn chat_payload(held: &HeldChat) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 fn chat_document(held: &HeldChat) -> String {
     let mut boot = chat_payload(held);
     boot["page"] = serde_json::json!("chat");
@@ -1630,13 +1601,6 @@ pub(crate) fn mark_start() {
     let _ = PROCESS_START.set(Instant::now());
 }
 
-fn since_start_ms() -> u128 {
-    PROCESS_START
-        .get()
-        .map(|start| start.elapsed().as_millis())
-        .unwrap_or(0)
-}
-
 /// Whether a command earns a line in the launch log. The Chat page re-asks
 /// for its cached transcript on a timer, so a mirror window left open would
 /// otherwise fill the log with the same line thousands of times; each cache
@@ -1645,6 +1609,7 @@ fn since_start_ms() -> u128 {
 /// rare. The cache/wire split is the command's own suffix, the same one the
 /// page's contract uses: `.refresh`, `.run`, `.send` and `.stop` go out, the
 /// rest are answered from held rows.
+#[cfg(test)]
 pub(crate) fn should_log_command(
     command: &str,
     named: &mut std::collections::HashSet<String>,
@@ -3691,7 +3656,7 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
             Ok(exported) => {
                 // The preview is the app's own window, drawn on the same main
                 // loop this reply already runs on.
-                crate::pages_preview::space_preview_window(&name, &exported, None);
+                let opened = crate::pages_preview::space_preview_window(&name, &exported);
                 eprintln!(
                     "muse webui: {command} opened {name} ({} bytes, truncated={}) after {}ms",
                     exported.size,
@@ -3700,7 +3665,7 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 );
                 serde_json::json!({
                     "ok": true,
-                    "opened": true,
+                    "opened": opened,
                     "title": name,
                     "format": exported.format,
                     "size": exported.size,
@@ -3982,148 +3947,45 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
     }
 }
 
-/// Hand one answer back to the page's promise.
-fn send_reply(view: &webkit6::WebView, id: &serde_json::Value, reply: &serde_json::Value) {
-    use webkit6::prelude::WebViewExt;
-    let script = format!("window.museReply({id}, {reply});");
-    view.evaluate_javascript(&script, None, None, gtk4::gio::Cancellable::NONE, |_| {});
-}
-
-/// Wait for a worker's answer on the main loop: one timed look every
-/// [`ANSWER_POLL`], never an idle spin, so a 27 s listing costs a handful of
-/// wakeups instead of a core.
-fn await_answer(
-    view: webkit6::WebView,
-    id: serde_json::Value,
-    receiver: Receiver<Fetched>,
-    command: String,
-    started: Instant,
-) {
-    let _ = gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
-        let fetched = match receiver.try_recv() {
-            Ok(fetched) => fetched,
-            Err(TryRecvError::Empty) => return gtk4::glib::ControlFlow::Continue,
-            Err(TryRecvError::Disconnected) => return gtk4::glib::ControlFlow::Break,
-        };
-        let reply = reply_for(fetched, &command, started);
-        send_reply(&view, &id, &reply);
-        gtk4::glib::ControlFlow::Break
-    });
-}
-
-thread_local! {
-    /// The windows a page has open, if any: a native paint nudges every one of
-    /// them by name. A list, not one entry, because a page can be opened twice
-    /// and the older window must not go stale. Weak, so a window the reader
-    /// closed simply stops upgrading and is dropped on the next nudge.
-    static OPEN_WINDOWS: std::cell::RefCell<
-        std::collections::HashMap<&'static str, Vec<gtk4::glib::WeakRef<webkit6::WebView>>>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-fn track_window(page: &'static str, view: &webkit6::WebView) {
-    use webkit6::prelude::*;
-    let weak = view.downgrade();
-    OPEN_WINDOWS.with(|windows| {
-        windows.borrow_mut().entry(page).or_default().push(weak);
-    });
-}
-
-/// Tell every open window for `page` that a native paint changed what it
-/// shows. The page re-asks its own snapshot; nothing is pushed as data, so the
-/// cache the paint wrote stays the only source of truth. Windows the reader
-/// closed are pruned here, so the list cannot grow without bound.
-pub(crate) fn nudge_page(page: &'static str, hook: &str) {
-    OPEN_WINDOWS.with(|windows| {
-        let mut windows = windows.borrow_mut();
-        let Some(views) = windows.get_mut(page) else {
-            return;
-        };
-        views.retain(|weak| {
-            let Some(view) = weak.upgrade() else {
-                return false;
-            };
-            use webkit6::prelude::*;
-            let script = format!("window.{hook} && window.{hook}();");
-            view.evaluate_javascript(&script, None, None, gtk4::gio::Cancellable::NONE, |_| {});
-            true
-        });
-    });
-}
-
-/// Close every open window for `page`. The first-run step is one window's whole
-/// life: when the app's setup returns, the window that showed it goes, the way
-/// the modal did.
-pub(crate) fn close_page_window(page: &'static str) {
-    let open = OPEN_WINDOWS.with(|windows| windows.borrow_mut().remove(page).unwrap_or_default());
-    for weak in open {
-        let Some(view) = weak.upgrade() else {
-            continue;
-        };
-        if let Some(root) = gtk4::prelude::WidgetExt::root(&view)
-            && let Ok(window) = gtk4::prelude::Cast::downcast::<gtk4::Window>(root)
-        {
-            gtk4::prelude::GtkWindowExt::close(&window);
-        }
-    }
-}
-
 /// The updater's answer changed: an open Settings page should re-ask, since a
 /// check it pressed lands after that press answered, and a check the native
 /// card pressed lands without the page knowing. Same hook the policy read uses:
 /// the page reads its own snapshot again instead of being handed data.
 pub(crate) fn settings_updates_changed() {
-    nudge_page("settings", "museUpdatesReady");
-    // The shell runs every page in one window, so its Settings card is not one
-    // of `nudge_page`'s: the nudge rides the pipe, and the window calls the
-    // same hook by name. Without this the card a press started stays on its
-    // busy step, because the answer lands after the press's own read.
     crate::web_shell::page_changed("settings");
 }
 
 /// The policy projection changed: an open Settings window should re-ask, since
 /// the chat panel's read lands after that window opened.
 pub(crate) fn settings_policy_changed() {
-    nudge_page("settings", "musePolicyReady");
-    // Same reason as the updater's nudge: the shell's Settings page is the
-    // window's document, not a page window the app can evaluate into.
     crate::web_shell::page_changed("settings");
 }
 
-/// The voice inventory landed, so the Settings page's voice section can paint
-/// what it holds. The shell gets the same nudge through its pipe.
-/// The activity log landed, so the shell's Activity page can paint it.
 /// A feed unit's detail landed.
 pub(crate) fn feed_unit_changed() {
-    nudge_page("feed", "museFeedUnitReady");
     crate::web_shell::page_changed("feed");
 }
 
 /// A feed search landed.
 pub(crate) fn feed_search_changed() {
-    nudge_page("feed", "museFeedSearchReady");
     crate::web_shell::page_changed("feed");
 }
 
 /// The connector catalog landed, so the shell's Connectors page can paint it.
 pub(crate) fn connectors_changed() {
-    nudge_page("connectors", "museConnectorsReady");
     crate::web_shell::page_changed("connectors");
 }
 
 /// One connector's detail landed.
 pub(crate) fn connector_detail_changed() {
-    nudge_page("connectors", "museConnectorDetailReady");
     crate::web_shell::page_changed("connectors");
 }
 
 pub(crate) fn activity_changed() {
-    nudge_page("activity", "museActivityReady");
     crate::web_shell::page_changed("activity");
 }
 
 pub(crate) fn settings_voices_changed() {
-    nudge_page("settings", "museVoicesReady");
     crate::web_shell::page_changed("settings");
 }
 
@@ -4132,485 +3994,7 @@ pub(crate) fn settings_voices_changed() {
 /// snapshot. Nothing is pushed as data, so the held cache stays the only
 /// source, and a page that was showing "not read yet" stops saying it.
 pub(crate) fn upcoming_changed() {
-    nudge_page("upcoming", "museUpcomingReady");
-    // The shell runs every page in one window, so its nudge rides the pipe
-    // rather than `nudge_page`: the window calls the same hook, by name.
     crate::web_shell::page_changed("upcoming");
-}
-
-/// Open one page in its own window on the rows the native page last read.
-/// Returns false when this build cannot render a WebView.
-fn open_window(
-    page: Option<&'static str>,
-    title: &str,
-    document: String,
-    client: Option<AccountClient>,
-    probe: &'static str,
-) -> bool {
-    open_window_with(page, title, document, client, probe, None)
-}
-
-/// The same window, with a page's route back into the app for its one
-/// mutating command. Only Chat passes one.
-fn open_window_with(
-    page: Option<&'static str>,
-    title: &str,
-    document: String,
-    client: Option<AccountClient>,
-    probe: &'static str,
-    routes: Option<WebRoutes>,
-) -> bool {
-    if !available() {
-        return false;
-    }
-    use webkit6::prelude::*;
-    use webkit6::{NavigationPolicyDecision, PolicyDecisionType};
-
-    // Registered before the view exists, so the handler is in place when the
-    // document's first script runs.
-    let manager = webkit6::UserContentManager::new();
-    if !manager.register_script_message_handler("muse", None) {
-        eprintln!("muse webui: the command channel could not be registered");
-        return false;
-    }
-    let view = webkit6::WebView::builder()
-        .user_content_manager(&manager)
-        .build();
-    if let Some(page) = page {
-        track_window(page, &view);
-    }
-    if let Some(settings) = WebViewExt::settings(&view) {
-        settings.set_enable_javascript(true);
-        settings.set_enable_developer_extras(false);
-        // The whole daily surface is these webviews, so they render
-        // accelerated by default -- software compositing is what makes
-        // switching chats and reading replies feel heavy, and this is the
-        // setting that fixes it. `MUSE_SOFTWARE_UI=1` restores the
-        // software path for a seat with no working GL (an Xvfb check, a VM,
-        // a broken driver), where an accelerated view can stay blank.
-        let software = std::env::var_os("MUSE_SOFTWARE_UI").is_some_and(|v| v != "0");
-        settings.set_hardware_acceleration_policy(if software {
-            webkit6::HardwareAccelerationPolicy::Never
-        } else {
-            webkit6::HardwareAccelerationPolicy::Always
-        });
-    }
-
-    // Commands: parse, answer, hand the answer back on this same main loop.
-    // Only the wire read leaves the loop, and it comes back through the timed
-    // poll below, so no lock or widget is touched off the main thread.
-    let reply_view = view.clone();
-    // The probe's clock: how long the window took to render, and how long its
-    // first command waited. Same numbers the Tauri window logs, so the two are
-    // comparable rather than argued about.
-    let probing = std::env::var_os("MUSE_PROBE").is_some();
-    let first_command = std::rc::Rc::new(std::cell::Cell::new(true));
-    let log_title = title.to_owned();
-    // Named commands so far, per window: see `should_log_command`.
-    let named: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
-    manager.connect_script_message_received(None, move |_, value| {
-        let raw = value.to_str().to_string();
-        let handling = Instant::now();
-        let (id, answer, command) = handle_command_with(&raw, client.clone(), routes.as_ref());
-        if probing && first_command.replace(false) {
-            eprintln!(
-                "muse webui: {} first command {command} at {}ms",
-                log_title,
-                since_start_ms()
-            );
-        }
-        if should_log_command(&command, &mut named.borrow_mut()) {
-            eprintln!("muse webui: command {command}");
-        }
-        if probing && matches!(answer, Answer::Now(_)) {
-            eprintln!(
-                "muse webui: {} answered {command} in {}us",
-                log_title,
-                handling.elapsed().as_micros()
-            );
-        }
-        match answer {
-            Answer::Now(reply) => send_reply(&reply_view, &id, &reply),
-            Answer::Later(receiver) => {
-                await_answer(reply_view.clone(), id, receiver, command, Instant::now())
-            }
-        }
-    });
-
-    // The same navigation lock the feed frames use: a toolbar or link cannot
-    // turn this window into a browser. http(s) opens in the reader's own
-    // browser on a user gesture; everything else is ignored, and the page
-    // itself is not a navigation.
-    view.connect_decide_policy(|_, decision, kind| {
-        if kind != PolicyDecisionType::NavigationAction {
-            return false;
-        }
-        let Some(navigation) = decision.downcast_ref::<NavigationPolicyDecision>() else {
-            return false;
-        };
-        let attempted = navigation.navigation_action().and_then(|mut action| {
-            let gesture = action.is_user_gesture();
-            action
-                .request()
-                .map(|request| (request.uri().unwrap_or_default(), gesture))
-        });
-        if let Some((uri, gesture)) = attempted {
-            if uri == "about:blank" {
-                return false;
-            }
-            if gesture && (uri.starts_with("https://") || uri.starts_with("http://")) {
-                let _ = gtk4::gio::AppInfo::launch_default_for_uri(
-                    &uri,
-                    None::<&gtk4::gio::AppLaunchContext>,
-                );
-            }
-            decision.ignore();
-            return true;
-        }
-        false
-    });
-
-    // Proof that the document rendered, independent of pixels, and that the
-    // channel answered: the rows the page built and holds, and any script
-    // error. Read after a beat so the React effects and the first command
-    // round trip have finished.
-    //
-    // The probe must be a plain expression with a synchronous value.
-    // `evaluate_javascript` does NOT await a returned promise: it answers
-    // `Err("Unsupported result type")`, which the `if let Ok` below drops
-    // silently, so a promise-shaped probe looks exactly like a probe that never
-    // ran. For anything that needs a delay -- typing, clicking, waiting for a
-    // reply -- evaluate in steps on separate `timeout_add_local_once` ticks
-    // and keep each script synchronous. A probe written the async way cost a
-    // debugging cycle while proving the composer's send.
-    let loaded_title = title.to_owned();
-    view.connect_load_changed(move |view, event| {
-        if event != webkit6::LoadEvent::Finished {
-            return;
-        }
-        if probing {
-            eprintln!(
-                "muse webui: {} document loaded at {}ms",
-                loaded_title,
-                since_start_ms()
-            );
-        }
-        let probe_view = view.clone();
-        gtk4::glib::timeout_add_local_once(Duration::from_millis(700), move || {
-            probe_view.evaluate_javascript(
-                probe,
-                None,
-                None,
-                gtk4::gio::Cancellable::NONE,
-                |result| {
-                    if let Ok(value) = result {
-                        eprintln!("muse webui: {}", value.to_string().trim_matches('"'));
-                    }
-                },
-            );
-        });
-    });
-
-    let window = gtk4::Window::builder()
-        .title(title)
-        .default_width(1040)
-        .default_height(760)
-        .build();
-    window.set_child(Some(&view));
-    view.load_html(&document, Some("about:blank"));
-    window.present();
-    true
-}
-
-const LIBRARY_PROBE: &str = "JSON.stringify({cards: document.querySelectorAll('.card').length, \
-     rows: (window.__MUSE_ROWS__ || 0), \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.artifacts || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-const GOALS_PROBE: &str = "JSON.stringify({rows: (window.__MUSE_ROWS__ || 0), \
-     cards: document.querySelectorAll('.goal').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.goals || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-const TASKS_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.task').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.schedules || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-const IDEAS_PROBE: &str = "JSON.stringify({cards: document.querySelectorAll('.idea').length, \
-     rows: (window.__MUSE_ROWS__ || 0), \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.ideas || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-const THREADS_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.thread').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.threads || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-/// Open the Library page in its own window, on the rows the native page last
-/// read.
-pub(crate) fn open_library_window(
-    artifacts: Vec<ArtifactSummary>,
-    total: u64,
-    client: Option<AccountClient>,
-) -> bool {
-    open_window(
-        None,
-        "Library · web view",
-        library_document(&artifacts, total),
-        client,
-        LIBRARY_PROBE,
-    )
-}
-
-/// Open the Goals page in its own window, on the roster and Tracking rows the
-/// native page last read.
-pub(crate) fn open_goals_window(held: HeldGoals, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Goals · web view",
-        goals_document(&held),
-        client,
-        GOALS_PROBE,
-    )
-}
-
-/// Open the Tasks page in its own window, on the schedules, runs and local
-/// reminders the native page last read.
-pub(crate) fn open_tasks_window(held: HeldTasks, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Tasks · web view",
-        tasks_document(&held),
-        client,
-        TASKS_PROBE,
-    )
-}
-
-/// Open the Ideas page in its own window, on the roster the native page last
-/// read.
-pub(crate) fn open_ideas_window(held: HeldIdeas, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Ideas · web view",
-        ideas_document(&held),
-        client,
-        IDEAS_PROBE,
-    )
-}
-
-/// Open the Threads page in its own window, on the rows the native page last
-/// painted.
-pub(crate) fn open_threads_window(held: HeldThreads, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Threads · web view",
-        threads_document(&held),
-        client,
-        THREADS_PROBE,
-    )
-}
-
-const FEED_PROBE: &str = "JSON.stringify({cards: document.querySelectorAll('.feed-card').length, \
-     graphics: document.querySelectorAll('.feed-graphic').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.cards || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-/// Open the Feed page in its own window, on the cards the native page last
-/// painted.
-pub(crate) fn open_feed_window(held: HeldFeed, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Feed · web view",
-        feed_document(&held),
-        client,
-        FEED_PROBE,
-    )
-}
-
-const LOCALHOST_PROBE: &str = "JSON.stringify({grants: document.querySelectorAll('.grant-row').length, \
-                                    cards: document.querySelectorAll('.approval-card').length, \
-                                    log: document.querySelectorAll('.log-line').length, \
-                                    phase: ((document.querySelector('.host-phase') || {}).textContent || '').trim(), \
-                                    device: ((document.querySelector('.host-device') || {}).textContent || '').trim().slice(0, 20)})";
-
-const SHELL_PROBE: &str = "JSON.stringify({rail: document.querySelectorAll('.shell-rail-page').length, \
-     drawer: document.querySelectorAll('.shell-drawer-page').length, \
-     current: ((document.querySelector('.shell-drawer-page.current') || {}).textContent || '').trim(), \
-     title: ((document.querySelector('.shell-main .title') || {}).textContent || '').trim()})";
-
-/// Probes for the three surfaces: each reads a plain synchronous expression, so
-/// the value is the page's own render and not a promise the view cannot await.
-const SIGNIN_PROBE: &str = "JSON.stringify({fields: document.querySelectorAll('.signin-page input').length, \
-     buttons: document.querySelectorAll('.signin-page .inline-button').length})";
-const FIRST_RUN_PROBE: &str =
-    "JSON.stringify({head: (document.querySelector('.firstrun-head') || {}).textContent || ''})";
-const SETTINGS_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.policy-row').length, \
-                                 linked: (document.querySelector('.linked') ? true : false), \
-                                 policy: (document.querySelector('.policy-loaded') ? true : false), \
-                                 status: ((document.querySelector('.updates-status') || {}).textContent || '').slice(0, 40)})";
-
-const SEARCH_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.search-row').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.rows || []).length, \
-     query: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.query) || '', \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-const CHAT_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.chat-row').length, \
-     boot: (window.__MUSE_BOOT__ && window.__MUSE_BOOT__.rows || []).length, \
-     err: window.__MUSE_ERR__ || '', \
-     text: document.body ? document.body.innerText.slice(0, 40) : 'no body'})";
-
-/// Open the Chat surface in its own window, on the rows the native transcript
-/// last built. The page follows `chat.snapshot`, so it keeps up with the
-/// app's own reads and with a reply that grows while it arrives.
-pub(crate) fn open_chat_window(
-    held: HeldChat,
-    client: Option<AccountClient>,
-    routes: WebRoutes,
-) -> bool {
-    open_window_with(
-        None,
-        "Chat · web view",
-        chat_document(&held),
-        client,
-        CHAT_PROBE,
-        Some(routes),
-    )
-}
-
-/// The probe a memory window reports: how many hits rendered, so a launch can
-/// say whether the page painted anything at all.
-const MEMORY_PROBE: &str =
-    "JSON.stringify({rows: document.querySelectorAll('.memory-row').length})";
-
-/// Open the Memory page in its own window, on the query, hits and passage the
-/// native side last read.
-pub(crate) fn open_memory_window(
-    held: crate::pages::HeldMemory,
-    client: Option<AccountClient>,
-) -> bool {
-    open_window(
-        None,
-        "Memory \u{00b7} web view",
-        memory_document(&held),
-        client,
-        MEMORY_PROBE,
-    )
-}
-
-/// What a calendar window reports: the rows it painted and the sentence, so a
-/// launch can say whether the page rendered at all.
-const CALENDAR_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.calendar-row').length, \
-     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
-
-/// The mail window's probe, the same shape.
-const MAIL_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.mail-row').length, \
-     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
-
-/// Open the Calendar page in its own window, on the sheet, agenda and staged
-/// draft the native side last held. No account client: the connector's own
-/// credentials are what the page's presses use.
-pub(crate) fn open_calendar_window(held: crate::connectors::HeldCalendar) -> bool {
-    open_window(
-        None,
-        "Calendar · web view",
-        calendar_document(&held),
-        None,
-        CALENDAR_PROBE,
-    )
-}
-
-/// What a contacts window reports: the rows it painted and the sentence.
-const CONTACTS_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.contact-row').length, \
-     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
-
-/// Open the Contacts page in its own window, on the sheet, books and rows the
-/// native side last held. No account client: the connector's own credentials
-/// are what the page's presses use.
-pub(crate) fn open_contacts_window(held: crate::connectors::HeldContacts) -> bool {
-    open_window(
-        None,
-        "Contacts · web view",
-        contacts_document(&held),
-        None,
-        CONTACTS_PROBE,
-    )
-}
-
-/// What a notes window reports: the rows it painted and the sentence.
-const NOTES_PROBE: &str = "JSON.stringify({rows: document.querySelectorAll('.note-row').length, \
-     status: ((document.querySelector('.connector-status') || {}).textContent || '').slice(0, 80)})";
-
-/// Open the Notes page in its own window, on the rows and note the native
-/// side last held. Notes are a local file, so the window reads and writes the
-/// same store the native page does, with no credential at all.
-pub(crate) fn open_notes_window(held: crate::connectors::HeldNotes) -> bool {
-    open_window(
-        None,
-        "Notes · web view",
-        notes_document(&held),
-        None,
-        NOTES_PROBE,
-    )
-}
-
-/// Open the Mail page in its own window, the same way.
-pub(crate) fn open_mail_window(held: crate::connectors::HeldMail) -> bool {
-    open_window(
-        None,
-        "Mail · web view",
-        mail_document(&held),
-        None,
-        MAIL_PROBE,
-    )
-}
-
-/// Open the Search page in its own window, on the query and rows the native
-/// search last painted.
-pub(crate) fn open_search_window(held: HeldSearch, client: Option<AccountClient>) -> bool {
-    open_window(
-        None,
-        "Search · web view",
-        search_document(&held),
-        client,
-        SEARCH_PROBE,
-    )
-}
-
-/// Open the Settings page in its own window, on the link, updater answer and
-/// policy the native side holds. No client: this page reads nothing over the
-/// wire, and the presses that would stay in the app's own controllers.
-/// Open the web shell: the rail, the page list and every page in one window.
-/// Each page asks its own snapshot there, so the shell's own payload is only
-/// the list.
-pub(crate) fn open_shell_window(routes: Option<WebRoutes>) -> bool {
-    open_window_with(
-        None,
-        "Muse · web shell",
-        shell_document(routes.as_ref()),
-        None,
-        SHELL_PROBE,
-        routes,
-    )
-}
-
-/// The sign-in surface in its own window: the same form the app builds, on the
-/// app's own defaults and rules.
-pub(crate) fn open_signin_window(routes: Option<WebRoutes>) -> bool {
-    open_window_with(
-        Some("signin"),
-        "Sign in · web view",
-        signin_document(),
-        None,
-        SIGNIN_PROBE,
-        routes,
-    )
 }
 
 /// The routes a non-chat surface gets: its own presses, and a refusal by name
@@ -4656,42 +4040,6 @@ pub(crate) fn signin_surface(press: WebSigninPress) -> WebRoutes {
             Err("This window is the sign-in surface; it cannot sign out.".to_owned())
         }),
     }
-}
-
-/// The first-run step in its own window: two lines and a spinner, nothing to
-/// press.
-pub(crate) fn open_first_run_window() -> bool {
-    open_window(
-        Some("firstrun"),
-        "Muse · first run",
-        first_run_document(),
-        None,
-        FIRST_RUN_PROBE,
-    )
-}
-
-pub(crate) fn open_settings_window(held: HeldSettings, routes: Option<WebRoutes>) -> bool {
-    open_window_with(
-        Some("settings"),
-        "Settings · web view",
-        settings_document(&held),
-        None,
-        SETTINGS_PROBE,
-        routes,
-    )
-}
-
-/// Open the Local host page in its own window. No client: the host's state is
-/// held natively and the page reads none of it over the wire.
-pub(crate) fn open_localhost_window(held: HeldLocalHost, routes: Option<WebRoutes>) -> bool {
-    open_window_with(
-        None,
-        "Local host · web view",
-        localhost_document(&held),
-        None,
-        LOCALHOST_PROBE,
-        routes,
-    )
 }
 
 /// Every route the Chat window has, stubbed: a test binds only the ones it is

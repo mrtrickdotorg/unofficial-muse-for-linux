@@ -45,13 +45,10 @@ pub fn fetch_hero_cached(url: &str) -> Option<PathBuf> {
     target.is_file().then_some(target)
 }
 
-/// How many hero downloads one feed fill chases: the first screenful.
-/// The rest read text-only so a long roster never holds the paint.
-pub const HERO_LANES: usize = 8;
-
 /// Download heroes for the given (row index, URL) pairs. Order is
 /// preserved and a failed download is `None`, never an error -- the
 /// card renders text-only instead of failing the row.
+#[cfg(test)]
 pub fn fetch_heroes(requests: Vec<(usize, String)>) -> Vec<(usize, Option<PathBuf>)> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = requests

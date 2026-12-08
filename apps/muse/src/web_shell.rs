@@ -197,9 +197,9 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
                 eprintln!("muse: shell window signaled ready");
                 continue;
             }
-            gtk4::glib::MainContext::default().invoke(move || serve(&request));
+            glib::MainContext::default().invoke(move || serve(&request));
         }
-        gtk4::glib::MainContext::default().invoke(window_gone);
+        glib::MainContext::default().invoke(window_gone);
     });
     true
 }
@@ -328,7 +328,7 @@ fn serve(raw: &str) {
             write(&serde_json::json!({ "id": id, "reply": reply }));
         }
         Answer::Later(pending) => {
-            gtk4::glib::timeout_add_local(ANSWER_POLL, move || match pending.try_recv() {
+            glib::timeout_add_local(ANSWER_POLL, move || match pending.try_recv() {
                 Ok(fetched) => {
                     let reply = reply_for(fetched, &command, started);
                     eprintln!(
@@ -336,15 +336,15 @@ fn serve(raw: &str) {
                         started.elapsed().as_millis()
                     );
                     write(&serde_json::json!({ "id": id.clone(), "reply": reply }));
-                    gtk4::glib::ControlFlow::Break
+                    glib::ControlFlow::Break
                 }
-                Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
                 Err(TryRecvError::Disconnected) => {
                     write(&serde_json::json!({
                         "id": id.clone(),
                         "reply": { "ok": false, "error": "the app's read died" }
                     }));
-                    gtk4::glib::ControlFlow::Break
+                    glib::ControlFlow::Break
                 }
             });
         }

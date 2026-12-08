@@ -5,41 +5,10 @@
 //! pages read through the command layer. `pages` re-exports these names while
 //! the renderer is deleted around them.
 
-use crate::app::Chat;
-use std::rc::Rc;
-
-use crate::pages::{
-    ACTIVITY_STORE, CONNECTOR_DETAIL, CONNECTOR_DISCONNECT_ARMED, CONNECTOR_STORE,
-    CONNECTOR_WRITES, CUSTOM_DELETE_ARMED, FEED_SEARCH_STORE, QUICK_SENDS,
-};
+use crate::pages::{ACTIVITY_STORE, CONNECTOR_DETAIL, CONNECTOR_STORE, FEED_SEARCH_STORE};
 use std::time::Instant;
 
-use muse_account::{ArtifactSummary, ListingItem, Schedule, ServiceListing, TaskRun};
-
-/// The rail glyph for a page, if it has one: the bundled SVG name
-/// backing the web-shaped menu. The book stands for Feed, the check
-/// for Goals, shapes for Library — the web's glyphs land on the
-/// sections they open. The rest live in the sidebar list only.
-pub fn rail_glyph(page: &str) -> Option<&'static str> {
-    match page {
-        "chat" => Some("chat"),
-        "search" => Some("search"),
-        "feed" => Some("library"),
-        "browser" => Some("shapes"),
-        "computer" => Some("monitor"),
-        "ideas" => Some("ideas"),
-        "goals" => Some("tasks"),
-        "library" => Some("shapes"),
-        "memory" => Some("library"),
-        "activity" => Some("monitor"),
-        "connectors" => Some("shapes"),
-        "calendar" => Some("tasks"),
-        "mail" => Some("library"),
-        "contacts" => Some("library"),
-        "notes" => Some("library"),
-        _ => None,
-    }
-}
+use muse_account::{ListingItem, Schedule, TaskRun};
 
 /// Page names in sidebar order.
 pub const PAGES: &[&str] = &[
@@ -186,39 +155,6 @@ pub(crate) fn shell_pages() -> Vec<ShellPage> {
         .collect()
 }
 
-/// Whether showing a page needs a sidebar selection change. Selecting
-/// the already-selected row re-fires row_selected, whose handler calls
-/// straight back into show(): an unconditional select recurses until
-/// the stack overflows.
-pub fn needs_select(selected: Option<i32>, target: usize) -> bool {
-    selected != Some(target as i32)
-}
-
-/// Whether a rail press folds the page drawer away instead of
-/// navigating: pressing the icon of the page already on screen while
-/// the drawer is open closes the drawer, the way muse.ai's rail does.
-pub fn rail_closes(current: Option<&str>, page: &str, drawer_open: bool) -> bool {
-    drawer_open && current == Some(page)
-}
-
-/// Record one Quick Chat hand-off to the app's own send path.
-pub(crate) fn record_quick_send(text: &str) {
-    QUICK_SENDS.with(|sends| {
-        let mut sends = sends.borrow_mut();
-        if sends.len() >= 16 {
-            sends.remove(0);
-        }
-        sends.push(text.chars().take(200).collect());
-    });
-}
-
-/// Take every message Quick Chat has sent since the last read. Test-only:
-/// the surface itself never needs the record back.
-#[cfg(test)]
-pub(crate) fn take_quick_sends() -> Vec<String> {
-    QUICK_SENDS.with(|sends| std::mem::take(&mut *sends.borrow_mut()))
-}
-
 /// One-line schedule label: title plus state, never the raw id.
 pub fn schedule_label(schedule: &Schedule) -> String {
     if schedule.enabled {
@@ -316,85 +252,9 @@ pub(crate) fn approval_countdown(deadline: Instant) -> String {
     }
 }
 
-/// One idea row's group: the collection it belongs to, read off the
-/// service's category first, then kind, then kicker. `None` means the
-/// service named none and the row stands ungrouped.
-pub fn idea_group(item: &ListingItem) -> Option<&str> {
-    [&item.category, &item.kind, &item.kicker]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .find(|text| !text.is_empty())
-}
+thread_local! {}
 
-/// One idea row's second block: the body's first lines joined to a
-/// glance, capped at three lines and 240 chars. Pure, so the
-/// truncation is unit-tested.
-pub fn idea_snippet(body: Option<&str>) -> String {
-    const LIMIT: usize = 240;
-    let text: String = body
-        .unwrap_or("")
-        .lines()
-        .take(3)
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.chars().count() <= LIMIT {
-        return text;
-    }
-    format!("{}…", text.chars().take(LIMIT).collect::<String>())
-}
-
-/// Held units per idea-laden page: rows carry only their index, so
-/// the detail dialog reads the listing (plus cached heroes) from here
-/// on selection. Refilled on each visit beside the rows.
-pub(crate) struct IdeaStore {
-    pub(crate) items: Vec<ListingItem>,
-    pub(crate) heroes: Vec<Option<std::path::PathBuf>>,
-}
-
-thread_local! {
-    pub(crate) static IDEA_STORE: std::cell::RefCell<std::collections::HashMap<String, IdeaStore>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-thread_local! {
-    pub(crate) static FEED_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-thread_local! {
-    pub(crate) static SEARCH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// What the reader hears after an idea write: acceptance names what
-/// happens next, anything else owns that nothing changed.
-pub fn execute_notice(accepted: bool) -> &'static str {
-    if accepted {
-        "Started — find it under Tasks."
-    } else {
-        "The service did not start it. Nothing changed."
-    }
-}
-
-/// What the reader hears after a reaction write: the web answers a
-/// reaction inline, never with proof, so the words stay modest.
-pub fn react_notice(reaction: &str, accepted: bool) -> String {
-    if !accepted {
-        return "The service did not record it. Nothing changed.".to_owned();
-    }
-    if reaction == "👎" {
-        "Noted — you will not see this again.".to_owned()
-    } else {
-        "Noted — more like this.".to_owned()
-    }
-}
-
-/// Said once above the schedule rows, so a reader learns what the press does
-/// before making it: the service starts the schedule, and the history beneath
-/// is what confirms it did.
-pub(crate) const RUN_NOW_HINT: &str =
-    "Run now asks the service to start that schedule once; the history below is what confirms it.";
+thread_local! {}
 
 /// One local reminder row: title, the due words the schedule
 /// rows use, status, and whether the runner already notified.
@@ -420,114 +280,11 @@ pub(crate) fn reminder_row_text(task: &muse_tasks::Task, now_unix_secs: u64) -> 
     line
 }
 
-/// Start exactly one run of a schedule: the ticket makes a double
-/// press wait, and the refill proves what actually started.
-/// Fill the library page: the artifact listing, pinned first.
-/// Tabs the library offers: All, Spaces when any space row rides
-/// along, then each file kind in visit order. Buttons exist only for
-/// data in hand, never for imagined kinds.
-pub fn library_tabs(artifacts: &[ArtifactSummary]) -> Vec<String> {
-    let mut tabs = vec!["All".to_owned()];
-    if artifacts
-        .iter()
-        .any(|artifact| artifact.target_kind.as_deref() == Some("space"))
-    {
-        tabs.push("Spaces".to_owned());
-    }
-    for artifact in artifacts {
-        if artifact.target_kind.as_deref() == Some("space") {
-            continue;
-        }
-        if let Some(kind) = artifact.kind.as_deref().filter(|kind| !kind.is_empty())
-            && !tabs.contains(&kind.to_owned())
-        {
-            tabs.push(kind.to_owned());
-        }
-    }
-    tabs
-}
-
-/// Whether a library row survives the active tab and Quick Open query.
-pub fn library_visible(artifact: &ArtifactSummary, tab: &str, query: &str) -> bool {
-    let tab_ok = match tab {
-        "All" => true,
-        "Spaces" => artifact.target_kind.as_deref() == Some("space"),
-        kind => {
-            artifact.target_kind.as_deref() != Some("space")
-                && artifact.kind.as_deref() == Some(kind)
-        }
-    };
-    tab_ok
-        && (query.is_empty()
-            || artifact
-                .title
-                .to_lowercase()
-                .contains(&query.to_lowercase()))
-}
-
-/// The quiet meta line under a file row: kind and activity, skipping
-/// whatever the service did not send.
-pub fn artifact_meta(artifact: &ArtifactSummary, now: i64) -> String {
-    let mut parts = Vec::new();
-    if let Some(kind) = artifact.kind.as_deref().filter(|kind| !kind.is_empty()) {
-        parts.push(kind.to_owned());
-    }
-    let when = relative_time_ms(artifact.updated_at_ms, now);
-    if !when.is_empty() {
-        parts.push(when);
-    }
-    parts.join(" · ")
-}
-
-/// One card's fields as the native page prints them: only what the vCard
-/// carried, in the reader's own order.
-pub(crate) fn contact_card_text(card: &crate::connectors::ContactCard) -> String {
-    let mut lines = vec![card.name.clone()];
-    if !card.organization.is_empty() {
-        lines.push(card.organization.clone());
-    }
-    if !card.title.is_empty() {
-        lines.push(card.title.clone());
-    }
-    for email in &card.emails {
-        lines.push(format!("email: {email}"));
-    }
-    for phone in &card.phones {
-        lines.push(format!("phone: {phone}"));
-    }
-    if !card.note.is_empty() {
-        lines.push(String::new());
-        lines.push(card.note.clone());
-    }
-    lines.join("\n")
-}
-
-/// The note id the Notes editor was last filled from. A repaint rewrites the
-/// editor only when the selection changed, so an unrelated paint never
-/// overwrites what the reader is typing.
-pub(crate) static NOTES_EDITOR_ID: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
-
-/// Whether this process has already started the notes page's own first read.
-pub(crate) static NOTES_AUTO_READ: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn notes_editor_id() -> Option<u64> {
-    NOTES_EDITOR_ID.lock().ok().and_then(|id| *id)
-}
-
-pub(crate) fn set_notes_editor_id(id: Option<u64>) {
-    if let Ok(mut slot) = NOTES_EDITOR_ID.lock() {
-        *slot = id;
-    }
-}
-
 /// The update, sign-in and first-run surfaces' own words, shared with their
 /// pages so a page cannot describe the same step differently from the window
 /// that still draws it.
 pub(crate) const UPDATE_NOT_APPIMAGE: &str =
     "This copy updates through its own channel (store or checkout), not here.";
-
-pub(crate) const UPDATE_ROLLING: &str = "Updates come from the rolling AppImage release.";
 
 /// The check's running status and the sentence a second press gets instead.
 /// One copy each, so the paint that decides what the card offers and the
@@ -560,8 +317,10 @@ pub(crate) const SIGNIN_CANCEL: &str = "Cancel sign-in";
 
 pub(crate) const SIGNIN_CHOOSE: &str = "Choose a session folder…";
 
+#[cfg(test)]
 pub(crate) const FIRST_RUN_HEAD: &str = "Performing first-run setup";
 
+#[cfg(test)]
 pub(crate) const FIRST_RUN_SUB: &str = "This may take a few moments.";
 
 /// The sign-in page's state: the two paths, the consent, and the isolated
@@ -650,12 +409,14 @@ pub(crate) fn first_run_snapshot() -> HeldFirstRun {
     FIRST_RUN_STORE.with(|store| store.borrow().clone())
 }
 
+#[cfg(test)]
 pub(crate) fn first_run_cache(view: HeldFirstRun) {
     FIRST_RUN_STORE.with(|store| *store.borrow_mut() = view);
 }
 
 /// The first-run step as the modal shows it: the same two sentences, and
 /// `done` once the setup returned.
+#[cfg(test)]
 pub(crate) fn held_first_run(done: bool) -> HeldFirstRun {
     HeldFirstRun {
         head: FIRST_RUN_HEAD.to_owned(),
@@ -673,61 +434,6 @@ pub(crate) const HOST_APPROVALS_HEAD: &str =
 
 pub(crate) const HOST_ACTIVITY_HEAD: &str = "Session activity · commands and outcomes only";
 
-/// One space row: title plus recency, with the writes the protocol offers.
-/// Export reports what came back; unshare and delete report acceptance, and
-/// both are gated by one armed press. Open is omitted: its mechanism was
-/// never observed.
-/// The word and tooltip one row's unshare press wears for the app's arm. One
-/// row at a time: a press that arms a new row must take the word off the old
-/// one, or two rows would both claim the confirmation.
-pub(crate) fn unshare_words(
-    armed: Option<&str>,
-    slug: &str,
-) -> (&'static str, Option<&'static str>) {
-    if armed == Some(slug) {
-        ("Confirm unshare", Some("Press again to unshare"))
-    } else {
-        ("Unshare", None)
-    }
-}
-
-/// The delete press's word and tooltip, on the same one-row rule.
-pub(crate) fn delete_words(
-    armed: Option<&str>,
-    slug: &str,
-) -> (&'static str, Option<&'static str>) {
-    if armed == Some(slug) {
-        ("Confirm delete", Some("Press again to delete this space"))
-    } else {
-        ("Delete space", None)
-    }
-}
-
-/// The saved row's delete press's word and tooltip, on the same one-row rule.
-pub(crate) fn saved_delete_words(
-    armed: Option<&str>,
-    slug: &str,
-) -> (&'static str, Option<&'static str>) {
-    if armed == Some(slug) {
-        (
-            "Confirm remove",
-            Some("Press again to remove this saved space"),
-        )
-    } else {
-        ("Remove saved", None)
-    }
-}
-
-/// Split the listing into side chats and the main list. Only an
-/// explicit non-primary flag files a side chat; order within each
-/// half follows the listing (pinned first from the caller).
-pub(crate) fn split_side_chats(
-    threads: Vec<muse_account::Thread>,
-) -> (Vec<muse_account::Thread>, Vec<muse_account::Thread>) {
-    let (side, main): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| !thread.is_primary);
-    (side, main)
-}
-
 /// Whether this copy may press anything in the updater at all. Only the
 /// AppImage release updates itself, and a press that arrives on the page's
 /// command channel is no exception: the views hide the press, but they are not
@@ -738,26 +444,6 @@ pub(crate) fn updates_here(appimage: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err(UPDATE_NOT_APPIMAGE.to_owned())
-    }
-}
-
-/// One feed card: the title plus whatever framing the service gave
-/// (kicker, kind, stamp), each optional.
-pub fn feed_item_label(item: &ListingItem) -> String {
-    let meta: Vec<&str> = [&item.kicker, &item.kind, &item.stamp]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .filter(|text| !text.is_empty())
-        .collect();
-    let title = match item.icon.as_deref() {
-        Some(icon) if !icon.is_empty() => format!("{icon} {}", item.title),
-        _ => item.title.clone(),
-    };
-    if meta.is_empty() {
-        title
-    } else {
-        format!("{title}\n{}", meta.join(" \u{00b7} "))
     }
 }
 
@@ -837,13 +523,6 @@ pub(crate) fn relative_time_epoch(epoch: Option<i64>, now: i64) -> String {
         month += 1;
     }
     format!("{} {}", MONTHS[month], remaining + 1)
-}
-
-/// Recency over millisecond epoch stamps (the library's
-/// `updated_at_ms`): same buckets as the string stamps, day granularity
-/// below.
-pub fn relative_time_ms(ms: Option<i64>, now: i64) -> String {
-    relative_time_epoch(ms.map(|ms| ms.div_euclid(1000)), now)
 }
 
 /// A link address made safe to sit inside the double quotes of an
@@ -983,198 +662,6 @@ pub fn feed_row_cta(item: &ListingItem) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Fill the feed page: the generating prompt card plus the units.
-/// The last good feed, kept on disk: a slow service still reads
-/// instantly on the next visit, then refreshes behind the paint.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct FeedCache {
-    pub(crate) listing: ServiceListing,
-}
-
-pub(crate) fn feed_cache_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".cache"))
-        })?;
-    Some(base.join("muse-feed.json"))
-}
-
-pub(crate) fn read_feed_cache() -> Option<ServiceListing> {
-    let path = feed_cache_path()?;
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice::<FeedCache>(&bytes)
-        .ok()
-        .map(|cache| cache.listing)
-}
-
-pub(crate) fn write_feed_cache(listing: &ServiceListing) {
-    let Some(path) = feed_cache_path() else {
-        return;
-    };
-    let Ok(bytes) = serde_json::to_vec(&FeedCache {
-        listing: listing.clone(),
-    }) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, bytes);
-}
-
-/// A failed listing read says so on the page: a blank list with no
-/// sentence is indistinguishable from an empty one, and the reader
-/// cannot tell a broken fetch from a quiet service.
-pub fn listing_failure_text(context: &str, error: &impl std::fmt::Display) -> String {
-    format!("{context} didn't load: {error}")
-}
-
-/// The category filters a goals fill offers: the distinct non-empty
-/// categories in visit order. Buttons exist only for data in hand,
-/// never for imagined kinds.
-pub fn goal_categories(items: &[ListingItem]) -> Vec<String> {
-    let mut kinds = Vec::new();
-    for item in items {
-        if let Some(category) = item.category.as_deref().filter(|text| !text.is_empty())
-            && !kinds.contains(&category.to_owned())
-        {
-            kinds.push(category.to_owned());
-        }
-    }
-    kinds
-}
-
-/// Whether a roster row survives the active filter. Only goals filter,
-/// and only by category; everything else always reads.
-pub fn roster_visible(item: &ListingItem, page: &str, filter: Option<&str>) -> bool {
-    match (page, filter) {
-        ("goals", Some(name)) => item.category.as_deref() == Some(name),
-        _ => true,
-    }
-}
-
-/// App-side page-fill diagnostics, beside the bridge's own
-/// op-timing.log in the account dir: one line per visit, skip,
-/// paint and failure, so a blank page is explainable after the
-/// fact without guessing. Counts, latencies and error codes only —
-/// titles, bodies, queries and URLs never land here. Best-effort:
-/// logging must never fail a fill.
-pub(crate) fn fill_log(page: &str, event: &str, detail: &str) {
-    let Some(dir) = super::session::account_dir() else {
-        return;
-    };
-    fill_log_to(&dir, page, event, detail);
-}
-
-/// The log writer with an explicit directory, so tests never touch
-/// the process environment.
-pub(crate) fn fill_log_to(dir: &std::path::Path, page: &str, event: &str, detail: &str) {
-    use std::io::Write;
-    const PATH: &str = "page-fill.log";
-    const CAP_BYTES: u64 = 200 * 1024;
-    const KEEP_LINES: usize = 400;
-    let path = dir.join(PATH);
-    if std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0) > CAP_BYTES
-        && let Ok(text) = std::fs::read_to_string(&path)
-    {
-        let lines: Vec<&str> = text.lines().collect();
-        if lines.len() > KEEP_LINES {
-            let kept = lines[lines.len() - KEEP_LINES..].join("\n") + "\n";
-            let _ = std::fs::write(&path, kept);
-        }
-    }
-    let epoch_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|span| span.as_millis())
-        .unwrap_or(0);
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let pid = std::process::id();
-        let _ = writeln!(
-            file,
-            "{epoch_ms} pid={pid} page={page} event={event} {detail}"
-        );
-    }
-}
-
-/// The cached file for the first screenful of roster heroes: disk
-/// only, never the network. The paint below reads this, so rows
-/// appear the moment the listing lands; missing heroes warm up
-/// behind the paint instead of holding it.
-pub(crate) fn roster_cached_heroes(items: &[ListingItem]) -> Vec<Option<std::path::PathBuf>> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            if index < super::images::HERO_LANES {
-                item.image_url
-                    .as_deref()
-                    .and_then(super::images::fetch_hero_cached)
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Warm a painted roster's dialog store behind the paint: parallel
-/// downloads, no page ticket held, so pressing elsewhere still
-/// fills at once. The store update lands the artwork for dialogs
-/// opened after it; the rows themselves never wait.
-pub(crate) fn warm_dialog_heroes(
-    chat: &Rc<Chat>,
-    store_page: &str,
-    items: &[ListingItem],
-    heroes: &[Option<std::path::PathBuf>],
-) {
-    let missing: Vec<(usize, String)> = items
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index < super::images::HERO_LANES && heroes[*index].is_none())
-        .filter_map(|(index, item)| item.image_url.clone().map(|url| (index, url)))
-        .collect();
-    if missing.is_empty() {
-        return;
-    }
-    let store_page = store_page.to_owned();
-    let log_page = store_page.clone();
-    let expect = missing.len();
-    super::app::dispatch(
-        chat,
-        move || {
-            let start = Instant::now();
-            let landed = super::images::fetch_heroes(missing);
-            let warm_ms = start.elapsed().as_millis() as u64;
-            (landed, warm_ms)
-        },
-        move |_chat, (landed, warm_ms)| {
-            let warmed = landed.iter().filter(|(_, path)| path.is_some()).count();
-            fill_log(
-                &log_page,
-                "heroes-warmed",
-                &format!("expect={expect} warmed={warmed} warm_ms={warm_ms}"),
-            );
-            IDEA_STORE.with(|store| {
-                if let Some(held) = store.borrow_mut().get_mut(&store_page) {
-                    for (index, path) in landed {
-                        if let Some(slot) = held.heroes.get_mut(index) {
-                            *slot = path;
-                        }
-                    }
-                }
-            });
-        },
-    );
-}
-
 /// One activity event, in the page's own row wording.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ActivityRow {
@@ -1202,18 +689,12 @@ pub(crate) struct HeldActivity {
     pub loaded: bool,
     pub days: Vec<ActivityDayView>,
     pub note: Option<String>,
-    #[serde(skip)]
-    pub requested: bool,
 }
 
 /// The held activity log. Empty days and `loaded: false` mean unread, never
 /// an account without events.
 pub(crate) fn activity_snapshot() -> HeldActivity {
     ACTIVITY_STORE.with(|store| store.borrow().clone())
-}
-
-pub(crate) fn activity_requested() {
-    ACTIVITY_STORE.with(|store| store.borrow_mut().requested = true);
 }
 
 /// Replace the held log with one read, keeping the rows already held when the
@@ -1255,28 +736,7 @@ pub(crate) fn held_activity_from(snapshot: &muse_account::ActivitySnapshot) -> H
             })
             .collect(),
         note: None,
-        requested: true,
     }
-}
-
-/// One event's row, the words the service sent.
-pub(crate) fn activity_row_text(entry: &ActivityRow) -> String {
-    let head = if entry.status_title.is_empty() {
-        entry.title.clone()
-    } else {
-        entry.status_title.clone()
-    };
-    let mut line = head;
-    if !entry.status.is_empty() {
-        line.push_str(&format!(" \u{00b7} {}", entry.status));
-    }
-    if !entry.task_label.is_empty() {
-        line.push_str(&format!(" \u{00b7} {}", entry.task_label));
-    }
-    if !entry.subtitle.is_empty() {
-        line.push_str(&format!("\n{}", entry.subtitle));
-    }
-    line
 }
 
 /// One sentence for the Activity page: how many days and events the held read
@@ -1325,8 +785,6 @@ pub(crate) struct HeldConnectors {
     pub connectors: Vec<ConnectorRowView>,
     pub custom: Vec<CustomConnectorView>,
     pub note: Option<String>,
-    #[serde(skip)]
-    pub requested: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -1362,38 +820,6 @@ pub(crate) struct HeldConnectorDetail {
     pub action: Option<ConnectorActionView>,
     pub sections: Vec<ConnectorSectionView>,
     pub note: Option<String>,
-}
-
-/// One Connectors write the native page sends: the exact argument the bridge
-/// op takes, recorded so a widget test can assert what a press emitted
-/// without a live account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectorWrite {
-    Disconnect { connector_id: String },
-    DeleteCustom { name: String },
-}
-
-/// One account-signal read the native pages send: the exact bridge op,
-/// recorded so a widget test can count presses without a live account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SignalRead {
-    AccountIdentity,
-    ActivityLog,
-    Models,
-    Spaces,
-    Voices,
-    Channels,
-    Billing,
-    InviteBadge,
-    Training,
-    OnboardingState,
-    OnboardingIdentity,
-    OnboardingQuestions,
-    OnboardingTasks,
-    OnboardingVariants,
-    ChatThemes,
-    ChatUnread,
-    System(&'static str),
 }
 
 /// The reason the four route-less Settings panes give, word for word on both
@@ -1459,72 +885,6 @@ pub(crate) fn settings_voices_line(count: usize) -> String {
     format!("{count} voice(s) listed")
 }
 
-/// The desktop/agent-VM reads the port can reach, in the order the
-/// Settings picker offers them.
-pub(crate) const SYSTEM_READ_ROUTES: [&str; 13] = [
-    "chat.history",
-    "config.get",
-    "vm.health",
-    "vm.enrollment_health",
-    "messenger.fb-check",
-    "messenger.pin_status",
-    "podcasts.episodes.list",
-    "podcasts.feed.get",
-    "feed.infinite",
-    "redteam.mocks.get",
-    "redteam.sidecar.tail",
-    "check",
-    "wallet.get",
-];
-
-thread_local! {
-    pub(crate) static SIGNAL_READS: std::cell::RefCell<Vec<SignalRead>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// One Settings write the native page sends: the exact argument the bridge
-/// op takes, recorded so a widget test can assert the press without a live
-/// account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SettingsWrite {
-    Theme { theme_id: String },
-    BadgeSeen { badge_version: i64 },
-    Training { training_enabled: bool },
-    IdeasReset,
-    OnboardingReset,
-    OnboardingComplete,
-    MemoryConsolidate,
-    MemoryReindex,
-}
-
-thread_local! {
-    pub(crate) static IDEAS_RESET_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static ONBOARD_RESET_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-thread_local! {
-    pub(crate) static SETTINGS_WRITES: std::cell::RefCell<Vec<SettingsWrite>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn record_settings_write(write: SettingsWrite) {
-    SETTINGS_WRITES.with(|slot| slot.borrow_mut().push(write));
-}
-
-#[cfg(test)]
-pub(crate) fn take_settings_writes() -> Vec<SettingsWrite> {
-    SETTINGS_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
-}
-
-pub(crate) fn record_signal_read(read: SignalRead) {
-    SIGNAL_READS.with(|slot| slot.borrow_mut().push(read));
-}
-
-#[cfg(test)]
-pub(crate) fn take_signal_reads() -> Vec<SignalRead> {
-    SIGNAL_READS.with(|slot| slot.borrow_mut().drain(..).collect())
-}
-
 /// The sentence the billing read paints: one line per payment method, never
 /// the raw wallet payload. An empty answer says so instead of claiming an
 /// unread wallet.
@@ -1552,125 +912,8 @@ pub(crate) fn billing_sentence(methods: &[muse_account::PaymentMethod]) -> Strin
     lines.join("\n")
 }
 
-/// The sentence a channel inventory paints: one line per provider, never
-/// the raw payload.
-pub(crate) fn channels_sentence(channels: &[muse_account::ChannelStatus]) -> String {
-    if channels.is_empty() {
-        return "No channels read yet.".to_owned();
-    }
-    let linked = channels.iter().filter(|row| row.linked).count();
-    let mut lines = vec![format!("{} channels, {linked} linked", channels.len())];
-    for row in channels {
-        lines.push(format!(
-            "{}: {} ({}), via {}{}",
-            row.provider,
-            row.status,
-            if row.enabled { "enabled" } else { "disabled" },
-            row.next_action,
-            if row.token_configured {
-                ", token configured"
-            } else {
-                ""
-            }
-        ));
-    }
-    lines.join("\n")
-}
-
-pub(crate) fn record_connector_write(write: ConnectorWrite) {
-    CONNECTOR_WRITES.with(|slot| slot.borrow_mut().push(write));
-}
-
-#[cfg(test)]
-pub(crate) fn take_connector_writes() -> Vec<ConnectorWrite> {
-    CONNECTOR_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
-}
-
-/// The word and tooltip one row's Disconnect press wears for the arm. One
-/// row at a time: arming a new row takes the word off the old one.
-pub(crate) fn connector_disconnect_words(
-    armed: Option<&str>,
-    id: &str,
-) -> (&'static str, Option<&'static str>) {
-    if armed == Some(id) {
-        (
-            "Confirm disconnect",
-            Some("Press again to disconnect this connector"),
-        )
-    } else {
-        ("Disconnect", None)
-    }
-}
-
-/// What one Disconnect press means: the first press arms that connector and
-/// sends nothing, the second on the same connector confirms. Its own arm.
-pub(crate) fn connector_disconnect_press(id: &str) -> bool {
-    CONNECTOR_DISCONNECT_ARMED.with(|armed| {
-        let mut armed = armed.borrow_mut();
-        if armed.as_deref() == Some(id) {
-            *armed = None;
-            true
-        } else {
-            *armed = Some(id.to_owned());
-            false
-        }
-    })
-}
-
-pub(crate) fn connector_disconnect_armed() -> Option<String> {
-    CONNECTOR_DISCONNECT_ARMED.with(|armed| armed.borrow().clone())
-}
-
-/// The catalog was painted again: an arm does not survive a repaint.
-pub(crate) fn connector_disconnect_forget() {
-    CONNECTOR_DISCONNECT_ARMED.with(|armed| *armed.borrow_mut() = None);
-}
-
-/// The word and tooltip one custom row's Delete press wears for the arm.
-pub(crate) fn custom_delete_words(
-    armed: Option<&str>,
-    name: &str,
-) -> (&'static str, Option<&'static str>) {
-    if armed == Some(name) {
-        (
-            "Confirm delete",
-            Some("Press again to delete this custom connector"),
-        )
-    } else {
-        ("Delete custom", None)
-    }
-}
-
-/// What one custom Delete press means: the first press arms that custom
-/// connector and sends nothing, the second on the same one confirms. Its own
-/// arm, separate from the connector disconnect arm.
-pub(crate) fn custom_delete_press(name: &str) -> bool {
-    CUSTOM_DELETE_ARMED.with(|armed| {
-        let mut armed = armed.borrow_mut();
-        if armed.as_deref() == Some(name) {
-            *armed = None;
-            true
-        } else {
-            *armed = Some(name.to_owned());
-            false
-        }
-    })
-}
-
-pub(crate) fn custom_delete_armed() -> Option<String> {
-    CUSTOM_DELETE_ARMED.with(|armed| armed.borrow().clone())
-}
-
-pub(crate) fn custom_delete_forget() {
-    CUSTOM_DELETE_ARMED.with(|armed| *armed.borrow_mut() = None);
-}
-
 pub(crate) fn connectors_snapshot() -> HeldConnectors {
     CONNECTOR_STORE.with(|store| store.borrow().clone())
-}
-
-pub(crate) fn connectors_requested() {
-    CONNECTOR_STORE.with(|store| store.borrow_mut().requested = true);
 }
 
 pub(crate) fn connector_detail_snapshot() -> HeldConnectorDetail {
@@ -1723,7 +966,6 @@ pub(crate) fn held_connectors_from(snapshot: &muse_account::ConnectorsSnapshot) 
             })
             .collect(),
         note: None,
-        requested: true,
     }
 }
 
@@ -1764,20 +1006,6 @@ pub(crate) fn held_connector_detail_from(
     }
 }
 
-pub(crate) fn connector_row_text(row: &ConnectorRowView) -> String {
-    let mut line = format!("{} \u{00b7} {}", row.name, row.state);
-    if row.needs_reauth {
-        line.push_str(" \u{00b7} needs reauth");
-    }
-    if row.is_custom {
-        line.push_str(" \u{00b7} custom");
-    }
-    if !row.description.is_empty() {
-        line.push_str(&format!("\n{}", row.description));
-    }
-    line
-}
-
 /// One sentence for the Connectors page: the count, the connected tally, the
 /// unread state or a refusal's own words.
 pub(crate) fn connectors_sentence(held: &HeldConnectors) -> String {
@@ -1798,42 +1026,6 @@ pub(crate) fn connectors_sentence(held: &HeldConnectors) -> String {
         connected,
         held.custom.len()
     )
-}
-
-pub(crate) fn connector_detail_text(detail: &HeldConnectorDetail) -> String {
-    if let Some(note) = &detail.note {
-        return note.clone();
-    }
-    let Some(row) = &detail.connector else {
-        return String::new();
-    };
-    let mut lines = vec![format!("{}\n{}", row.name, row.description)];
-    lines.push(format!(
-        "State: {} \u{00b7} kind: {}",
-        row.state, row.management_kind
-    ));
-    if let Some(action) = &detail.action {
-        if action.url.is_empty() {
-            lines.push(format!("Connect action: {}", action.r#type));
-        } else {
-            lines.push(format!(
-                "Connect action: {} ({})",
-                action.r#type, action.url
-            ));
-        }
-    }
-    for section in &detail.sections {
-        if !section.label.is_empty() {
-            lines.push(section.label.clone());
-        }
-        for group in &section.groups {
-            lines.push(format!("{}:", group.label));
-            for method in &group.methods {
-                lines.push(format!("  {} \u{00b7} {}", method.label, method.mode));
-            }
-        }
-    }
-    lines.join("\n")
 }
 
 /// Forget the detail when the catalog is repainted: a row press names a
@@ -1862,6 +1054,7 @@ pub(crate) struct HeldFeedSearch {
     pub query: String,
     pub units: Vec<FeedSearchUnitView>,
     pub note: Option<String>,
+    #[cfg(test)]
     #[serde(skip)]
     pub requested: bool,
 }
@@ -1894,12 +1087,14 @@ pub(crate) fn held_feed_search_from(answer: &muse_account::FeedSearchAnswer) -> 
             })
             .collect(),
         note: None,
+        #[cfg(test)]
         requested: true,
     }
 }
 
 /// The search section's one sentence: what it read, that it is searching,
 /// that no query was typed, or the refusal's own words.
+#[cfg(test)]
 pub(crate) fn feed_search_sentence(held: &HeldFeedSearch) -> String {
     if let Some(note) = &held.note {
         return note.clone();
@@ -1917,41 +1112,6 @@ pub(crate) fn feed_search_sentence(held: &HeldFeedSearch) -> String {
     )
 }
 
-pub(crate) fn feed_search_row_text(unit: &FeedSearchUnitView) -> String {
-    let mut lines = Vec::new();
-    let mut meta = String::new();
-    if !unit.emoji.is_empty() {
-        meta.push_str(&unit.emoji);
-        meta.push(' ');
-    }
-    if !unit.kicker.is_empty() {
-        meta.push_str(&unit.kicker);
-    }
-    if !unit.category.is_empty() {
-        if !meta.is_empty() {
-            meta.push_str(" \u{00b7} ");
-        }
-        meta.push_str(&unit.category);
-    }
-    if !unit.edition_local_date.is_empty() {
-        if !meta.is_empty() {
-            meta.push_str(" \u{00b7} ");
-        }
-        meta.push_str(&unit.edition_local_date);
-    }
-    if unit.seen {
-        meta.push_str(" \u{00b7} seen");
-    }
-    if !meta.is_empty() {
-        lines.push(meta);
-    }
-    lines.push(unit.title.clone());
-    if !unit.body_md.is_empty() {
-        lines.push(unit.body_md.clone());
-    }
-    lines.join("\n")
-}
-
 /// One feed unit's detail as both windows print it.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub(crate) struct HeldFeedUnitDetail {
@@ -1962,50 +1122,15 @@ pub(crate) struct HeldFeedUnitDetail {
 thread_local! {
     pub(crate) static FEED_UNIT_STORE: std::cell::RefCell<HeldFeedUnitDetail> =
         std::cell::RefCell::new(HeldFeedUnitDetail::default());
-    pub(crate) static FEED_SEARCH_CHAT: std::cell::RefCell<Option<std::rc::Weak<crate::app::Chat>>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) fn feed_unit_snapshot() -> HeldFeedUnitDetail {
     FEED_UNIT_STORE.with(|store| store.borrow().clone())
 }
 
-/// One Feed write the native page sends: the exact argument the bridge op
-/// takes, recorded so a widget test can assert what a press emitted without
-/// a live account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FeedWrite {
-    Seen { unit_id: String },
-    Tap { unit_id: String, kind: String },
-    Regenerate,
-    Reorder { unit_id: String, position: i64 },
-    DeletePrompt { prompt_id: String },
-}
-
 thread_local! {
-    pub(crate) static FEED_WRITES: std::cell::RefCell<Vec<FeedWrite>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static FEED_PROMPT_ID: std::cell::RefCell<String> =
         const { std::cell::RefCell::new(String::new()) };
-}
-
-/// The native controls' one exit: the request is recorded, then the chat
-/// panel sends it through the bridge exactly once. The web page's read-only
-/// slice never reaches this.
-pub(crate) fn send_feed_write(chat: &std::rc::Rc<crate::app::Chat>, write: FeedWrite) {
-    FEED_WRITES.with(|slot| slot.borrow_mut().push(write.clone()));
-    match write {
-        FeedWrite::Seen { unit_id } => chat.feed_seen(unit_id),
-        FeedWrite::Tap { unit_id, kind } => chat.feed_tap(unit_id, kind),
-        FeedWrite::Regenerate => chat.feed_regenerate(),
-        FeedWrite::Reorder { unit_id, position } => chat.feed_reorder(unit_id, position),
-        FeedWrite::DeletePrompt { prompt_id } => chat.feed_prompt_delete(prompt_id),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn take_feed_writes() -> Vec<FeedWrite> {
-    FEED_WRITES.with(|slot| slot.borrow_mut().drain(..).collect())
 }
 
 pub(crate) fn feed_unit_cache(held: HeldFeedUnitDetail) {
@@ -2021,6 +1146,7 @@ pub(crate) fn held_feed_unit_from(answer: &muse_account::FeedUnitAnswer) -> Held
 
 /// The detail section's text: the projected scalars, the body as plain text,
 /// the service's own "why", and the graphic's kind rather than its markup.
+#[cfg(test)]
 pub(crate) fn feed_unit_text(held: &HeldFeedUnitDetail) -> String {
     if let Some(note) = &held.note {
         return note.clone();

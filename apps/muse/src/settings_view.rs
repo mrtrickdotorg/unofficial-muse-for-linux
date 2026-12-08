@@ -252,10 +252,6 @@ pub(crate) struct HeldVoices {
     pub current: Option<VoiceCurrentView>,
     /// The last read's failure, kept beside whatever rows are held.
     pub note: Option<String>,
-    /// Whether a visit already asked for the read, so a page that reopens
-    /// before it lands does not ask twice.
-    #[serde(skip)]
-    pub requested: bool,
 }
 
 thread_local! {
@@ -287,7 +283,6 @@ pub(crate) fn voices_cache(held: HeldVoices) {
 pub(crate) fn held_voices_from(snapshot: &muse_account::VoicesSnapshot) -> HeldVoices {
     HeldVoices {
         loaded: true,
-        requested: false,
         voices: snapshot
             .voices
             .iter()
@@ -317,40 +312,4 @@ pub(crate) fn held_voices_from(snapshot: &muse_account::VoicesSnapshot) -> HeldV
         }),
         note: None,
     }
-}
-
-/// One sentence for the voice section: the active voice, how many the service
-/// lists, and which it suggests. A refusal is the app's own sentence, never an
-/// empty inventory.
-pub(crate) fn voices_sentence(held: &HeldVoices) -> String {
-    if let Some(note) = &held.note {
-        return note.clone();
-    }
-    if !held.loaded {
-        return "The app has not read the voice inventory yet.".to_owned();
-    }
-    let mut line = match &held.current {
-        Some(current) => format!(
-            "Active voice: {} ({}, {}).",
-            current.voice_name, current.voice_id, current.source
-        ),
-        None => "The service named no active voice.".to_owned(),
-    };
-    line.push_str(&format!(" {} voice(s) available.", held.voices.len()));
-    if !held.suggested.is_empty() {
-        let names = held
-            .suggested
-            .iter()
-            .map(|voice| voice.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        line.push_str(&format!(" Suggested: {names}."));
-    }
-    line
-}
-
-/// Note that a visit asked for the read. The flag is not part of the page's
-/// JSON: it only keeps a second visit from asking twice.
-pub(crate) fn voices_requested() {
-    VOICE_STORE.with(|store| store.borrow_mut().requested = true);
 }

@@ -33,7 +33,6 @@ use std::path::{Path, PathBuf};
 pub const RELEASE_API: &str = "https://api.github.com/repos/mrtrickdotorg/unofficial-muse-for-linux/releases/tags/appimage-latest";
 const ASSET_NAME: &str = "unofficial-muse-for-linux-x86_64.AppImage";
 const ASSET_PREFIX: &str = "unofficial-muse-for-linux-x86_64-";
-const CHECK_INTERVAL_SECS: u64 = 24 * 3600;
 /// Maximum accepted AppImage bytes when feed metadata omits a size.
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -244,22 +243,6 @@ pub fn running_as_appimage() -> bool {
 
 fn stamp_path() -> Option<PathBuf> {
     super::session::account_dir().map(|dir| dir.join("update-check.stamp"))
-}
-
-/// Whether a feed check is due: never checked, or the last check is
-/// older than a day. A corrupt stamp reads as due, never as recent.
-pub fn check_due(now_epoch: u64) -> bool {
-    let path = match stamp_path() {
-        Some(path) => path,
-        None => return false,
-    };
-    let last = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok());
-    match last {
-        Some(last) => now_epoch.saturating_sub(last) >= CHECK_INTERVAL_SECS,
-        None => true,
-    }
 }
 
 /// Record a completed check so the next one waits a day.

@@ -98,18 +98,18 @@ pub(crate) fn start(chat: Weak<Chat>) {
     eprintln!(
         "muse runs: reading the account's runs every {READ_EVERY_SECS}s ({RUNNING_READ_SECS}s while a run is in flight)"
     );
-    gtk4::glib::timeout_add_local(TICK, move || tick(&chat));
+    glib::timeout_add_local(TICK, move || tick(&chat));
 }
 
 /// The tick decides only whether a read is due: a busy read is left to finish,
 /// and the cadence follows what the last read saw.
-fn tick(chat: &Weak<Chat>) -> gtk4::glib::ControlFlow {
+fn tick(chat: &Weak<Chat>) -> glib::ControlFlow {
     let Some(chat) = chat.upgrade() else {
-        return gtk4::glib::ControlFlow::Break;
+        return glib::ControlFlow::Break;
     };
     // Nothing is read before the account link exists.
     if chat.client_handle().is_none() {
-        return gtk4::glib::ControlFlow::Continue;
+        return glib::ControlFlow::Continue;
     }
     let now = now_secs();
     let read_now = STATE.with(|state| {
@@ -127,7 +127,7 @@ fn tick(chat: &Weak<Chat>) -> gtk4::glib::ControlFlow {
     if read_now {
         read(&chat);
     }
-    gtk4::glib::ControlFlow::Continue
+    glib::ControlFlow::Continue
 }
 
 /// Read the account's run list on a worker, then put it in the app's caches.
@@ -136,7 +136,7 @@ fn read(chat: &Chat) {
         return;
     };
     STATE.with(|state| state.borrow_mut().busy = true);
-    let context = gtk4::glib::MainContext::default();
+    let context = glib::MainContext::default();
     std::thread::spawn(move || {
         let answer = client.tasks().map_err(|error| error.to_string());
         context.invoke(move || {

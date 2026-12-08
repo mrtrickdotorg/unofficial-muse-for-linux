@@ -2,7 +2,7 @@
 
 ## Native development and offline gates
 
-The workspace uses edition 2024 and is verified with Rust 1.99; a lower minimum compiler version has not been established. Development also requires GTK4 headers, Bash, and `/usr/bin/python3`. On Debian/Ubuntu install `build-essential`, `pkg-config`, `libgtk-4-dev`, and `python3`; on Fedora install `gcc`, `pkgconf-pkg-config`, `gtk4-devel`, and `python3`.
+The workspace uses edition 2024 and is verified with Rust 1.99; a lower minimum compiler version has not been established. Development also requires Bash and `/usr/bin/python3`; the workspace itself links no GTK or WebKit (the shell window is its own project, `apps/muse-window`). On Debian/Ubuntu install `build-essential` and `python3`; on Fedora install `gcc` and `python3`.
 
 ```sh
 # One-time, non-root setup of a pinned external test/runtime dependency.

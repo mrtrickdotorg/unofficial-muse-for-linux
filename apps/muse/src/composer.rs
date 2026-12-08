@@ -131,14 +131,6 @@ impl Composer {
         self.text = text.to_owned();
     }
 
-    /// Fixture seam, debug builds only: a scripted turn has a send in flight
-    /// with no client, so the running-status row comes from the same flag a
-    /// press sets -- never from a second notion of "busy".
-    #[cfg(debug_assertions)]
-    pub(crate) fn fixture_sending(&mut self, sending: bool) {
-        self.sending = sending;
-    }
-
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -161,6 +153,7 @@ impl Composer {
     /// Send is armed for a non-blank draft, a staged picture, or both,
     /// with no send in flight. Pictures alone send: a captioned image
     /// needs no words beside it.
+    #[cfg(test)]
     pub fn can_send(&self) -> bool {
         !self.sending && (!self.text.trim().is_empty() || !self.images.is_empty())
     }
@@ -172,6 +165,7 @@ impl Composer {
     /// `queue_press`, and it goes out when the in-flight send lands.
     /// A staged quote rides along for context and clears, so one
     /// reply quotes one send.
+    #[cfg(test)]
     pub fn begin_send(&mut self) -> Option<Dispatch> {
         if !self.can_send() {
             return None;
@@ -226,6 +220,7 @@ impl Composer {
     }
 
     /// Drop the staged quote without sending. The Cancel × beside it.
+    #[cfg(test)]
     pub fn clear_reply(&mut self) {
         self.reply = None;
     }
@@ -280,6 +275,7 @@ impl Composer {
     /// draft waits in line instead of the press dropping. `false`
     /// when nothing is sendable or the line is already taken -- then
     /// the draft stands exactly as typed, unqueued and uneaten.
+    #[cfg(test)]
     pub fn queue_press(&mut self, scope: Option<String>) -> bool {
         if !self.sending || (self.text.trim().is_empty() && self.images.is_empty()) {
             return false;

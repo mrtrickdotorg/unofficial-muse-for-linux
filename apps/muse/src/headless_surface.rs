@@ -49,10 +49,6 @@ impl ChatSurface for HeadlessSurface {
 
     fn notice(&self, _text: &str, _visible: bool) {}
 
-    fn panel_name(&self, _text: &str) {}
-
-    fn panel_status(&self, _text: &str, _connected: bool) {}
-
     fn older_label(&self, _text: &str, _sensitive: bool) {}
 
     fn model_reset(&self) {}
@@ -60,17 +56,6 @@ impl ChatSurface for HeadlessSurface {
     fn model_add(&self, _id: &str) {}
 
     fn model_select(&self, _id: Option<&str>) {}
-
-    fn on_model_changed(&self, _picked: std::rc::Rc<dyn Fn(String)>) {}
-
-    fn panel_shown(&self) -> bool {
-        // The panel's own cache carries its state to a page; nothing folds
-        // without widgets, so it reads as open rather than lying about a
-        // transition the reader could never make.
-        true
-    }
-
-    fn show_panel(&self, _shown: bool) {}
 
     fn render_rows(
         &self,
@@ -91,16 +76,6 @@ impl ChatSurface for HeadlessSurface {
     }
 
     fn pending(&self, _showing: bool) {}
-
-    fn focus_transcript(&self) -> bool {
-        false
-    }
-
-    fn focus_input(&self) -> bool {
-        false
-    }
-
-    fn render_panel(&self, _snapshot: &muse_account::TasksSnapshot) {}
 
     fn render_identity(&self, _identity: Option<&muse_account::AccountIdentity>) {}
 
@@ -134,11 +109,4 @@ impl ChatSurface for HeadlessSurface {
     }
 
     fn defer_scroll_to_bottom(&self) {}
-
-    fn scroll_anchor(&self) -> f64 {
-        // Nothing scrolls: the anchor is the zero the restore pays nothing for.
-        0.0
-    }
-
-    fn restore_scroll_anchor(&self, _anchor: f64) {}
 }

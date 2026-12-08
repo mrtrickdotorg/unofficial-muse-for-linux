@@ -17,8 +17,6 @@
 //! address it opened, so the page paints the app's sentence rather than its
 //! own.
 
-use gtk4::gio;
-
 /// Where the extension page lives: the path 15.1 opens, on Muse's own host.
 pub(crate) const EXTENSION_URL: &str = "https://muse.ai/chrome-extension";
 

@@ -9,14 +9,6 @@ pub(crate) use crate::account_state::*;
 pub(crate) use crate::surface_state::*;
 
 thread_local! {
-    /// What Quick Chat has handed to the app's send path, bounded so a long
-    /// session cannot grow it. The widget test read this to prove one press is
-    /// one message; the headless surface keeps the store for the same proof.
-    pub(crate) static QUICK_SENDS: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-thread_local! {
     pub(crate) static ACTIVITY_STORE: std::cell::RefCell<HeldActivity> =
         std::cell::RefCell::new(HeldActivity::default());
 }
@@ -26,16 +18,6 @@ thread_local! {
         std::cell::RefCell::new(HeldConnectors::default());
     pub(crate) static CONNECTOR_DETAIL: std::cell::RefCell<HeldConnectorDetail> =
         std::cell::RefCell::new(HeldConnectorDetail::default());
-    /// The connector whose Disconnect press is armed. Its own arm, so no
-    /// other control's press can confirm or cancel it.
-    pub(crate) static CONNECTOR_DISCONNECT_ARMED: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
-    /// The custom connector whose Delete press is armed: its own arm, so a
-    /// connector disconnect press never spends it and vice versa.
-    pub(crate) static CUSTOM_DELETE_ARMED: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
-    pub(crate) static CONNECTOR_WRITES: std::cell::RefCell<Vec<ConnectorWrite>> =
-        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {

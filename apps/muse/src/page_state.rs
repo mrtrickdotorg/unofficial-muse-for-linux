@@ -632,20 +632,6 @@ pub(crate) fn memory_entry_view(entry: &muse_account::MemoryEntry) -> MemoryEntr
     }
 }
 
-/// What an opened passage prints: its body, or the service's own reason it no
-/// longer holds that address.
-pub(crate) fn memory_entry_text(entry: &MemoryEntryView) -> String {
-    if entry.found {
-        return entry.text.clone();
-    }
-    match entry.reason.as_deref().map(str::trim) {
-        Some(reason) if !reason.is_empty() => {
-            format!("The service no longer holds that memory: {reason}")
-        }
-        _ => "The service no longer holds that memory.".to_owned(),
-    }
-}
-
 /// What the memory page has to say for itself: the query, how many hits came
 /// back, and any returned row this build could not read. One sentence, so the
 /// native page and the web page cannot report the same read differently.
