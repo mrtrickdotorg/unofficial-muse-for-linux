@@ -36,6 +36,9 @@ serde_json = "1"
 # Already the app's through GTK: its checksum is the SHA-256 the
 # updater verifies downloads with, so the check needs no new crate.
 glib = "0.21"
+# The launch's own application object: name ownership and activation without
+# GTK (the window is a child process with its own GTK generation).
+gio = "0.21"
 libc = "0.2"
 # `proxy-from-env` so a seat behind a proxy can reach the release feed at all;
 # without it the check ignores the proxy its other traffic uses and hangs.

@@ -565,9 +565,8 @@ impl Chat {
         chat
     }
 
-    /// The same state and logic with nothing to paint: the renderer's
-    /// retirement path, and the seam a test drives without GTK.
-    #[allow(dead_code)] // Tests drive it; production still builds the GTK surface.
+    /// The same state and logic with nothing to paint: the shell launch's host
+    /// (see `main`), and the seam a test drives without GTK.
     pub(crate) fn headless() -> Rc<Self> {
         Self::new(
             Rc::new(crate::headless_surface::HeadlessSurface::new()),
@@ -1134,13 +1133,24 @@ impl Chat {
         {
             chat.load(&link.python, &link.config_dir);
         }
-        // Liveness is push-woken polling: the live worker sends one
-        // wake per delivered subscription event, and an 8s fallback
-        // re-read covers a dead worker. Every round goes through the
-        // ticket slot, so each no-ops while a send or connect holds it.
+        chat.start_beats();
+        (chat, widgets)
+    }
+
+    /// The beats a launch runs beside its surface, with no widget named: the
+    /// live subscription's wake channel and the one-second loop that reads on
+    /// a wake or on the eight-second fallback. `build` installs them beside the
+    /// window's widgets; a headless launch (see `main`) installs the same ones
+    /// with no window at all, so a second surface cannot drift from the first.
+    ///
+    /// Liveness is push-woken polling: the live worker sends one wake per
+    /// delivered subscription event, and an 8s fallback re-read covers a dead
+    /// worker. Every round goes through the ticket slot, so each no-ops while a
+    /// send or connect holds it.
+    pub(crate) fn start_beats(self: &Rc<Self>) {
         let (live_tx, live_rx) = std::sync::mpsc::channel::<()>();
-        *chat.live_tx.borrow_mut() = Some(live_tx);
-        let weak = Rc::downgrade(&chat);
+        *self.live_tx.borrow_mut() = Some(live_tx);
+        let weak = Rc::downgrade(self);
         let mut ticks = 0u8;
         gtk4::glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
             let mut woke = false;
@@ -1179,7 +1189,6 @@ impl Chat {
             }
             gtk4::glib::ControlFlow::Continue
         });
-        (chat, widgets)
     }
 
     /// The model picker: the service's listing fills it, a change

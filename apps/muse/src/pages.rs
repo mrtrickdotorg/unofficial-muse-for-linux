@@ -5957,6 +5957,21 @@ pub(crate) fn update_press_routes(
     (check, install)
 }
 
+/// The same two presses with no window of ours to paint: the shell launch holds
+/// the updater's state and its own page is the card, so the state, the worker
+/// and the cache are shared with the native card and only the widget repaint is
+/// absent. One implementation, so the two surfaces cannot answer differently.
+pub(crate) fn headless_update_press_routes(
+    updates: std::rc::Rc<std::cell::RefCell<super::update::UpdateCheck>>,
+) -> (crate::webui::WebUpdateCheck, crate::webui::WebUpdateInstall) {
+    let check_updates = updates.clone();
+    let check = std::rc::Rc::new(move || check_for_updates(check_updates.clone(), None, None))
+        as crate::webui::WebUpdateCheck;
+    let install = std::rc::Rc::new(move || install_update(updates.clone(), None, None))
+        as crate::webui::WebUpdateInstall;
+    (check, install)
+}
+
 impl HeldSignin {
     /// The form's own starting state: what the app detects and where it would
     /// save, so a page opens on the same defaults as the native form.
@@ -7527,7 +7542,7 @@ fn fill_settings(ctx: &Ctx, page: &gtk4::Box) -> bool {
         )),
         None => info.set_text("No saved link."),
     }
-    paint_updates(ctx, Some(page));
+    paint_updates(Some(ctx), &ctx.updates, Some(page));
     paint_settings_voices(page);
     // Check on visit when due: the feed read is cheap and the result
     // waits on the settings page instead of interrupting anything.
@@ -7588,13 +7603,17 @@ pub(crate) fn paint_settings_voices(page: &gtk4::Box) {
 /// state to the page's caches. One controller, two renderers: the native card
 /// and the page's card offer the same press, and this is the one place a change
 /// from either becomes visible, so neither surface has to poll the other.
-fn paint_updates(ctx: &Ctx, page: Option<&gtk4::Box>) {
+fn paint_updates(
+    ctx: Option<&Ctx>,
+    updates: &std::rc::Rc<std::cell::RefCell<super::update::UpdateCheck>>,
+    page: Option<&gtk4::Box>,
+) {
     let appimage = super::update::running_as_appimage();
     // The eligibility and the last answer travel to the web view as data, so
     // its page and this section cannot tell two different stories. This cache
     // is the only thing the Settings page reads.
     let projected = {
-        let state = ctx.updates.borrow();
+        let state = updates.borrow();
         updates_view_from(&state, appimage)
     };
     // A press answers before the worker does, so the page's own read can land
@@ -7605,6 +7624,11 @@ fn paint_updates(ctx: &Ctx, page: Option<&gtk4::Box>) {
     if settings_updates_cache(projected) {
         crate::webui::settings_updates_changed();
     }
+    // The cache is the whole paint for a headless host: a launch with no
+    // native window has no card to find, and its page is the card.
+    let Some(ctx) = ctx else {
+        return;
+    };
     // A press can come from the page's card, which has no widget of its own:
     // the native card is found where the app keeps it, so one press leaves both
     // renderers showing the same state.
@@ -7617,7 +7641,7 @@ fn paint_updates(ctx: &Ctx, page: Option<&gtk4::Box>) {
         return;
     };
     let find = |name: &str| find_widget(card.upcast_ref(), name);
-    let state = ctx.updates.borrow();
+    let state = updates.borrow();
     if let Some(widget) = find("updates-status")
         && let Ok(label) = widget.downcast::<gtk4::Label>()
     {
@@ -7664,43 +7688,53 @@ fn paint_updates(ctx: &Ctx, page: Option<&gtk4::Box>) {
 /// card is up repaints whatever it says, including failures. The refusal is the
 /// same sentence on both surfaces.
 fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
+    check_for_updates(ctx.updates.clone(), Some(ctx.clone()), page.cloned())
+}
+
+/// [`do_check`] over the updater's held state, with the native card optional: a
+/// shell launch has no window of ours to paint, so its page is the card and the
+/// cache write is the whole repaint.
+fn check_for_updates(
+    updates: std::rc::Rc<std::cell::RefCell<super::update::UpdateCheck>>,
+    ctx: Option<Ctx>,
+    page: Option<gtk4::Box>,
+) -> Result<(), String> {
     updates_here(super::update::running_as_appimage())?;
     {
-        let mut state = ctx.updates.borrow_mut();
+        let mut state = updates.borrow_mut();
         if state.busy {
             // A second press while one runs is refused, and the sentence is
             // painted: both cards say why nothing happened rather than leaving
             // the reader with a button that seemed to do nothing.
             state.status = CHECK_REFUSAL.to_owned();
             drop(state);
-            paint_updates(ctx, page);
+            paint_updates(ctx.as_ref(), &updates, page.as_ref());
             return Err(CHECK_REFUSAL.to_owned());
         }
         state.busy = true;
         state.status = CHECKING_STATUS.to_owned();
     }
-    paint_updates(ctx, page);
+    paint_updates(ctx.as_ref(), &updates, page.as_ref());
     let started = std::time::Instant::now();
     let (done_tx, done_rx) =
         std::sync::mpsc::channel::<Result<super::update::ReleaseInfo, String>>();
     std::thread::spawn(move || {
         let _ = done_tx.send(super::update::fetch_latest());
     });
-    let ctx = ctx.clone();
-    let page_owned = page.cloned();
+    let updates_for_timer = updates;
     // Read on the windows' cadence: an idle source would spin a core here.
     gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         if started.elapsed() > CHECK_DEADLINE {
             {
-                let mut state = ctx.updates.borrow_mut();
+                let mut state = updates_for_timer.borrow_mut();
                 state.busy = false;
                 state.status = CHECK_TIMEOUT_STATUS.to_owned();
                 state.info = None;
             }
-            paint_updates(&ctx, page_owned.as_ref());
+            paint_updates(ctx.as_ref(), &updates_for_timer, page.as_ref());
             eprintln!(
                 "muse: update check answered: {}",
-                ctx.updates.borrow().status
+                updates_for_timer.borrow().status
             );
             return gtk4::glib::ControlFlow::Break;
         }
@@ -7710,15 +7744,15 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                 return gtk4::glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                let mut state = ctx.updates.borrow_mut();
+                let mut state = updates_for_timer.borrow_mut();
                 state.busy = false;
                 state.status = "Update check stopped without an answer.".to_owned();
-                paint_updates(&ctx, page_owned.as_ref());
+                paint_updates(ctx.as_ref(), &updates_for_timer, page.as_ref());
                 return gtk4::glib::ControlFlow::Break;
             }
         };
         {
-            let mut state = ctx.updates.borrow_mut();
+            let mut state = updates_for_timer.borrow_mut();
             state.busy = false;
             match answer {
                 Ok(info) => {
@@ -7744,10 +7778,10 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                 }
             }
         }
-        paint_updates(&ctx, page_owned.as_ref());
+        paint_updates(ctx.as_ref(), &updates_for_timer, page.as_ref());
         eprintln!(
             "muse: update check answered: {}",
-            ctx.updates.borrow().status
+            updates_for_timer.borrow().status
         );
         gtk4::glib::ControlFlow::Break
     });
@@ -7759,11 +7793,21 @@ fn do_check(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
 /// before this one exits); a failed restart reports in the panel with
 /// the staged path instead of leaving the reader with nothing.
 fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
+    install_update(ctx.updates.clone(), Some(ctx.clone()), page.cloned())
+}
+
+/// [`do_update_action`] over the updater's held state, with the native card
+/// optional: the shell launch's page is the card, so only the cache is written.
+fn install_update(
+    updates: std::rc::Rc<std::cell::RefCell<super::update::UpdateCheck>>,
+    ctx: Option<Ctx>,
+    page: Option<gtk4::Box>,
+) -> Result<(), String> {
     // The action is gated like the check: the card offers neither press on a
     // copy that updates through its own channel, and the app agrees.
     updates_here(super::update::running_as_appimage())?;
     let (info, staged) = {
-        let state = ctx.updates.borrow();
+        let state = updates.borrow();
         (state.info.clone(), state.staged.clone())
     };
     if let Some(staged) = staged {
@@ -7773,19 +7817,19 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
         // for the real thing, which is the only place the relaunch is driven.
         if super::update::harness_feed().is_some() && !super::update::restart_allowed() {
             const REFUSAL: &str = "Restart is disabled in this harness copy.";
-            ctx.updates.borrow_mut().status = REFUSAL.to_owned();
-            paint_updates(ctx, page);
+            updates.borrow_mut().status = REFUSAL.to_owned();
+            paint_updates(ctx.as_ref(), &updates, page.as_ref());
             return Err(REFUSAL.to_owned());
         }
         {
-            let mut state = ctx.updates.borrow_mut();
+            let mut state = updates.borrow_mut();
             if state.busy {
                 return Err("The updater is already working.".to_owned());
             }
             state.busy = true;
             state.status = "Restarting into the update…".to_owned();
         }
-        paint_updates(ctx, page);
+        paint_updates(ctx.as_ref(), &updates, page.as_ref());
         let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let staged_for_worker = staged.clone();
         std::thread::spawn(move || {
@@ -7810,8 +7854,9 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                     }),
             );
         });
-        let ctx = ctx.clone();
-        let page_owned = page.cloned();
+        let updates_for_restart = updates.clone();
+        let ctx_for_restart = ctx.clone();
+        let page_for_restart = page.clone();
         // Read on the windows' cadence: an idle source would spin a core.
         gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
             let answer = match done_rx.try_recv() {
@@ -7820,10 +7865,14 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                     return gtk4::glib::ControlFlow::Continue;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    let mut state = ctx.updates.borrow_mut();
+                    let mut state = updates_for_restart.borrow_mut();
                     state.busy = false;
                     state.status = "Restart check stopped without an answer.".to_owned();
-                    paint_updates(&ctx, page_owned.as_ref());
+                    paint_updates(
+                        ctx_for_restart.as_ref(),
+                        &updates_for_restart,
+                        page_for_restart.as_ref(),
+                    );
                     return gtk4::glib::ControlFlow::Break;
                 }
             };
@@ -7831,10 +7880,14 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                 // The new copy proved it stays up: this one goes.
                 Ok(()) => std::process::exit(0),
                 Err(message) => {
-                    let mut state = ctx.updates.borrow_mut();
+                    let mut state = updates_for_restart.borrow_mut();
                     state.busy = false;
                     state.status = message;
-                    paint_updates(&ctx, page_owned.as_ref());
+                    paint_updates(
+                        ctx_for_restart.as_ref(),
+                        &updates_for_restart,
+                        page_for_restart.as_ref(),
+                    );
                 }
             }
             gtk4::glib::ControlFlow::Break
@@ -7845,20 +7898,21 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
         return Err("Nothing to install yet: check for updates first.".to_owned());
     };
     {
-        let mut state = ctx.updates.borrow_mut();
+        let mut state = updates.borrow_mut();
         if state.busy {
             return Err("The updater is already working.".to_owned());
         }
         state.busy = true;
         state.status = "Downloading the update…".to_owned();
     }
-    paint_updates(ctx, page);
+    paint_updates(ctx.as_ref(), &updates, page.as_ref());
     let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<std::path::PathBuf, String>>();
     std::thread::spawn(move || {
         let _ = done_tx.send(super::update::download_staged(&info));
     });
-    let ctx = ctx.clone();
-    let page_owned = page.cloned();
+    let updates_for_download = updates.clone();
+    let ctx_for_download = ctx.clone();
+    let page_for_download = page.clone();
     // Read on the windows' cadence: an idle source would spin a core.
     gtk4::glib::timeout_add_local(ANSWER_POLL, move || {
         let answer = match done_rx.try_recv() {
@@ -7867,15 +7921,19 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                 return gtk4::glib::ControlFlow::Continue;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                let mut state = ctx.updates.borrow_mut();
+                let mut state = updates_for_download.borrow_mut();
                 state.busy = false;
                 state.status = "Update download stopped without an answer.".to_owned();
-                paint_updates(&ctx, page_owned.as_ref());
+                paint_updates(
+                    ctx_for_download.as_ref(),
+                    &updates_for_download,
+                    page_for_download.as_ref(),
+                );
                 return gtk4::glib::ControlFlow::Break;
             }
         };
         {
-            let mut state = ctx.updates.borrow_mut();
+            let mut state = updates_for_download.borrow_mut();
             state.busy = false;
             match answer {
                 Ok(staged) => {
@@ -7890,7 +7948,11 @@ fn do_update_action(ctx: &Ctx, page: Option<&gtk4::Box>) -> Result<(), String> {
                 }
             }
         }
-        paint_updates(&ctx, page_owned.as_ref());
+        paint_updates(
+            ctx_for_download.as_ref(),
+            &updates_for_download,
+            page_for_download.as_ref(),
+        );
         gtk4::glib::ControlFlow::Break
     });
     Ok(())

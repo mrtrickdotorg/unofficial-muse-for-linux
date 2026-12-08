@@ -35,7 +35,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
@@ -44,11 +43,6 @@ use muse_account::AccountClient;
 
 use crate::ANSWER_POLL;
 use crate::webui::{Answer, WebRoutes, handle_command_with, reply_for};
-
-/// Whether this launch opens the Tauri window. Decided once, because both the
-/// shell and the activation handler ask, and the answer must not move under
-/// them.
-static MODE: OnceLock<bool> = OnceLock::new();
 
 /// Whether the window has built and shown a usable Tauri window.
 static READY: AtomicBool = AtomicBool::new(false);
@@ -80,11 +74,6 @@ thread_local! {
     static QUIT: std::cell::RefCell<Option<Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The shell window is the app's only window; the answer never changes.
-pub(crate) fn tauri() -> bool {
-    *MODE.get_or_init(choose)
-}
-
 /// The page the window opens on: the sign-in surface until the app holds a
 /// link, then the shell. The window has no state of its own, so the app names
 /// it -- over `MUSE_WINDOW_PAGE` at launch, and with a `show` line after a link.
@@ -101,33 +90,6 @@ fn boot_page_for(linked: Option<bool>) -> &'static str {
         Some(true) => "shell",
         _ => "signin",
     }
-}
-
-/// The shell window and nothing else. `MUSE_SHELL=gtk` is refused by name -- a
-/// request for the retired window must not silently open anything -- and a
-/// build without the binary exits with its reason instead of showing a GTK
-/// surface.
-fn choose() -> bool {
-    match std::env::var("MUSE_SHELL")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "gtk" => eprintln!("muse: MUSE_SHELL=gtk is retired; the GTK window no longer exists"),
-        "tauri" | "" => {}
-        other => eprintln!(
-            "muse: MUSE_SHELL={other} is not a window this app opens; using the shell window"
-        ),
-    }
-    let Some(binary) = window_binary() else {
-        eprintln!(
-            "muse: the shell window binary is missing (build apps/muse-window, or set MUSE_WINDOW_BIN); this app has no GTK window"
-        );
-        std::process::exit(1);
-    };
-    eprintln!("muse: opening the shell window {}", binary.display());
-    true
 }
 
 /// The window binary: `MUSE_WINDOW_BIN`, else beside this executable, else the
@@ -169,15 +131,16 @@ pub(crate) fn install(client: Option<AccountClient>, routes: WebRoutes) {
     SOURCE.with(|slot| *slot.borrow_mut() = Some(Source { client, routes }));
 }
 
-/// Start the window and answer it. False means no window was started, with the
-/// reason logged, so the caller can still present the native one.
+/// Start the window and answer it. False means no window was started, and the
+/// caller ends the launch: there is no second surface to present.
 pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
-    if !tauri() {
-        return false;
-    }
     let Some(binary) = window_binary() else {
+        eprintln!(
+            "muse: the shell window binary is missing (build apps/muse-window, or set MUSE_WINDOW_BIN); this app has no GTK window"
+        );
         return false;
     };
+    eprintln!("muse: opening the shell window {}", binary.display());
     let page = boot_page();
     PAGE.with(|slot| *slot.borrow_mut() = page);
     let mut command = Command::new(&binary);
@@ -244,9 +207,6 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
 /// Raise the window a second launch activated: one control line, and the window
 /// brings itself forward.
 pub(crate) fn raise() {
-    if !tauri() {
-        return;
-    }
     eprintln!("muse: raising the shell window");
     write(&serde_json::json!({ "raise": true }));
 }
@@ -255,13 +215,13 @@ pub(crate) fn raise() {
 /// its own snapshot again. Only the page's name crosses the pipe -- the window
 /// owns the hook -- and a launch with no shell window simply drops the line.
 pub(crate) fn page_changed(page: &'static str) {
-    // The writer exists only while a shell window does, so a launch on the
-    // native window drops the line here rather than needing its own gate.
+    // The writer exists only while a shell window does, so a launch before the
+    // window starts drops the line here rather than needing its own gate.
     write(&serde_json::json!({ "nudge": page }));
 }
 
 /// The link was saved: hand the window the shell document over the same pipe.
-/// The payload is the app's own `shell.snapshot` after `show_main` installed the
+/// The payload is the app's own `shell.snapshot` after the launch installed the
 /// routes, so the window reloads into a shell that already has answers. No mode
 /// gate, like [`page_changed`]: with no window there is no writer and the line
 /// goes nowhere.
@@ -299,9 +259,6 @@ pub(crate) fn show_signin() {
 /// knows when the name arrives, while the window could only guess by asking
 /// again.
 pub(crate) fn account_named() {
-    if !tauri() {
-        return;
-    }
     push_drawer_boot();
 }
 
