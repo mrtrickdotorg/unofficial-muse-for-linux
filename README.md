@@ -19,7 +19,7 @@ chmod +x unofficial-muse-for-linux-x86_64.AppImage
 
 That one file is the whole app: the state layer, its shell window, the icon set at every desktop size, the desktop entry and the app metadata. Once you're running from the AppImage, updates arrive in the app itself: it checks, verifies the download's size and checksum, swaps the file it was launched from in place, and relaunches. Your session is never touched.
 
-The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1, because the state layer's GTK 4 and WebKitGTK 6.0 cannot share a process with them. The AppImage carries that pair beside its own GTK 4 stack — the window binary, the WebKitGTK 4.1 helper tree and its library closure — and points that engine at the bundle before the window starts. Where the window cannot come up, the app opens its own GTK 4 window instead — the same pages in the fallback renderer — so the bundle still starts anywhere the GTK 4 side does.
+The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1, because the state layer's GTK 4 and WebKitGTK 6.0 cannot share a process with them. The AppImage carries that pair beside its own GTK 4 stack — the window binary, the WebKitGTK 4.1 helper tree and its library closure — and points that engine at the bundle before the window starts. If the shell window cannot start, the app reports the failure and exits.
 
 ## What it's like inside
 
@@ -38,7 +38,7 @@ The window follows the same menu as muse.ai, in the same order — **Chat, Searc
 
 ## Your agent, carefully
 
-If you want your Muse to be able to *do* things on this machine, there's a separate **local host** you can start, on purpose, that registers the machine with your account. It's deliberately narrow:
+If you want your Muse to be able to *do* things on this machine, the **local host** registers the machine with your account. Choose folders and start it once. Muse restores those folders and reconnects the host automatically on later app launches. Stop & revoke all clears the saved folders and turns off automatic startup. It's deliberately narrow:
 
 - File operations only — create, read, search, edit, rename, delete-to-Trash — and only inside folders you explicitly grant.
 - Each write can require a one-time approval card. There is also an explicit, saved per-folder permission to allow writes in selected writable folders without a card; it is off unless you enable it and applies again when you re-grant that folder. Turning the permission off clears it. **Stop & revoke all ends the current session and revokes active grants, but the saved permission remains until you turn it off.**
@@ -46,7 +46,7 @@ If you want your Muse to be able to *do* things on this machine, there's a separ
 
 Sign-in never asks this app for your password: it opens an isolated browser login you control, or uses an existing local Muse session you point it at. The account connection rides an explicitly selected, unsupported community adapter against your own Muse session — pinned, inspectable, and described plainly in [account integration](docs/account-integration.md). Your session jar is a private plaintext credential; treat it like one.
 
-A launch inside the bundle opens the sign-in page, and a first run pays its setup behind that page without opening the first-run page. A native launch waits for the WebView check before its startup surface: the first-run page on a first run, the sign-in page otherwise, with the first-run dialog and the GTK form as the fallback for a build without a working WebView. A launch that already has a linked account, and no first run, goes straight to the app without waiting for that check.
+The shell opens on sign-in until an account is linked. With a saved, consented link it opens directly on the main shell.
 
 ## Honest edges
 
@@ -54,7 +54,7 @@ This is early, spare-time software, and we'd rather label the gaps than hide the
 
 - The service's connector list currently answers 500, and Library preview is blocked on the service side (it returns no URL for any artifact), so both are wired-but-waiting.
 - **Stop & revoke all** ends the current session and revokes active grants. It does not clear saved write permissions by itself; the web UI asks whether to clear them at stop, and **Clear saved write permissions** is always available in the native Local host settings.
-- Computer control is intentionally not built.
+- The Computer page supports local pointer and keyboard actions through a consented desktop portal session. Agent-driven input is still pending.
 - Live proofs still owed are tracked in the [Mac parity roadmap](docs/mac-parity-roadmap.md), which is also where the current ordering lives; [feature parity](docs/feature-parity.md) has the row-level state.
 
 ## Account setup
@@ -102,9 +102,7 @@ is spawned by the app and has nothing to show alone, which is why its desktop en
 
 The app's window is `apps/muse-window`: a Tauri 2 window over the React pages in `apps/muse/ui`,
 which the app spawns as a child process and answers over its own pipes -- the two cannot share a
-process, because the app is GTK 4 + WebKitGTK 6.0 and the window is GTK 3 + 4.1. The native GTK
-shell stays compiled as the fallback for a clone with no window binary or no saved link; no script,
-harness or doc drives it, because the surface this port is checked on is the shell window.
+process, because the app is GTK 4 + WebKitGTK 6.0 and the window is GTK 3 + 4.1. See [GTK renderer retirement](docs/gtk-retirement.md) for the remaining work in the state layer.
 
 The workspace separates filesystem policy (`muse-linux-core`), the account subprocess adapter
 (`muse-account`), experimental developer-API/runtime crates (experiments, not account sign-in), and

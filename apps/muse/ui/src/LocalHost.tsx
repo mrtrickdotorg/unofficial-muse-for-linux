@@ -76,13 +76,11 @@ export function LocalHost() {
     if (writing) return;
     const shouldClear = data?.policy_on
       ? window.confirm(
-          "Stop & revoke all ends active grants, but saved write permission remains. Clear those saved permissions too?",
+          "Stop & revoke all ends active grants, clears remembered folders, and turns off automatic startup. Clear saved write permissions too?",
         )
       : false;
     const stopped = await write("stop", "localhost.stop", {});
-    if (stopped && shouldClear) {
-      await write("clear_policy", "localhost.clear_policy", {});
-    }
+    if (stopped && data?.policy_on) await write("clear_policy", "localhost.clear_policy", {});
   };
 
   const loadSnapshot = useCallback(async () => {
@@ -178,6 +176,7 @@ export function LocalHost() {
       {refusal && <div className="banner">Command failed: {refusal}</div>}
 
       <div className="host-boundary">
+        <p className="note">Choose folders and start once. Muse will restore those folders and connect this host automatically on future app launches. Stop & revoke all clears that setup.</p>
         <label className="host-check">
           <input
             type="checkbox"

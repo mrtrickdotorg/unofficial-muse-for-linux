@@ -22,7 +22,9 @@ Dec 6, 2026: `peers.status` in the pinned bridge (`muse-mcp` `7419708`), a copy-
 `connections.refresh`, and a Connections page that prints the disabled state and the runtime's
 own catalog. G2 closed as a boundary on the same day: usage is served by Abra GraphQL
 (`abra_sess`/`abra_csrf`), not a gateway route, so no meter is buildable from the recorded
-surfaces.
+surfaces. G3 shipped contact name and organization edits through the React detail pane and CardDAV.
+G4 streaming dictation is blocked pending a complete reference handshake. Single-shot dictation remains available.
+See the [15.1 implementation notes](endo-15.1-recon.md) for the tests and probe results.
 
 **Nov 30, 2026 — 14.1 recon.** The `Muse-14.1.dmg` reference is frozen with its full parity
 evaluation and the resulting work order in [endo-14.1-recon.md](endo-14.1-recon.md):
@@ -45,10 +47,9 @@ nothing else is reachable; built-but-unshown pages stay unshown, and the Local h
 alone stays stacked for folder-grant management. Computer Control was unsurfaced until
 Nov 14, 2026, when Patrick surfaced it under the bottom Menu (beside Policy): the built
 portal page -- a consent-gated RemoteDesktop session with per-action Allow-once approvals
-and safe local test actions -- is reachable there now, and its live portal proof on his
-laptop is the next step. Agent-driven control (the service invoking this machine as a
-node) remains unbuilt: the node routes are recorded but the invoke shape is not, so that
-layer starts with a probe, the same discipline as the attach probe.
+and safe local test actions -- is reachable there now. The local portal actions were subsequently verified on KDE.
+The agent-driven layer advertises
+only a probe. Its live invocation and the input approval wiring remain pending.
 
 **Web parity batch (Nov 12–13).** Feed posts render their widget attachments in a
 navigation-locked WebView with a text fallback, with native Discuss; the right panel mirrors

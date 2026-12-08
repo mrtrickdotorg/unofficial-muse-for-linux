@@ -72,7 +72,7 @@ const DEVICE_LABEL: &str = "Linux";
 /// Local-host copy. The identity is one persisted id per installation; this
 /// text previously claimed a random per-session device and a screenshot showed
 /// it contradicting the registration notice, so it is named and guarded.
-const IDENTITY_COPY: &str = "The device identity is created once per installation, stored owner-only beside your account config, and reused after restart, so Muse attributes chats to this same machine. Chats are attributed to this Linux host only while it is registered. Stop, account disconnect/error/change, or window close revokes all grants and approvals. No automatic restart or persistent broad grants; existing Muse settings are never changed.";
+const IDENTITY_COPY: &str = "The device identity is created once per installation, stored owner-only beside your account config, and reused after restart, so Muse attributes chats to this same machine. Chats are attributed to this Linux host only while it is registered. Stop, account disconnect/error/change, or window close revokes active grants and approvals. Folders you explicitly remember are restored on the next app launch; Stop & revoke all clears them.";
 /// Shown after the page's own "Registered with Muse" prefix, so it must not
 /// repeat that phrase; doing so rendered "Registered with Muse · Registered
 /// with Muse. …" on screen.
@@ -94,7 +94,54 @@ fn node_id_is_valid(value: &str) -> bool {
 /// identity. Grant ids are minted per session, so the choice is stored by
 /// the folder's own path and re-applied to a later grant of that folder.
 const POLICY_FILE: &str = "local-host-policy.json";
+const GRANTS_FILE: &str = "local-host-grants.json";
 const POLICY_SAVE_FAILED: &str = "Could not save the folder permission.";
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedGrant {
+    path: String,
+    writable: bool,
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+struct SavedGrants {
+    enabled: bool,
+    #[serde(default)]
+    account: Option<String>,
+    folders: Vec<SavedGrant>,
+}
+
+fn grants_path(directory: &std::path::Path) -> std::path::PathBuf {
+    directory.join(GRANTS_FILE)
+}
+
+fn load_saved_grants(directory: &std::path::Path) -> SavedGrants {
+    std::fs::read(grants_path(directory))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_grants(directory: &std::path::Path, grants: &SavedGrants) -> Result<(), &'static str> {
+    use std::io::Write as _;
+    let body = serde_json::to_vec(grants).map_err(|_| POLICY_SAVE_FAILED)?;
+    let staged = directory.join(format!(".{GRANTS_FILE}.{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&staged).map_err(|_| POLICY_SAVE_FAILED)?;
+    if file.write_all(&body).is_err() || file.sync_all().is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(POLICY_SAVE_FAILED);
+    }
+    std::fs::rename(&staged, grants_path(directory)).map_err(|_| POLICY_SAVE_FAILED)
+}
 
 fn policy_path(directory: &std::path::Path) -> std::path::PathBuf {
     directory.join(POLICY_FILE)
@@ -487,6 +534,9 @@ impl Controller {
             return Err("Connect the account, consent and grant a folder before starting.");
         }
         let config = config.ok_or("Connect your Muse account first.")?;
+        let mut saved = load_saved_grants(&config.config_dir);
+        saved.enabled = true;
+        save_grants(&config.config_dir, &saved)?;
         // Saved permissions belong to the folders, not to a session's grant
         // ids, so they are re-applied to whatever this session grants.
         self.policies = load_folder_policies(&config.config_dir);
@@ -514,6 +564,142 @@ impl Controller {
         self.phase = Phase::Connecting;
         self.notice = "Waiting for the actual registration acknowledgement; not paired yet.".into();
         Ok(())
+    }
+    /// Restore only explicitly remembered folders whose original directory
+    /// identity still matches, then register the host for this app session.
+    pub(crate) fn start_saved(
+        &mut self,
+        config: BridgeConfig,
+        account: &str,
+    ) -> Result<(), &'static str> {
+        let saved = load_saved_grants(&config.config_dir);
+        if !saved.enabled || self.phase != Phase::Disconnected {
+            return Ok(());
+        }
+        if saved.account.as_deref() != Some(account) {
+            self.notice = "The linked account changed. Review folder access before reconnecting the local host.".into();
+            let _ = save_grants(&config.config_dir, &SavedGrants::default());
+            return Err("The saved local-host setup belongs to another account.");
+        }
+        for folder in saved.folders.into_iter().take(8) {
+            let path = PathBuf::from(&folder.path);
+            let Ok(canonical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if canonical != path {
+                continue;
+            }
+            let Ok(metadata) = std::fs::metadata(&canonical) else {
+                continue;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if metadata.dev() != folder.device || metadata.ino() != folder.inode {
+                    continue;
+                }
+            }
+            if !metadata.is_dir() {
+                continue;
+            }
+            let result = if folder.writable {
+                self.broker.grant(&canonical)
+            } else {
+                self.broker.grant_read_only(&canonical)
+            };
+            if result.is_err() {
+                continue;
+            }
+        }
+        if self.broker.grants().is_empty() {
+            self.notice =
+                "Saved folders are unavailable. Review folder access in Local host settings."
+                    .into();
+            return Err(
+                "Saved folders are unavailable. Review folder access in Local host settings.",
+            );
+        }
+        let result = self.start(Some(config), true);
+        if let Err(message) = result {
+            self.notice = message.into();
+        }
+        result
+    }
+
+    pub(crate) fn configure(&mut self, config_dir: PathBuf) {
+        self.config_dir = Some(config_dir);
+    }
+
+    /// Remember one folder after the user has explicitly granted it.
+    pub(crate) fn remember_grant(
+        &mut self,
+        path: &std::path::Path,
+        writable: bool,
+        account: &str,
+    ) -> Result<(), &'static str> {
+        let directory = self
+            .config_dir
+            .as_ref()
+            .ok_or("Link your account before granting folders.")?;
+        let canonical = std::fs::canonicalize(path).map_err(|_| "Folder could not be opened.")?;
+        let metadata = std::fs::metadata(&canonical).map_err(|_| "Folder could not be opened.")?;
+        if !metadata.is_dir() {
+            return Err("Choose a folder.");
+        }
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (0, 0);
+        let mut saved = load_saved_grants(directory);
+        if saved
+            .account
+            .as_deref()
+            .is_some_and(|saved_account| saved_account != account)
+        {
+            saved.folders.clear();
+        }
+        saved.account = Some(account.to_owned());
+        let path_string = canonical.display().to_string();
+        saved.folders.retain(|grant| grant.path != path_string);
+        saved.folders.push(SavedGrant {
+            path: path_string,
+            writable,
+            device,
+            inode,
+        });
+        if saved.folders.len() > 8 {
+            return Err("At most eight folders may be remembered.");
+        }
+        save_grants(directory, &saved)
+    }
+
+    pub(crate) fn grant_remembered(
+        &mut self,
+        path: PathBuf,
+        consent: bool,
+        writable: bool,
+        account: &str,
+    ) -> Result<(), &'static str> {
+        if !consent || self.phase != Phase::Disconnected || self.workers.load(Ordering::SeqCst) != 0
+        {
+            return Err("Stop the host and explicitly consent before granting a folder.");
+        }
+        if self.broker.grants().len() >= 8 {
+            return Err("At most eight folders may be granted.");
+        }
+        self.remember_grant(&path, writable, account)?;
+        self.grant(path, consent, writable)
+    }
+
+    /// Explicit Stop & revoke all disables the saved startup consent.
+    pub(crate) fn forget_setup(&mut self) -> Result<(), &'static str> {
+        let Some(directory) = self.config_dir.as_ref() else {
+            return Ok(());
+        };
+        save_grants(directory, &SavedGrants::default())
     }
     fn work(&self, work: impl FnOnce() -> Completed + Send + 'static) -> Result<(), &'static str> {
         self.workers
