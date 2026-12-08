@@ -3,7 +3,7 @@ name = "muse"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "Mac-parity Muse client for Linux (GTK4 + Libadwaita rewrite)"
+description = "Mac-parity Muse client for Linux (shell window + GLib state layer)"
 default-run = "muse"
 
 [[bin]]
@@ -11,7 +11,6 @@ name = "muse"
 path = "src/main.rs"
 
 [dependencies]
-adw = { package = "libadwaita", version = "0.8", features = ["v1_4"] }
 gtk4 = { version = "0.10.3", features = ["v4_8"] }
 muse-account = { path = "../../crates/muse-account" }
 # The connector pages' own wires: CalDAV reads plus staged creation, and IMAP

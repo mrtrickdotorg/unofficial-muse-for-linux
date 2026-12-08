@@ -32,7 +32,7 @@ jobs:
     - name: Install native GTK dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev pkg-config python3 python3-venv xauth xvfb \
+        sudo apt-get install --yes libgtk-4-dev libwebkitgtk-6.0-dev pkg-config python3 python3-venv xauth xvfb \
           python3-gi gir1.2-atspi-2.0 at-spi2-core dbus-x11 \
           libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev x11-utils
     - name: Install formatting and lint tools
@@ -57,10 +57,6 @@ jobs:
       # Pinned explicitly so the guard keeps failing builds even if the
       # workspace test invocation above is ever narrowed or excluded.
       run: cargo test -p muse --locked --test env_guard
-    - name: Run native account GUI smoke test
-      env:
-        TMPDIR: ${{ runner.temp }}
-      run: xvfb-run -a cargo test -p muse --locked -- --ignored --test-threads=1
     - name: Lint
       run: cargo clippy --workspace --all-targets --locked -- -D warnings
     - name: Build the shell window
