@@ -197,3 +197,26 @@ with them `gtk4`, `webkit6` and `libadwaita` leave `apps/muse/Cargo.toml` and
   builds no window, and the old GTK window would have needed `gtk::init`.
 - `window_state.rs` keeps only the file-format contract its tests pin, behind
   `#[cfg(test)]`; the shell window owns reading and writing the file.
+
+## What covers the deleted widget tests
+
+Deleting the GTK renderer deleted 55 running and 6 `#[ignore]` widget tests
+(365 -> 305 in the `muse` bin). That coverage did not move to prose: each of its
+jobs now belongs to a suite that still runs.
+
+| The widget tests checked | Where that is checked now |
+|---|---|
+| Transcript rows, day separators, pending and notice rows paint in order | `apps/muse/ui/src/Chat.test.tsx` (row rendering, day rows, pending turn, approvals) |
+| A press rewords every row from the one arm; a refusal shows as an answer | `Chat.test.tsx` refusal/answer cases; `Feed.test.tsx` unit-detail refusals |
+| Scroll follows the newest row only while the reader is at the bottom | `Chat.test.tsx` scroll cases; the shell keeps `follow` state in `Chat.tsx` |
+| The composer's chips, reply bar and mic states | `Chat.test.tsx`; `Chat` state transitions are unit-tested headlessly in `app.rs` |
+| Settings voice list, model picker, quick-chat entry | `Settings.test.tsx`, `QuickChat.test.tsx` |
+| Feed graphics are sanitized before they mount | `Feed.test.tsx` (script/event-handler stripping, script-URL neutralization) — replaced the Python source assertion that read the deleted builder |
+| A conversation renders and drives state with no widgets at all | `app.rs::headless_chat_renders_without_gtk` |
+
+The suites that stand behind that table: 305 `muse` bin tests (headless state,
+protocol, storage, routing), 315 React assertions across 27 test files, and 261
+Python bridge/host tests. The `xvfb` GUI step left the workflow with them: it
+ran zero tests once the widget tests were gone, and a gate that cannot fail is
+worse than no gate.
+
