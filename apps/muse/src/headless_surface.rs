@@ -9,8 +9,17 @@
 use crate::chat_surface::ChatSurface;
 use crate::composer::{Composer, ReplyQuote};
 
-#[allow(dead_code)] // Wired in when Chat grows its headless constructor.
+#[allow(dead_code)] // Driven by tests until the renderer retires.
 pub(crate) struct HeadlessSurface;
+
+#[allow(dead_code)] // Constructed by Chat::headless, which tests drive today.
+impl HeadlessSurface {
+    /// The surface with nothing to paint: the same chat logic, no widgets and
+    /// no GTK on the way.
+    pub(crate) fn new() -> Self {
+        Self
+    }
+}
 
 impl ChatSurface for HeadlessSurface {
     fn refresh_composer(&self, _composer: &Composer) {}
@@ -124,5 +133,12 @@ impl ChatSurface for HeadlessSurface {
         true
     }
 
-    fn scroll_to_bottom(&self) {}
+    fn defer_scroll_to_bottom(&self) {}
+
+    fn scroll_anchor(&self) -> f64 {
+        // Nothing scrolls: the anchor is the zero the restore pays nothing for.
+        0.0
+    }
+
+    fn restore_scroll_anchor(&self, _anchor: f64) {}
 }

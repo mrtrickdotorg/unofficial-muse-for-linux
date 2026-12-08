@@ -498,6 +498,84 @@ impl ChatWidgets {
 }
 
 impl Chat {
+    /// Assemble the chat's state around whatever paints it. The surface and
+    /// the session and composer handles are the only things a caller supplies;
+    /// every other field starts empty here, so the same logic runs beside the
+    /// GTK widgets and beside the headless surface.
+    pub(crate) fn new(
+        surface: Rc<dyn crate::chat_surface::ChatSurface>,
+        session: Rc<RefCell<Session>>,
+        composer: Rc<RefCell<Composer>>,
+    ) -> Rc<Self> {
+        let chat = Rc::new(Self {
+            session,
+            composer,
+            surface,
+            client: RefCell::new(None),
+            armed_delete: RefCell::new(None),
+            send_note: RefCell::new(None),
+            painted: RefCell::new(None),
+            follow_after_render: RefCell::new(false),
+            thread: RefCell::new(None),
+            thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
+            provider_turn: RefCell::new(None),
+            recording: RefCell::new(None),
+            preview_fetch: RefCell::new(false),
+            panel_fetch: RefCell::new(false),
+            panel_at: RefCell::new(None),
+            panel_tasks: RefCell::new(None),
+            panel_dragged: std::cell::Cell::new(false),
+            panel_press: std::cell::Cell::new(false),
+            retired: std::cell::Cell::new(false),
+            live_tx: RefCell::new(None),
+            older_exhausted: RefCell::new(false),
+            on_option: RefCell::new(None),
+            on_remove: RefCell::new(None),
+            on_react: RefCell::new(None),
+            on_reply: RefCell::new(None),
+            local_host: RefCell::new(super::local_host::Controller::new()),
+            local_host_sync: RefCell::new(false),
+        });
+        let weak = Rc::downgrade(&chat);
+        *chat.on_option.borrow_mut() = Some(std::rc::Rc::new(move |text: String| {
+            if let Some(chat) = weak.upgrade() {
+                // An option press sends its text as the reader's next
+                // message -- the same single-press path as the composer.
+                let _ = chat.send_text(text, Vec::new(), None, SendHome::Composer);
+            }
+        }) as OptionCallback);
+        {
+            let weak = Rc::downgrade(&chat);
+            *chat.on_react.borrow_mut() =
+                Some(std::rc::Rc::new(move |message_id: String, emoji: String| {
+                    if let Some(chat) = weak.upgrade() {
+                        chat.react_message(message_id, emoji);
+                    }
+                }) as ReactCallback);
+        }
+        {
+            let weak = Rc::downgrade(&chat);
+            *chat.on_reply.borrow_mut() =
+                Some(std::rc::Rc::new(move |message_id: String, text: String| {
+                    if let Some(chat) = weak.upgrade() {
+                        chat.stage_reply(message_id, text);
+                    }
+                }) as ReplyCallback);
+        }
+        chat
+    }
+
+    /// The same state and logic with nothing to paint: the renderer's
+    /// retirement path, and the seam a test drives without GTK.
+    #[allow(dead_code)] // Tests drive it; production still builds the GTK surface.
+    pub(crate) fn headless() -> Rc<Self> {
+        Self::new(
+            Rc::new(crate::headless_surface::HeadlessSurface::new()),
+            Rc::new(RefCell::new(Session::new())),
+            Rc::new(RefCell::new(Composer::new())),
+        )
+    }
+
     pub fn build(
         transcript: gtk4::ListBox,
         composer_row: ComposerRow,
@@ -756,61 +834,11 @@ impl Chat {
                 scrolled: &scrolled,
             },
         ));
-        let chat = Rc::new(Self {
-            session: Rc::new(RefCell::new(Session::new())),
-            composer: Rc::new(RefCell::new(Composer::new())),
+        let chat = Self::new(
             surface,
-            client: RefCell::new(None),
-            armed_delete: RefCell::new(None),
-            send_note: RefCell::new(None),
-            painted: RefCell::new(None),
-            follow_after_render: RefCell::new(false),
-            thread: RefCell::new(None),
-            thread_memo: std::cell::RefCell::new(crate::pages::TranscriptMemo::default()),
-            provider_turn: RefCell::new(None),
-            recording: RefCell::new(None),
-            preview_fetch: RefCell::new(false),
-            panel_fetch: RefCell::new(false),
-            panel_at: RefCell::new(None),
-            panel_tasks: RefCell::new(None),
-            panel_dragged: std::cell::Cell::new(false),
-            panel_press: std::cell::Cell::new(false),
-            retired: std::cell::Cell::new(false),
-            live_tx: RefCell::new(None),
-            older_exhausted: RefCell::new(false),
-            on_option: RefCell::new(None),
-            on_remove: RefCell::new(None),
-            on_react: RefCell::new(None),
-            on_reply: RefCell::new(None),
-            local_host: RefCell::new(super::local_host::Controller::new()),
-            local_host_sync: RefCell::new(false),
-        });
-        let weak = Rc::downgrade(&chat);
-        *chat.on_option.borrow_mut() = Some(std::rc::Rc::new(move |text: String| {
-            if let Some(chat) = weak.upgrade() {
-                // An option press sends its text as the reader's next
-                // message -- the same single-press path as the composer.
-                let _ = chat.send_text(text, Vec::new(), None, SendHome::Composer);
-            }
-        }) as OptionCallback);
-        {
-            let weak = Rc::downgrade(&chat);
-            *chat.on_react.borrow_mut() =
-                Some(std::rc::Rc::new(move |message_id: String, emoji: String| {
-                    if let Some(chat) = weak.upgrade() {
-                        chat.react_message(message_id, emoji);
-                    }
-                }) as ReactCallback);
-        }
-        {
-            let weak = Rc::downgrade(&chat);
-            *chat.on_reply.borrow_mut() =
-                Some(std::rc::Rc::new(move |message_id: String, text: String| {
-                    if let Some(chat) = weak.upgrade() {
-                        chat.stage_reply(message_id, text);
-                    }
-                }) as ReplyCallback);
-        }
+            Rc::new(RefCell::new(Session::new())),
+            Rc::new(RefCell::new(Composer::new())),
+        );
         // Call and Invite have no client route: the press says so in
         // the notice line rather than pretending. The × folds the
         // details panel and names the press that brings it back.
@@ -916,10 +944,9 @@ impl Chat {
         widgets.older_button.set_halign(gtk4::Align::Center);
         {
             let weak = Rc::downgrade(&chat);
-            let ui = widgets.clone();
             widgets.older_button.connect_clicked(move |_| {
                 if let Some(chat) = weak.upgrade() {
-                    chat.load_older(ui.clone());
+                    chat.load_older();
                 }
             });
         }
@@ -2128,12 +2155,7 @@ impl Chat {
     }
 
     fn defer_scroll_to_bottom(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        gtk4::glib::idle_add_local_once(move || {
-            if let Some(chat) = weak.upgrade() {
-                chat.surface.scroll_to_bottom();
-            }
-        });
+        self.surface.defer_scroll_to_bottom();
     }
 
     /// Rebuild the transcript rows from the held history. The single
@@ -4363,7 +4385,7 @@ impl Chat {
     /// Page one older window past what is loaded, anchored at the
     /// oldest held row. The window merges ahead of the transcript; the
     /// reader's place is left alone.
-    fn load_older(self: &Rc<Self>, ui: Rc<ChatWidgets>) {
+    fn load_older(self: &Rc<Self>) {
         let anchor = match self
             .session
             .borrow()
@@ -4393,16 +4415,11 @@ impl Chat {
                     if chat.session.borrow_mut().accept(&ticket) {
                         // Hold the reader's place: rows arrive above the
                         // viewport, so shift down by exactly the growth.
-                        let adjustment = ui.scrolled.vadjustment();
-                        let before = adjustment.upper();
+                        let before = chat.surface.scroll_anchor();
                         *chat.older_exhausted.borrow_mut() = !window.has_older;
                         chat.session.borrow_mut().prepend_history(window.messages);
                         chat.render();
-                        let grown = ui.scrolled.vadjustment().upper() - before;
-                        if grown > 0.0 {
-                            let adjustment = ui.scrolled.vadjustment();
-                            adjustment.set_value(adjustment.value() + grown);
-                        }
+                        chat.surface.restore_scroll_anchor(before);
                     }
                 }
                 Err(_) => {
@@ -4708,6 +4725,41 @@ mod tests {
             is_primary: primary,
             updated_at: None,
         }
+    }
+
+    fn history_row(id: &str, seq: u64, role: &str, text: &str) -> muse_account::HistoryMessage {
+        muse_account::HistoryMessage {
+            message_id: id.to_owned(),
+            seq,
+            role: role.to_owned(),
+            text: text.to_owned(),
+            timestamp: None,
+            status: None,
+            options: Vec::new(),
+            selected_option: None,
+            attachments: Vec::new(),
+            reply_to_message_id: None,
+            reply_to_text: None,
+        }
+    }
+
+    /// The chat's logic renders with no GTK at all: no `gtk::init`, no
+    /// widgets, just the headless surface and the state it was made with.
+    #[test]
+    fn headless_chat_renders_without_gtk() {
+        let chat = Chat::headless();
+        chat.session.borrow_mut().history = vec![
+            history_row("hello", 1, "user", "hello"),
+            history_row("hi", 2, "assistant", "hi there"),
+        ];
+        chat.render();
+        // The render reached the surface and left the state it painted.
+        assert!(chat.painted.borrow().is_some());
+        let session = chat.session.borrow();
+        assert_eq!(session.history.len(), 2);
+        assert_eq!(session.history[0].text, "hello");
+        assert_eq!(session.history[1].text, "hi there");
+        assert!(chat.client.borrow().is_none());
     }
 
     #[test]

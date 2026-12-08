@@ -558,8 +558,27 @@ impl ChatSurface for GtkSurface {
         adjustment.value() + adjustment.page_size() >= adjustment.upper() - 2.0
     }
 
-    fn scroll_to_bottom(&self) {
+    fn defer_scroll_to_bottom(&self) {
+        let weak = self.scrolled.downgrade();
+        gtk4::glib::idle_add_local_once(move || {
+            if let Some(scrolled) = weak.upgrade() {
+                let adjustment = scrolled.vadjustment();
+                adjustment.set_value(
+                    (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()),
+                );
+            }
+        });
+    }
+
+    fn scroll_anchor(&self) -> f64 {
+        self.scrolled.vadjustment().upper()
+    }
+
+    fn restore_scroll_anchor(&self, anchor: f64) {
         let adjustment = self.scrolled.vadjustment();
-        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
+        let grown = adjustment.upper() - anchor;
+        if grown > 0.0 {
+            adjustment.set_value(adjustment.value() + grown);
+        }
     }
 }

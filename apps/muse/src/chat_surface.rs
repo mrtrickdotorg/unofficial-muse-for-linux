@@ -112,6 +112,13 @@ pub(crate) trait ChatSurface {
     fn mic_label(&self, text: &str);
     /// Whether the transcript shows its newest row.
     fn at_bottom(&self) -> bool;
-    /// Move the transcript to the newest row.
-    fn scroll_to_bottom(&self);
+    /// Move the transcript to the newest row once the layout has caught up
+    /// with the rows just painted.
+    fn defer_scroll_to_bottom(&self);
+    /// The transcript's scroll upper bound, so rows arriving above the
+    /// viewport can be paid for without moving the reader's place.
+    fn scroll_anchor(&self) -> f64;
+    /// Put the transcript back at `anchor`, shifted by however much grew above
+    /// it since the anchor was taken.
+    fn restore_scroll_anchor(&self, anchor: f64);
 }
