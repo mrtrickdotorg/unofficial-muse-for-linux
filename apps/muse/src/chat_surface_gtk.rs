@@ -23,6 +23,8 @@ pub(crate) struct GtkSurface {
     panel_schedules: gtk4::ListBox,
     panel_sched_head: gtk4::Label,
     panel_today: gtk4::ListBox,
+    panel_name: gtk4::Label,
+    panel_status: gtk4::Label,
     panel_identity_name: gtk4::Label,
     panel_identity_vm: gtk4::Label,
     panel_approvals: gtk4::ListBox,
@@ -46,6 +48,8 @@ pub(crate) struct GtkParts<'a> {
     pub panel_schedules: &'a gtk4::ListBox,
     pub panel_sched_head: &'a gtk4::Label,
     pub panel_today: &'a gtk4::ListBox,
+    pub panel_name: &'a gtk4::Label,
+    pub panel_status: &'a gtk4::Label,
     pub panel_identity_name: &'a gtk4::Label,
     pub panel_identity_vm: &'a gtk4::Label,
     pub panel_decisions_empty: &'a gtk4::Label,
@@ -71,6 +75,8 @@ impl GtkSurface {
             panel_schedules: parts.panel_schedules.clone(),
             panel_sched_head: parts.panel_sched_head.clone(),
             panel_today: parts.panel_today.clone(),
+            panel_name: parts.panel_name.clone(),
+            panel_status: parts.panel_status.clone(),
             panel_identity_name: parts.panel_identity_name.clone(),
             panel_identity_vm: parts.panel_identity_vm.clone(),
             panel_decisions_empty: parts.panel_decisions_empty.clone(),
@@ -154,6 +160,19 @@ impl ChatSurface for GtkSurface {
     fn notice(&self, text: &str, visible: bool) {
         self.notice.set_text(text);
         self.notice.set_visible(visible);
+    }
+
+    fn panel_name(&self, text: &str) {
+        self.panel_name.set_text(text);
+    }
+
+    fn panel_status(&self, text: &str, connected: bool) {
+        self.panel_status.set_text(text);
+        if connected {
+            self.panel_status.add_css_class("muse-connected");
+        } else {
+            self.panel_status.remove_css_class("muse-connected");
+        }
     }
 
     fn older_label(&self, text: &str, sensitive: bool) {

@@ -45,6 +45,13 @@ pub(crate) trait ChatSurface {
     fn notice(&self, text: &str, visible: bool);
     /// The older-history button: its label and whether it takes a press.
     fn older_label(&self, text: &str, sensitive: bool);
+
+    /// The panel's headline: who this panel is about.
+    fn panel_name(&self, text: &str);
+
+    /// The panel's one line under the name, tinted when the account is
+    /// connected.
+    fn panel_status(&self, text: &str, connected: bool);
     /// Empty the model picker before it is refilled.
     fn model_reset(&self);
     /// Add one model id to the picker, in the account's order.

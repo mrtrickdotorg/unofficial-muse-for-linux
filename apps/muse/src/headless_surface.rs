@@ -40,6 +40,10 @@ impl ChatSurface for HeadlessSurface {
 
     fn notice(&self, _text: &str, _visible: bool) {}
 
+    fn panel_name(&self, _text: &str) {}
+
+    fn panel_status(&self, _text: &str, _connected: bool) {}
+
     fn older_label(&self, _text: &str, _sensitive: bool) {}
 
     fn model_reset(&self) {}

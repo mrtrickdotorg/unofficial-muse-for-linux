@@ -379,8 +379,6 @@ pub struct Chat {
     preview_fetch: RefCell<bool>,
     /// The header button that opens and folds the panel: the one place
     /// that names the next press, whoever makes it.
-    panel_name: gtk4::Label,
-    panel_status: gtk4::Label,
     panel_fetch: RefCell<bool>,
     panel_at: RefCell<Option<std::time::Instant>>,
     panel_tasks: RefCell<Option<muse_account::TasksSnapshot>>,
@@ -735,6 +733,8 @@ impl Chat {
         let surface = Rc::new(crate::chat_surface_gtk::GtkSurface::new(
             &composer_row,
             crate::chat_surface_gtk::GtkParts {
+                panel_name: &panel_name,
+                panel_status: &panel_status,
                 heading: &heading,
                 delete: &delete,
                 notice: &notice,
@@ -770,8 +770,6 @@ impl Chat {
             provider_turn: RefCell::new(None),
             recording: RefCell::new(None),
             preview_fetch: RefCell::new(false),
-            panel_name,
-            panel_status,
             panel_fetch: RefCell::new(false),
             panel_at: RefCell::new(None),
             panel_tasks: RefCell::new(None),
@@ -1521,15 +1519,10 @@ impl Chat {
     /// minutes, so opening chat never waits on a read.
     pub fn refresh_panel(self: &Rc<Self>) {
         let name = self.session_name().unwrap_or_else(|| "Sign in".to_owned());
-        self.panel_name.set_text(&name);
+        self.surface.panel_name(&name);
         let linked = self.client.borrow().is_some();
-        self.panel_status
-            .set_text(if linked { "● Connected" } else { "" });
-        // The web's green Connected reads at a glance; the class only
-        // ever layers on, never replaces the dim base.
-        if linked {
-            self.panel_status.add_css_class("muse-connected");
-        }
+        self.surface
+            .panel_status(if linked { "● Connected" } else { "" }, linked);
         if let Some(snapshot) = self.panel_tasks.borrow().clone() {
             self.paint_panel(&snapshot);
         }
@@ -2609,6 +2602,13 @@ impl Chat {
     /// its first). The link's own connect and the slow listing beat both
     /// finish here, so the two cannot describe the account differently.
     fn land_account(self: &Rc<Self>, snapshot: muse_account::AccountSnapshot, open_newest: bool) {
+        if let Some(client) = self.client_handle() {
+            let config = client.bridge_config();
+            let _ = self
+                .local_host
+                .borrow_mut()
+                .start_saved(config, &snapshot.vm_id);
+        }
         // The master chat is read from the listing before adopt_listing
         // moves it into the session.
         let master = if open_newest {
@@ -4049,7 +4049,23 @@ impl Chat {
         if !path.is_absolute() {
             return Err("The folder path must be absolute.".to_owned());
         }
-        self.web_host_press(|host| host.grant(path, consent, writable).map_err(str::to_owned))
+        let Some(client) = self.client_handle() else {
+            return Err("Link your account before granting folders.".to_owned());
+        };
+        let config = client.bridge_config();
+        let account = self
+            .session
+            .borrow()
+            .account
+            .as_ref()
+            .map(|account| account.vm_id.clone())
+            .ok_or_else(|| "Link your account before granting folders.".to_owned())?;
+        {
+            let mut host = self.host().borrow_mut();
+            host.configure(config.config_dir.clone());
+            host.grant_remembered(path, consent, writable, &account)
+                .map_err(str::to_owned)
+        }
     }
 
     /// Start the host from a page. The consent it carries is the page's own
@@ -4065,7 +4081,11 @@ impl Chat {
 
     /// Stop the host and revoke its grants, the native stop's own call.
     fn web_host_stop(self: &Rc<Self>) -> Result<(), String> {
-        self.web_host_press(|host| host.stop());
+        self.web_host_press(|host| {
+            let forgotten = host.forget_setup().map_err(str::to_owned);
+            host.stop();
+            forgotten
+        })?;
         Ok(())
     }
 
