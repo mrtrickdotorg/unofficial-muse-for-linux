@@ -92,6 +92,161 @@ of those tools. A Broadway session is not a substitute: `broadwayd` binds an
 abstract socket the GTK client does not look for, and the browser side is a canvas
 with no widgets to address.
 
+## Running the packaged window on a lean seat
+
+A seat without GTK 4 development packages, a container, or root still runs this
+checkout's app in the shipped shell window: the window binary and its runtime
+come from the released AppImage, the app is built only against the
+`gtk-prefix.sh` tree, and the account bridge is installed under `$HOME` with a
+hand-bootstrapped venv. This is the setup these local checks used; no step
+writes to `/usr`.
+
+The image comes from the `appimage-latest` release; the app's update check
+stores it under `~/.cache/muse-updates`. Extraction provides the window binary
+and both WebKit trees. It also carries the account sidecars the packaged app
+ships, which this run does not use: `MUSE_WINDOW_BIN` names the window, and
+the app itself is the checkout build.
+
+```sh
+mkdir -p ~/.cache/muse-appimage-extract
+cd ~/.cache/muse-appimage-extract
+~/.cache/muse-updates/unofficial-muse-for-linux-x86_64.AppImage --appimage-extract
+# -> ~/.cache/muse-appimage-extract/squashfs-root/usr/bin/muse-window
+```
+
+With Rust on `~/.cargo/bin` (the minimal rustup profile is enough),
+`gtk-prefix.sh` unpacks the GTK 4 and WebKitGTK 6.0 development tree under
+`/tmp/muse-gtk-prefix` and runs cargo against it:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --profile minimal --default-toolchain stable
+./scripts/gtk-prefix.sh -- cargo build -p muse --locked
+```
+
+Where apt skipped a runtime package the host already has, the prefix's dev
+symlink dangles and the linker stops with `rust-lld: error: unable to find
+library -lcairo` (and `-lpangocairo-1.0`, `-lpango-1.0`, `-lharfbuzz`,
+`-lgdk_pixbuf-2.0`, `-lcairo-gobject`, `-lvulkan`). Link the host's copy of
+every name the prefix lacks, then build again:
+
+```sh
+for lib in /usr/lib/x86_64-linux-gnu/lib*.so*; do
+  name=$(basename "$lib")
+  prefix=/tmp/muse-gtk-prefix/usr/lib/x86_64-linux-gnu
+  [ -e "$prefix/$name" ] || ln -s "$lib" "$prefix/$name"
+done
+./scripts/gtk-prefix.sh -- cargo build -p muse --locked
+```
+
+WebKit's helper processes are looked up under `/tmp/.webkit*-umfl`; without
+them the window exits with `Unable to spawn ... WebKitNetworkProcess (No such
+file or directory)`:
+
+```sh
+APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
+ln -sfn "$APPDIR/usr/lib/webkit2gtk-4.1" /tmp/.webkit2gtk-4.1-umfl
+ln -sfn "$APPDIR/usr/lib/webkitgtk-6.0" /tmp/.webkitgtk-6.0-umfl
+```
+
+The shell window's WebKit media backend also wants GStreamer plugins, which
+the release bundle does not carry (it ships only the libraries). The
+`gtk-prefix.sh` tree already holds the base/good plugin set (from WebKit's own
+dependency chain); point the window's GStreamer at it, and add PulseAudio's
+client library so its `pulsesrc` plugin loads:
+
+```sh
+cd /tmp && apt-get download libpulse0 pulseaudio-utils
+for deb in *.deb; do dpkg -x "$deb" /tmp/muse-audio-prefix; done
+APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
+PREFIXLIB=/tmp/muse-gtk-prefix/usr/lib/x86_64-linux-gnu
+AUDIO=/tmp/muse-audio-prefix
+ln -sfn "$APPDIR/usr/lib" /tmp/muse-appimage-lib
+export PATH="$AUDIO/usr/bin:$PATH"
+export GST_PLUGIN_PATH="$PREFIXLIB/gstreamer-1.0"
+export GST_PLUGIN_SCANNER="$PREFIXLIB/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+export GST_REGISTRY=/tmp/muse-local/gst-registry.bin
+export LD_LIBRARY_PATH="/tmp/muse-appimage-lib:$AUDIO/usr/lib/x86_64-linux-gnu:$AUDIO/usr/lib/x86_64-linux-gnu/pulseaudio:$PREFIXLIB"
+```
+
+The `/tmp/muse-appimage-lib` alias matters: `web_shell` strips the bundle's
+own `usr/lib` entry from the window's `LD_LIBRARY_PATH`, so the plugin
+scanner and the plugins lose the bundle's libraries unless the same directory
+is named through another path. The registry file is writable scratch; the
+window's plugins are scanned once per launch.
+
+Dictation does not use GStreamer: `voice.rs` records with `parecord`,
+`pw-record` or `arecord` (16 kHz mono s16le, 30 s cap) and sends the take
+through the bridge's `dictate` op. `parecord` comes from `pulseaudio-utils`
+in the same tree (`PATH` above). A recorder killed with SIGKILL leaves the
+WAV header's sizes at zero, so the take reads as empty; `stop` sends SIGTERM
+first and only force-kills a recorder that ignores it.
+
+The installer refuses a destination under a group-writable ancestor, and its
+venv step needs `ensurepip`; where either is missing, install under `$HOME`
+and bootstrap the venv by hand, then point it at the pinned `source/`:
+
+```sh
+./scripts/setup-account-bridge.sh --prefix "$HOME/muse-account-bridge"
+# Refused at ~/.local/share (0775), or "ensurepip is not available".
+python3 -m venv --without-pip "$HOME/muse-account-bridge/.venv"
+curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+"$HOME/muse-account-bridge/.venv/bin/python" /tmp/get-pip.py
+"$HOME/muse-account-bridge/.venv/bin/python" -m pip install \
+  -r "$HOME/muse-account-bridge/source/requirements.txt"
+site=$("$HOME/muse-account-bridge/.venv/bin/python" -I \
+  -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+printf '%s\n' "$HOME/muse-account-bridge/source" \
+  > "$site/unofficial_muse_account_source.pth"
+"$HOME/muse-account-bridge/.venv/bin/python" -I \
+  -c 'import muse; from muse_mcp.client import MuseClient; print("ok")'
+```
+
+The sign-in sheet defaults its Python field to the bridge only at the standard
+path; a `--prefix` install elsewhere falls back to `/usr/bin/python3`, which
+imports no `muse_mcp`, so the saved link has to name the venv. Link the manual
+installation into the standard path, select its interpreter at sign-in, and keep
+it in the saved link (`account/account-connection.json`):
+
+```sh
+ln -sfn "$HOME/muse-account-bridge" \
+  "$HOME/.local/share/unofficial-muse-for-linux/account-bridge"
+```
+
+Launching with `GDK_BACKEND=x11` keeps the window an Xwayland client, which is
+what lets `xwininfo` and `scripts/x11-shot.py` see it:
+
+```sh
+APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
+env GDK_BACKEND=x11 DISPLAY=:0 \
+  APPDIR="$APPDIR" GTK_DATA_PREFIX="$APPDIR" GTK_EXE_PREFIX="$APPDIR/usr" \
+  GTK_PATH="$APPDIR/usr/lib/gtk-4.0" \
+  XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share" \
+  GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas" \
+  GI_TYPELIB_PATH="$APPDIR/usr/lib/girepository-1.0" \
+  GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" \
+  LD_LIBRARY_PATH="$APPDIR/usr/lib" \
+  MUSE_WINDOW_BIN="$APPDIR/usr/bin/muse-window" \
+  ./target/debug/muse
+```
+
+```sh
+xwininfo -root -tree | grep '"Unofficial Muse for Linux"'
+python3 scripts/x11-shot.py 0x1a00003 /tmp/muse-shot.png
+DISPLAY=:0 python3 scripts/x11-window.py raise 0x1a00003
+```
+
+On this seat XTEST presses do not reach the WebKit view, so sign-in and Sign
+out are pressed by hand; the window script only raises or unminimises the window
+for a capture. The app's own privacy cases read their whole scratch path, so a
+local `cargo test -p muse` over `/tmp` fails six of them: run it with a private
+`TMPDIR` (`TMPDIR="$HOME/.cache/muse-tmp"`). The manual venv has no
+`installation.json` or `installed-dependencies.txt`, so `test-account.sh` cannot
+use it as the default installation; point `MUSE_ACCOUNT_TEST_PYTHON` at the venv
+instead. Dictation also needed the GStreamer `appsink` plugin (`GStreamer
+element appsink not found` at launch), which none of the account pages use; the
+plugin tree above is that set.
+
 ## Optional runtime account dependency
 
 The native account path additionally requires an external source checkout and per-user Python 3.10+ environment. Install as a regular user, outside the AppImage/container:

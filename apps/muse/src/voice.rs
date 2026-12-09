@@ -133,6 +133,22 @@ impl Recording {
     }
 
     pub fn stop(mut self) -> Result<(Vec<u8>, u32), &'static str> {
+        // Ask the recorder to close the take first. `Child::kill` is SIGKILL,
+        // and a killed recorder never rewrites the WAV header's sizes: a take
+        // that recorded audio would read as empty past a zero-sized data
+        // chunk. SIGTERM lets it finish the header, and the short wait bounds
+        // a recorder that ignores it before the fallback kill.
+        // SAFETY: `kill(2)` only sends a signal to the child this Recording
+        // started and still owns.
+        unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if std::time::Instant::now() >= deadline => break,
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let bytes = std::fs::read(&self.path).map_err(|_| "the take never landed")?;
