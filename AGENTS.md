@@ -20,3 +20,6 @@ The repository publishes from `main` only. Do not push test, release or feature
 branches to it; a change lands on `main`, and the AppImage workflow builds and
 publishes from a push there. A manual dispatch builds whatever ref it is run on,
 and only a run whose ref is `main` publishes.
+
+An active ruleset called Only main blocks new branches, so a `GH013` refusal on
+push is the expected enforcement, not a bug.
