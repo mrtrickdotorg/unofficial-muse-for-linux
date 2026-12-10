@@ -581,7 +581,24 @@ impl Controller {
             let _ = save_grants(&config.config_dir, &SavedGrants::default());
             return Err("The saved local-host setup belongs to another account.");
         }
-        for folder in saved.folders.into_iter().take(8) {
+        self.restore_saved_folders(saved.folders);
+        if self.broker.grants().is_empty() {
+            self.notice =
+                "Saved folders are unavailable. Review folder access in Local host settings."
+                    .into();
+            return Err(
+                "Saved folders are unavailable. Review folder access in Local host settings.",
+            );
+        }
+        let result = self.start(Some(config), true);
+        if let Err(message) = result {
+            self.notice = message.into();
+        }
+        result
+    }
+
+    fn restore_saved_folders(&mut self, folders: Vec<SavedGrant>) {
+        for folder in folders.into_iter().take(8) {
             let path = PathBuf::from(&folder.path);
             let Ok(canonical) = std::fs::canonicalize(&path) else {
                 continue;
@@ -611,19 +628,6 @@ impl Controller {
                 continue;
             }
         }
-        if self.broker.grants().is_empty() {
-            self.notice =
-                "Saved folders are unavailable. Review folder access in Local host settings."
-                    .into();
-            return Err(
-                "Saved folders are unavailable. Review folder access in Local host settings.",
-            );
-        }
-        let result = self.start(Some(config), true);
-        if let Err(message) = result {
-            self.notice = message.into();
-        }
-        result
     }
 
     pub(crate) fn configure(&mut self, config_dir: PathBuf) {
@@ -1667,6 +1671,47 @@ mod tests {
         }
         save_folder_policies(&fixture.dir, &[]).unwrap();
         assert!(load_folder_policies(&fixture.dir).is_empty());
+    }
+
+    #[test]
+    fn saved_folders_restore_only_when_the_directory_identity_matches() {
+        let fixture = Fixture::new();
+        let folder = fixture.dir.join("shared");
+        std::fs::create_dir(&folder).unwrap();
+        let metadata = std::fs::metadata(&folder).unwrap();
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (0, 0);
+        let remembered = SavedGrant {
+            path: folder.display().to_string(),
+            writable: false,
+            device,
+            inode,
+        };
+        let preferences = SavedGrants {
+            enabled: true,
+            account: Some("account-1".into()),
+            folders: vec![remembered.clone()],
+        };
+        save_grants(&fixture.dir, &preferences).unwrap();
+        let loaded = load_saved_grants(&fixture.dir);
+        assert!(loaded.enabled);
+        assert_eq!(loaded.account.as_deref(), Some("account-1"));
+        let mut host = Controller::new();
+        host.restore_saved_folders(loaded.folders);
+        let restored = host.snapshot().grants;
+        assert_eq!(restored.len(), 1);
+        assert!(!restored[0].writable);
+
+        let mut replaced = remembered;
+        replaced.inode = replaced.inode.wrapping_add(1);
+        let mut another_host = Controller::new();
+        another_host.restore_saved_folders(vec![replaced]);
+        assert!(another_host.snapshot().grants.is_empty());
     }
 
     #[test]
