@@ -328,6 +328,22 @@ fn configure_bundled_webkit() -> Result<(), String> {
     let Some(root) = appdir(appimage, root.as_deref(), &exe)? else {
         return Ok(());
     };
+    // A staged takeover starts this binary from a wrapper placed in an AppDir:
+    // the process is a checkout build, not the bundle's own payload, so the
+    // system WebKit is the correct engine and there is no bundle layout to
+    // validate. The AppImage's own payload always resolves to
+    // `<APPDIR>/usr/bin/muse` and is validated strictly below.
+    let payload = root
+        .canonicalize()
+        .map(|path| path.join("usr/bin/muse"))
+        .is_ok_and(|path| exe == path);
+    if !payload {
+        eprintln!(
+            "muse: this launch is not the bundle's own payload ({}); using the system WebKit",
+            exe.display()
+        );
+        return Ok(());
+    }
     let lib = validate(&exe, root)?;
     LIB.set(lib)
         .map_err(|_| "bundle already initialized".to_owned())

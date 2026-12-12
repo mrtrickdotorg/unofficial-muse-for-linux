@@ -238,7 +238,7 @@ fn shell_navigation_allowed(url: &tauri::Url) -> bool {
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && matches!(url.path(), "/" | "/shell")
+        && matches!(url.path(), "/" | "/shell" | "/shell/")
 }
 
 /// Whether a saved place still lands on a display this seat has.
@@ -760,6 +760,7 @@ mod tests {
             "muse://localhost/shell",
             "muse://localhost/",
             "muse://localhost/shell#feed",
+            "muse://localhost/shell/",
         ] {
             assert!(
                 super::shell_navigation_allowed(&tauri::Url::parse(address).unwrap()),
