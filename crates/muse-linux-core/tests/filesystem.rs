@@ -104,6 +104,21 @@ fn granted_root_rejects_symlinks_that_escape_the_root() {
 }
 
 #[test]
+fn text_reads_stay_with_the_granted_directory_after_rename() {
+    let parent = TempDir::new("pinned-root");
+    let root = parent.path().join("original");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("note.txt"), "granted text").unwrap();
+    let grant = FilesystemGrant::new(&root).unwrap();
+    fs::rename(&root, parent.path().join("renamed")).unwrap();
+
+    assert_eq!(
+        grant.read_text(Path::new("note.txt")).unwrap(),
+        "granted text"
+    );
+}
+
+#[test]
 fn granted_root_limits_text_reads() {
     let root = TempDir::new("large-file");
     let payload = vec![b'x'; 1_048_577];

@@ -41,3 +41,4 @@ libc = "0.2"
 # `proxy-from-env` so a seat behind a proxy can reach the release feed at all;
 # without it the check ignores the proxy its other traffic uses and hangs.
 ureq = { version = "2", default-features = false, features = ["tls", "json", "proxy-from-env"] }
+url = "2"

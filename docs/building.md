@@ -94,18 +94,10 @@ with no widgets to address.
 
 ## Running the packaged window on a lean seat
 
-A seat without GTK 4 development packages, a container, or root still runs this
-checkout's app in the shipped shell window: the window binary and its runtime
-come from the released AppImage, the app is built only against the
-`gtk-prefix.sh` tree, and the account bridge is installed under `$HOME` with a
-hand-bootstrapped venv. This is the setup these local checks used; no step
-writes to `/usr`.
-
-The image comes from the `appimage-latest` release; the app's update check
-stores it under `~/.cache/muse-updates`. Extraction provides the window binary
-and both WebKit trees. It also carries the account sidecars the packaged app
-ships, which this run does not use: `MUSE_WINDOW_BIN` names the window, and
-the app itself is the checkout build.
+To check the packaged app on a seat without development packages, use the
+complete AppImage, not a mix of checkout and bundled binaries. The app's update
+check stores the image under `~/.cache/muse-updates`. Extraction gives you the
+same window, libraries, and account sidecars without a FUSE mount.
 
 ```sh
 mkdir -p ~/.cache/muse-appimage-extract
@@ -139,15 +131,12 @@ done
 ./scripts/gtk-prefix.sh -- cargo build -p muse --locked
 ```
 
-WebKit's helper processes are looked up under `/tmp/.webkit*-umfl`; without
-them the window exits with `Unable to spawn ... WebKitNetworkProcess (No such
-file or directory)`:
-
-```sh
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
-ln -sfn "$APPDIR/usr/lib/webkit2gtk-4.1" /tmp/.webkit2gtk-4.1-umfl
-ln -sfn "$APPDIR/usr/lib/webkitgtk-6.0" /tmp/.webkitgtk-6.0-umfl
-```
+Do not recreate the shared `/tmp` WebKit links used by old bundles. For a
+checkout build, build and run the shell against system WebKit. To test bundled
+helper lookup, build a matching AppImage and run it both normally (FUSE) and
+through the extracted AppDir's `AppRun`. Keep the WebKit sandbox enabled and
+verify that the window actually renders in both modes; a successful loader
+probe alone does not check the renderer's sandbox mounts.
 
 The shell window's WebKit media backend also wants GStreamer plugins, which
 the release bundle does not carry (it ships only the libraries). The
@@ -158,22 +147,19 @@ client library so its `pulsesrc` plugin loads:
 ```sh
 cd /tmp && apt-get download libpulse0 pulseaudio-utils
 for deb in *.deb; do dpkg -x "$deb" /tmp/muse-audio-prefix; done
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
 PREFIXLIB=/tmp/muse-gtk-prefix/usr/lib/x86_64-linux-gnu
 AUDIO=/tmp/muse-audio-prefix
-ln -sfn "$APPDIR/usr/lib" /tmp/muse-appimage-lib
+
 export PATH="$AUDIO/usr/bin:$PATH"
 export GST_PLUGIN_PATH="$PREFIXLIB/gstreamer-1.0"
 export GST_PLUGIN_SCANNER="$PREFIXLIB/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
 export GST_REGISTRY=/tmp/muse-local/gst-registry.bin
-export LD_LIBRARY_PATH="/tmp/muse-appimage-lib:$AUDIO/usr/lib/x86_64-linux-gnu:$AUDIO/usr/lib/x86_64-linux-gnu/pulseaudio:$PREFIXLIB"
+export LD_LIBRARY_PATH="$AUDIO/usr/lib/x86_64-linux-gnu:$AUDIO/usr/lib/x86_64-linux-gnu/pulseaudio:$PREFIXLIB"
 ```
 
-The `/tmp/muse-appimage-lib` alias matters: `web_shell` strips the bundle's
-own `usr/lib` entry from the window's `LD_LIBRARY_PATH`, so the plugin
-scanner and the plugins lose the bundle's libraries unless the same directory
-is named through another path. The registry file is writable scratch; the
-window's plugins are scanned once per launch.
+These are checkout-development settings; the packaged window uses its own
+bundle library path. The registry file is writable scratch; the window's
+plugins are scanned once per launch.
 
 Dictation does not use GStreamer: `voice.rs` records with `parecord`,
 `pw-record` or `arecord` (16 kHz mono s16le, 30 s cap) and sends the take
@@ -217,17 +203,9 @@ Launching with `GDK_BACKEND=x11` keeps the window an Xwayland client, which is
 what lets `xwininfo` and `scripts/x11-shot.py` see it:
 
 ```sh
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
-env GDK_BACKEND=x11 DISPLAY=:0 \
-  APPDIR="$APPDIR" GTK_DATA_PREFIX="$APPDIR" GTK_EXE_PREFIX="$APPDIR/usr" \
-  GTK_PATH="$APPDIR/usr/lib/gtk-4.0" \
-  XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share" \
-  GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas" \
-  GI_TYPELIB_PATH="$APPDIR/usr/lib/girepository-1.0" \
-  GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" \
-  LD_LIBRARY_PATH="$APPDIR/usr/lib" \
-  MUSE_WINDOW_BIN="$APPDIR/usr/bin/muse-window" \
-  ./target/debug/muse
+env GDK_BACKEND=x11 DISPLAY=:0 ./target/debug/muse
+# To test an extracted bundle instead, launch its entry point:
+env GDK_BACKEND=x11 DISPLAY=:0 "$HOME/.cache/muse-appimage-extract/squashfs-root/AppRun"
 ```
 
 ```sh

@@ -72,7 +72,7 @@ class FakeBridge:
         self.__dict__["validate_request"] = self.validate_request
         self.Adapter = self.bridge.Adapter
 
-    def secure_config(self, config_dir):
+    def secure_config(self, config_dir, *, restore_missing=False):
         self.session_dirs.append(str(config_dir))
         bridge = self
 
@@ -138,6 +138,30 @@ class HostTests(unittest.TestCase):
         host = module.Host(str(root), bridge=fake)
         self.addCleanup(host.close)
         return module, host, fake, jar, root
+
+    def test_connect_restores_a_missing_jar_before_opening_the_gateway(self):
+        from unittest.mock import Mock, patch
+
+        _, host, fake, jar, root = self.host()
+        jar.unlink()
+        fake.secure_config = fake.bridge.secure_config
+        keyring = Mock()
+        keyring.load.return_value = {
+            "value": "OFFLINE-FIXTURE", "http_only": False, "expires": "1800000000",
+        }
+        # The bridge tests cover path validation. Open just this test's private
+        # directory so the host test is independent of the runner's TMPDIR.
+        def fixture_directory(path):
+            self.assertEqual(pathlib.Path(path), root)
+            return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+        with patch.object(fake.bridge, "_keyring", return_value=keyring), \
+             patch.object(fake.bridge, "secure_directory", side_effect=fixture_directory):
+            reply = host.handle_line(b'{"op":"connect"}')
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(fake.clients, 1)
+        self.assertEqual(jar.stat().st_mode & 0o777, 0o600)
+        keyring.load.assert_called_once_with(str(root))
 
     def test_repeated_requests_share_one_held_connection(self):
         _, host, fake, _jar, _ = self.host()

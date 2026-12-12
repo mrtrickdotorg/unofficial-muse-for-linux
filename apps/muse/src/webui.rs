@@ -697,6 +697,11 @@ pub(crate) enum Fetched {
     Billing(Vec<muse_account::PaymentMethod>),
     /// The Connections availability, as `peers.status` names it.
     PeersStatus(muse_account::PeersStatus),
+    /// The Shared Agents catalog, as `shared_agents.capabilities` and
+    /// `shared_agents.list` name it.
+    SharedAgents(muse_account::SharedAgents),
+    /// One shared agent's definition: instructions and the exact scope.
+    SharedAgentDefinition(muse_account::SharedAgentDefinition),
     /// One space's share answer: the service's own words, including the
     /// disclosure it wants accepted before anything is published.
     SpaceShare(muse_account::SpaceShareAnswer),
@@ -719,10 +724,13 @@ pub(crate) enum Fetched {
         held: Option<HeldTasks>,
         reread_error: Option<String>,
     },
-    /// One memory search or one opened passage, as the page holds it: the rows
-    /// and the entry travel together, so a reply cannot paint one without the
-    /// other.
-    Memory(crate::pages::HeldMemory),
+    /// One search replaces the Memory page's results.
+    MemorySearch(crate::pages::HeldMemory),
+    /// The main thread decides whether this passage belongs to the held results.
+    MemoryEntry {
+        ticket: u64,
+        result: Result<crate::pages::MemoryEntryView, String>,
+    },
     /// One schedule's run answer, and the Tasks rows read again after it:
     /// acceptance is the service's word, the runs are the proof.
     TaskRun {
@@ -1039,6 +1047,41 @@ fn fresh_peers_status(client: Option<AccountClient>) -> Receiver<Fetched> {
     receiver
 }
 
+/// Read the Shared Agents catalog on a worker thread: the capability answer
+/// then the bounded listing, both GETs, nothing written. A service without
+/// the surface answers `supported: false`, and the page prints that.
+fn fresh_shared_agents(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.shared_agents() {
+                Ok(catalog) => Fetched::SharedAgents(catalog),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read one shared agent's definition on a worker thread: one GET, nothing
+/// written. The id is the listing row's own; the page never invents one.
+fn fresh_shared_agent_definition(client: Option<AccountClient>, id: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.shared_agent_definition(&id) {
+                Ok(definition) => Fetched::SharedAgentDefinition(definition),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
 /// Delete one schedule on a worker thread, then read the Tasks listing again:
 /// the delete's acceptance and the rows as they now are travel together, so a
 /// reply can say the change is not proven rather than painting a stale row.
@@ -1107,24 +1150,23 @@ fn fresh_memory_search(client: Option<AccountClient>, query: String) -> Receiver
             let _ = sender.send(Fetched::Failed("no account link in this app".into()));
             return;
         };
-        let mut held = crate::pages::memory_snapshot();
-        held.query = query.clone();
-        held.searching = false;
-        held.loaded = true;
-        held.entry = None;
-        match client.memory_search(&query) {
+        let found = client.memory_search(&query);
+        let mut held = crate::pages::HeldMemory {
+            query,
+            loaded: true,
+            ..crate::pages::HeldMemory::default()
+        };
+        match found {
             Ok(found) => {
                 held.rows = crate::pages::memory_rows_from(&found);
                 held.recognized = found.recognized;
                 held.skipped = found.skipped;
-                held.error = None;
             }
             Err(failure) => {
-                held.rows.clear();
                 held.error = Some(failure.to_string());
             }
         }
-        let _ = sender.send(Fetched::Memory(held));
+        let _ = sender.send(Fetched::MemorySearch(held));
     });
     receiver
 }
@@ -1133,22 +1175,21 @@ fn fresh_memory_search(client: Option<AccountClient>, query: String) -> Receiver
 /// the hit published. A `found: false` answer is the service's statement about
 /// an address it no longer holds, so it is painted rather than reported as a
 /// failure.
-fn fresh_memory_entry(client: Option<AccountClient>, memory_uri: String) -> Receiver<Fetched> {
+fn fresh_memory_entry(
+    client: Option<AccountClient>,
+    memory_uri: String,
+    ticket: u64,
+) -> Receiver<Fetched> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let Some(client) = client else {
-            let _ = sender.send(Fetched::Failed("no account link in this app".into()));
-            return;
+        let result = match client {
+            Some(client) => client
+                .memory_get(&memory_uri)
+                .map(|entry| crate::pages::memory_entry_view(&entry))
+                .map_err(|failure| failure.to_string()),
+            None => Err("no account link in this app".into()),
         };
-        let mut held = crate::pages::memory_snapshot();
-        match client.memory_get(&memory_uri) {
-            Ok(entry) => {
-                held.entry = Some(crate::pages::memory_entry_view(&entry));
-                held.error = None;
-            }
-            Err(failure) => held.error = Some(failure.to_string()),
-        }
-        let _ = sender.send(Fetched::Memory(held));
+        let _ = sender.send(Fetched::MemoryEntry { ticket, result });
     });
     receiver
 }
@@ -2323,18 +2364,13 @@ pub(crate) fn handle_command_with(
                 .get("memory_uri")
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
-            let held = crate::pages::memory_snapshot();
-            let known = held
-                .rows
-                .iter()
-                .any(|row| !row.memory_uri.is_empty() && row.memory_uri == memory_uri);
-            if !memory_uri.starts_with("memory://") || !known {
+            if let Some(ticket) = crate::pages::memory_begin_open(memory_uri) {
+                Answer::Later(fresh_memory_entry(client, memory_uri.to_owned(), ticket))
+            } else {
                 Answer::Now(serde_json::json!({
                     "ok": false,
                     "error": "that memory is not in the held results",
                 }))
-            } else {
-                Answer::Later(fresh_memory_entry(client, memory_uri.to_owned()))
             }
         }
         // Upcoming, from the state the panel holds: the next run the last
@@ -2453,6 +2489,12 @@ pub(crate) fn handle_command_with(
         }
         "feed.snapshot" => Answer::Now(feed_reply(&crate::pages::feed_snapshot())),
         "feed.refresh" => Answer::Later(fresh_feed(client)),
+        "feed.open_link" => Answer::Now(crate::handoffs::feed_link(
+            request
+                .get("url")
+                .and_then(|url| url.as_str())
+                .unwrap_or(""),
+        )),
         // The service's own feed index, one GET with a `q` query. The page
         // sends the words as `query`; an empty query never reaches a worker.
         // One unit's detail, named by the `unit_id` the row carries.
@@ -2503,6 +2545,28 @@ pub(crate) fn handle_command_with(
         // names what the account's runtime allows; while it is not enabled the
         // listing routes answer 503, so the page prints that state in words.
         "connections.refresh" => Answer::Later(fresh_peers_status(client)),
+        // The Shared Agents catalog: two GETs on a worker thread. Nothing is
+        // created or shared from this client; the page paints the listing the
+        // service returned, or says the surface is not available.
+        "shared_agents.refresh" => Answer::Later(fresh_shared_agents(client)),
+        // One shared agent's definition, named by the listing row's own id.
+        "shared_agents.definition" => {
+            // `agent_id`, not `id`: the channel owns `id` (the reply ticket),
+            // so a payload field of that name is refused before it is sent.
+            let id = request
+                .get("agent_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if id.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that shared agent has no id",
+                }))
+            } else {
+                Answer::Later(fresh_shared_agent_definition(client, id.to_owned()))
+            }
+        }
         // The panes that have a route behind them: one read each, on the press
         // that opens the pane. The reply is one projected line, never a raw
         // payload; the route-less panes' reason travels in the snapshot.
@@ -3600,7 +3664,7 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
             );
             reply
         }
-        Fetched::Memory(held) => {
+        Fetched::MemorySearch(held) => {
             // The read's answer is the page's state from now on: the cache is
             // what the native page, the web view and the boot payload read.
             crate::pages::memory_cache(held.clone());
@@ -3610,6 +3674,12 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 started.elapsed().as_millis()
             );
             memory_reply(&held)
+        }
+        Fetched::MemoryEntry { ticket, result } => {
+            match crate::pages::memory_finish_open(ticket, result) {
+                Ok(held) => memory_reply(&held),
+                Err(error) => serde_json::json!({ "ok": false, "error": error }),
+            }
         }
         Fetched::Calendar(held) => {
             // The read's answer is the page's state from now on. The log line
@@ -3829,6 +3899,35 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 "invite_open": status.invite_open,
                 "invite_inbox": status.invite_inbox,
                 "invite_decline": status.invite_decline,
+            })
+        }
+        Fetched::SharedAgents(catalog) => {
+            eprintln!(
+                "muse webui: {command} read Shared Agents: supported={} agents={} ms={}",
+                catalog.supported,
+                catalog.agents.len(),
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "supported": catalog.supported,
+                "version": catalog.version,
+                "features": catalog.features,
+                "agents": catalog.agents,
+            })
+        }
+        Fetched::SharedAgentDefinition(definition) => {
+            eprintln!(
+                "muse webui: {command} read a shared agent definition: scope={} ms={}",
+                definition.scope.len(),
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "shared_agent_id": definition.shared_agent_id,
+                "instructions": definition.instructions,
+                "scope": definition.scope,
+                "capability_count": definition.capability_count,
             })
         }
         Fetched::Voices(held) => {
@@ -4389,7 +4488,9 @@ mod tests {
             Fetched::FeedSearch(..) => panic!("a library read must not answer with a search"),
             Fetched::FeedUnit(..) => panic!("a library read must not answer with a unit"),
             Fetched::TaskRun { .. } => panic!("a library read must not answer with a task run"),
-            Fetched::Memory(..) => panic!("a library read must not answer with memory"),
+            Fetched::MemorySearch(..) | Fetched::MemoryEntry { .. } => {
+                panic!("a library read must not answer with memory")
+            }
             Fetched::Ideas(..) => panic!("a library read must not answer with ideas"),
             Fetched::Threads(..) => panic!("a library read must not answer with threads"),
             Fetched::ThreadOp { .. } => panic!("a library read must not answer with a thread op"),
@@ -4407,6 +4508,12 @@ mod tests {
             Fetched::SettingsPane { .. } => panic!("a library read must not answer a pane read"),
             Fetched::Billing(..) => panic!("a library read must not answer with billing"),
             Fetched::PeersStatus(..) => panic!("a library read must not answer with peers"),
+            Fetched::SharedAgents(..) => {
+                panic!("a library read must not answer with shared agents")
+            }
+            Fetched::SharedAgentDefinition(..) => {
+                panic!("a library read must not answer a shared agent definition")
+            }
         }
         let request = server.join().expect("server");
         assert!(request.contains(r#""op":"artifacts""#), "{request}");
@@ -5065,6 +5172,8 @@ mod tests {
             Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
             Fetched::Rows(..) => panic!("no client, no rows"),
             Fetched::PeersStatus(..) => panic!("no client, no peers"),
+            Fetched::SharedAgents(..) => panic!("no client, no shared agents"),
+            Fetched::SharedAgentDefinition(..) => panic!("no client, no shared agent definition"),
             Fetched::Goals(..) => panic!("no client, no goals"),
             Fetched::Tasks(..) => panic!("no client, no tasks"),
             Fetched::Voices(..) => panic!("no client, no voices"),
@@ -5075,7 +5184,9 @@ mod tests {
             Fetched::FeedSearch(..) => panic!("no client, no feed search"),
             Fetched::FeedUnit(..) => panic!("no client, no feed unit"),
             Fetched::TaskRun { .. } => panic!("no client, no run"),
-            Fetched::Memory(..) => panic!("no client, no memory"),
+            Fetched::MemorySearch(..) | Fetched::MemoryEntry { .. } => {
+                panic!("no client, no memory")
+            }
             Fetched::Ideas(..) => panic!("no client, no ideas"),
             Fetched::Threads(..) => panic!("no client, no threads"),
             Fetched::ThreadOp { .. } => panic!("no client, no thread change"),
@@ -5125,6 +5236,28 @@ mod tests {
                     || line.contains("freebuff.com/chat")),
             "the answer carries a sentence the page can paint, got {reply}"
         );
+    }
+
+    #[test]
+    fn feed_open_link_accepts_only_absolute_web_urls() {
+        for (url, allowed) in [
+            ("https://example.test/a?b=1&c=2#section", true),
+            ("http://example.test/", true),
+            ("file:///somewhere", false),
+            ("https://", false),
+            ("//example.test/", false),
+            ("muse://localhost/shell", false),
+        ] {
+            let request = serde_json::json!({"id": 27, "cmd": "feed.open_link", "url": url});
+            let (_, answer, _) = handle_command_with(&request.to_string(), None, None);
+            let Answer::Now(reply) = answer else {
+                panic!("the browser handoff should answer immediately");
+            };
+            assert_eq!(reply["ok"], allowed, "{url}");
+            if allowed {
+                assert_eq!(reply["url"], url);
+            }
+        }
     }
 
     /// The two small handoffs are local actions too: the press answers at once
@@ -5197,6 +5330,10 @@ mod tests {
             Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
             Fetched::Billing(..) => panic!("no client, no wallet"),
             Fetched::PeersStatus(..) => panic!("a wallet read must not answer with peers"),
+            Fetched::SharedAgents(..) => panic!("a wallet read must not answer with shared agents"),
+            Fetched::SharedAgentDefinition(..) => {
+                panic!("a wallet read must not answer a shared agent definition")
+            }
             Fetched::Voices(..) => panic!("a wallet read must not answer with voices"),
             Fetched::Rows(..) => panic!("a wallet read must not answer with rows"),
             Fetched::Goals(..) => panic!("a wallet read must not answer with goals"),
@@ -5213,7 +5350,9 @@ mod tests {
             Fetched::Hero(..) => panic!("a wallet read must not answer with a hero"),
             Fetched::Search(..) => panic!("a wallet read must not answer with a search"),
             Fetched::Ideas(..) => panic!("a wallet read must not answer with ideas"),
-            Fetched::Memory(..) => panic!("a wallet read must not answer with memory"),
+            Fetched::MemorySearch(..) | Fetched::MemoryEntry { .. } => {
+                panic!("a wallet read must not answer with memory")
+            }
             Fetched::Threads(..) => panic!("a wallet read must not answer with threads"),
             Fetched::ThreadOp { .. } => panic!("a wallet read must not answer with a thread op"),
             Fetched::Unshare { .. } => panic!("a wallet read must not answer with an unshare"),
@@ -5246,6 +5385,61 @@ mod tests {
             Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
             _ => panic!("no client, no peers"),
         }
+    }
+
+    /// The Shared Agents catalog is a wire read of its own: two GETs on a
+    /// worker thread, and a window with no link says so rather than painting
+    /// a catalog it never read.
+    #[test]
+    fn shared_agents_are_a_wire_read_and_report_a_missing_link() {
+        let (id, answer, command) =
+            handle_command_with(r#"{"id":14,"cmd":"shared_agents.refresh"}"#, None, None);
+        assert_eq!(id, serde_json::json!(14));
+        assert_eq!(command, "shared_agents.refresh");
+        let Answer::Later(receiver) = answer else {
+            panic!("a Shared Agents read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no shared agents"),
+        }
+    }
+
+    /// One shared agent's definition is a wire read of its own, and an id the
+    /// row did not carry never reaches a worker.
+    #[test]
+    fn shared_agent_definition_reads_on_its_own_and_refuses_an_empty_id() {
+        let (id, answer, command) = handle_command_with(
+            r#"{"id":15,"cmd":"shared_agents.definition","agent_id":"sa-1"}"#,
+            None,
+            None,
+        );
+        assert_eq!(id, serde_json::json!(15));
+        assert_eq!(command, "shared_agents.definition");
+        let Answer::Later(receiver) = answer else {
+            panic!("a shared agent definition must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no shared agent definition"),
+        }
+
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":16,"cmd":"shared_agents.definition","agent_id":"  "}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("an empty id must answer at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "that shared agent has no id");
     }
 
     /// A key typed on the providers' sheet is held in process memory: the
@@ -5319,6 +5513,10 @@ mod tests {
             Fetched::Voices(..) => panic!("a local probe must not answer with voices"),
             Fetched::Billing(..) => panic!("a local probe must not answer with billing"),
             Fetched::PeersStatus(..) => panic!("a local probe must not answer with peers"),
+            Fetched::SharedAgents(..) => panic!("a local probe must not answer with shared agents"),
+            Fetched::SharedAgentDefinition(..) => {
+                panic!("a local probe must not answer a shared agent definition")
+            }
             Fetched::SpaceShare(..) => panic!("a local probe must not answer with a share"),
             Fetched::Activity(..) => panic!("a local probe must not answer with activity"),
             Fetched::Connectors(..) => panic!("a local probe must not answer with connectors"),
@@ -5331,7 +5529,9 @@ mod tests {
             Fetched::Hero(..) => panic!("a local probe must not answer with a hero"),
             Fetched::Search(..) => panic!("a local probe must not answer with a search"),
             Fetched::Ideas(..) => panic!("a local probe must not answer with ideas"),
-            Fetched::Memory(..) => panic!("a local probe must not answer with memory"),
+            Fetched::MemorySearch(..) | Fetched::MemoryEntry { .. } => {
+                panic!("a local probe must not answer with memory")
+            }
             Fetched::Threads(..) => panic!("a local probe must not answer with threads"),
             Fetched::ThreadOp { .. } => panic!("a local probe must not answer with a thread op"),
             Fetched::Unshare { .. } => panic!("a local probe must not answer with an unshare"),
@@ -5566,14 +5766,161 @@ mod tests {
         let Answer::Later(receiver) = answer else {
             panic!("a named address must leave the main loop");
         };
-        match receiver
+        let fetched = receiver
             .recv_timeout(Duration::from_secs(5))
-            .expect("the worker answers")
-        {
-            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
-            _ => panic!("no client, no passage"),
-        }
+            .expect("the worker answers");
+        let reply = reply_for(fetched, "memory.open", Instant::now());
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "no account link in this app");
         crate::pages::memory_cache(crate::pages::HeldMemory::default());
+    }
+
+    const MEMORY_TEST_URI: &str = "memory://notes/parking";
+
+    fn held_memory_search(query: &str) -> crate::pages::HeldMemory {
+        crate::pages::HeldMemory {
+            query: query.to_owned(),
+            rows: vec![crate::pages::MemoryRow {
+                memory_uri: MEMORY_TEST_URI.to_owned(),
+                text: "A search hit".to_owned(),
+                source: "remembered".to_owned(),
+            }],
+            recognized: 1,
+            skipped: 2,
+            loaded: true,
+            ..crate::pages::HeldMemory::default()
+        }
+    }
+
+    fn fetch_memory_open(service_reply: serde_json::Value) -> Fetched {
+        use muse_account::BridgeConfig;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "muse-mem-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("tmp");
+        let socket = dir.join("host.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut line)
+                .expect("request");
+            writeln!(stream, "{service_reply}").expect("reply");
+            line
+        });
+        let client = AccountClient::new(BridgeConfig {
+            python: "/nonexistent/python".into(),
+            script: dir.join("bridge.py"),
+            config_dir: dir.join("config"),
+        })
+        .use_host_socket(socket);
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":84,"cmd":"memory.open","memory_uri":"memory://notes/parking"}"#,
+            Some(client),
+            None,
+        );
+        let Answer::Later(receiver) = answer else {
+            panic!("a named address must leave the main loop");
+        };
+        let fetched = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker");
+        let request: serde_json::Value =
+            serde_json::from_str(&server.join().expect("server")).expect("request JSON");
+        assert_eq!(request["op"], "memory_get");
+        assert_eq!(request["memory_uri"], MEMORY_TEST_URI);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+        fetched
+    }
+
+    #[test]
+    fn memory_open_preserves_search() {
+        for found in [true, false] {
+            let held = held_memory_search("parking");
+            crate::pages::memory_cache(held.clone());
+            let fetched = fetch_memory_open(serde_json::json!({
+                "ok": true,
+                "data": {
+                    "found": found,
+                    "memory_uri": MEMORY_TEST_URI,
+                    "text": found.then_some("Parking is behind the gate."),
+                    "reason": (!found).then_some("gone"),
+                }
+            }));
+            let reply = reply_for(fetched, "memory.open", Instant::now());
+            let mut expected = memory_reply(&held);
+            expected["entry"] = serde_json::json!({
+                "found": found,
+                "memory_uri": MEMORY_TEST_URI,
+                "text": if found { "Parking is behind the gate." } else { "" },
+                "reason": (!found).then_some("gone"),
+                "source": "remembered",
+            });
+            assert_eq!(reply, expected);
+            assert_eq!(memory_reply(&crate::pages::memory_snapshot()), expected);
+        }
+    }
+
+    #[test]
+    fn memory_open_failure_preserves_search() {
+        let held = held_memory_search("parking");
+        crate::pages::memory_cache(held.clone());
+        let fetched = fetch_memory_open(serde_json::json!({
+            "ok": false,
+            "error": { "code": "timeout", "uncertain": false },
+        }));
+        let reply = reply_for(fetched, "memory.open", Instant::now());
+        assert_eq!(reply["ok"], false);
+        assert_eq!(
+            reply["error"],
+            "The account bridge exceeded its time limit."
+        );
+        assert_eq!(
+            memory_reply(&crate::pages::memory_snapshot()),
+            memory_reply(&held)
+        );
+    }
+
+    #[test]
+    fn memory_open_from_a_replaced_search_is_ignored_even_for_the_same_hit() {
+        crate::pages::memory_cache(held_memory_search("old query"));
+        let fetched = fetch_memory_open(serde_json::json!({
+            "ok": true,
+            "data": { "found": true, "memory_uri": MEMORY_TEST_URI, "text": "Old passage" },
+        }));
+        let newer = held_memory_search("new query");
+        crate::pages::memory_cache(newer.clone());
+        let reply = reply_for(fetched, "memory.open", Instant::now());
+        assert_eq!(reply, memory_reply(&newer));
+        assert_eq!(
+            memory_reply(&crate::pages::memory_snapshot()),
+            memory_reply(&newer)
+        );
+    }
+
+    #[test]
+    fn memory_open_late_reply_does_not_replace_newer_passage() {
+        crate::pages::memory_cache(held_memory_search("parking"));
+        let entry = |text| {
+            serde_json::json!({
+                "ok": true,
+                "data": { "found": true, "memory_uri": MEMORY_TEST_URI, "text": text },
+            })
+        };
+        let old = fetch_memory_open(entry("Old passage"));
+        let new = fetch_memory_open(entry("New passage"));
+        let expected = reply_for(new, "memory.open", Instant::now());
+        assert_eq!(expected["entry"]["text"], "New passage");
+        assert_eq!(reply_for(old, "memory.open", Instant::now()), expected);
+        assert_eq!(memory_reply(&crate::pages::memory_snapshot()), expected);
     }
 
     /// A unit press without an id is refused before any worker starts.

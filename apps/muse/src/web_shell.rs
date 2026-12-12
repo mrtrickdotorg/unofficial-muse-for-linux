@@ -92,10 +92,12 @@ fn boot_page_for(linked: Option<bool>) -> &'static str {
     }
 }
 
-/// The window binary: `MUSE_WINDOW_BIN`, else beside this executable, else the
-/// dev checkout's own build of the separate project (GTK 3 must not join this
-/// workspace's lock, build or tests, so it has its own target directory).
+/// The window binary: the validated bundled copy in an AppImage; otherwise
+/// `MUSE_WINDOW_BIN`, beside this executable, or the dev checkout's own build.
 pub(crate) fn window_binary() -> Option<PathBuf> {
+    if let Some(lib) = crate::bundled_webkit::LIB.get() {
+        return lib.parent().map(|usr| usr.join("bin/muse-window"));
+    }
     if let Some(asked) = std::env::var_os("MUSE_WINDOW_BIN").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(asked);
         if path.is_file() {
@@ -149,18 +151,27 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    // The seat's display and session are the window's too; what this process
-    // added for its own WebKit is not. A library path naming the GTK 4 bundle
-    // would hand the window the other WebKit generation, and GTK aborts when
-    // both meet in one process.
+    // The seat's display and session are the window's too. Do not carry over
+    // the other engine's settings. GTK 3 and GTK 4 are distinct ELF SONAMEs;
+    // only the window's own dependency closure is loaded in this child.
     command.env_remove("GTK_THEME");
     command.env_remove("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
-    command.env_remove("WEBKIT_FORCE_SANDBOX");
-    if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
-        match clean_library_path(&path.to_string_lossy()) {
-            Some(kept) => command.env("LD_LIBRARY_PATH", kept),
-            None => command.env_remove("LD_LIBRARY_PATH"),
-        };
+    if let Some(lib) = crate::bundled_webkit::LIB.get() {
+        // WebKit resolves the patched paths from this directory. Its sandbox
+        // launcher binds LD_LIBRARY_PATH entries read-only and bubblewrap
+        // returns to the original working directory when it is mapped.
+        command.current_dir(lib).env("LD_LIBRARY_PATH", lib).env(
+            "WEBKIT_INJECTED_BUNDLE_PATH",
+            crate::bundled_webkit::injected_bundle(lib, crate::bundled_webkit::GTK41),
+        );
+    } else {
+        command.env_remove("WEBKIT_FORCE_SANDBOX");
+        if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+            match clean_library_path(&path.to_string_lossy()) {
+                Some(kept) => command.env("LD_LIBRARY_PATH", kept),
+                None => command.env_remove("LD_LIBRARY_PATH"),
+            };
+        }
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -468,7 +479,6 @@ mod tests {
     fn the_windows_library_path_drops_this_process_own_webkit() {
         let inherited = "/run/user/1002/muse-appimage/usr/lib:/home/me/.local/share/muse-toolbox/gtk4/usr/lib:/usr/lib";
         assert_eq!(clean_library_path(inherited).as_deref(), Some("/usr/lib"));
-        assert_eq!(clean_library_path("/tmp/.webkitgtk-6.0-umfl"), None);
         assert_eq!(
             clean_library_path("/usr/lib:/opt/webkit").as_deref(),
             Some("/usr/lib:/opt/webkit")

@@ -6,7 +6,7 @@ set -euo pipefail
 # scripts/build-appimage.sh is still the real recipe: inside the builder image
 # (Containerfile.appimage) linuxdeploy collects the GTK 4 / WebKitGTK 6.0
 # library closure out of the container's own packages, patch-webkit-path.py
-# moves WebKit's absolute helper path to the bundle's staging path, and
+# makes WebKit resolve helpers from the bundle's usr/lib, and
 # patchelf gives the helpers their RUNPATH. A rootless workstation has no
 # system GTK 4 runtime to deploy and no container to build one in, so this
 # script takes the runtime tree from a released AppImage -- the same artifact
@@ -73,8 +73,7 @@ ACCOUNT_DIR="$APPDIR/usr/share/unofficial-muse-for-linux/account"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/metainfo" "$ACCOUNT_DIR"
 install -m 755 "$ROOT/target/release/muse" "$APPDIR/usr/bin/muse"
 install -m 755 "$ROOT/target/release/muse-reminder-runner" "$APPDIR/usr/bin/muse-reminder-runner"
-# The window is GTK 3 + WebKitGTK 4.1 and runs on the host's own pair, so it is
-# installed beside the app rather than deployed into the GTK 4 tree.
+# The window's GTK 3 and WebKitGTK 4.1 runtime comes from the baseline.
 install -m 755 "$ROOT/apps/muse-window/target/release/muse-window" "$APPDIR/usr/bin/muse-window"
 install -m 644 "$ROOT/scripts/muse_account_bridge.py" "$ACCOUNT_DIR/muse_account_bridge.py"
 install -m 644 "$ROOT/scripts/muse_account_login.py" "$ACCOUNT_DIR/muse_account_login.py"
@@ -91,12 +90,12 @@ done
 
 # linuxdeploy's deploy step is what gives the app its `$ORIGIN/../lib` RUNPATH
 # in the container build; a plain cargo binary has none, and the bundle's GTK 4
-# and WebKitGTK 6.0 libraries are not on the host. The window is left alone on
-# purpose: its libraries are the host's GTK 3 and WebKitGTK 4.1, and a RUNPATH
-# into this tree would hand it the GTK 4 generation.
-for binary in muse muse-reminder-runner; do
+# and WebKitGTK libraries need not be on the host.
+for binary in muse muse-reminder-runner muse-window; do
     patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/$binary"
 done
+python3 "$ROOT/scripts/patch-webkit-path.py" "$APPDIR/usr/lib"
+touch "$APPDIR/usr/lib/.muse-webkit-relative-v1"
 
 # An extracted tree keeps the modes it was unpacked with (0700 for the
 # directories a squashfs image carries), and appimagetool refuses to package a

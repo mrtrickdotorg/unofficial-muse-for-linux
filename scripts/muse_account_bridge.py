@@ -664,15 +664,23 @@ def compatible_cookie_descriptor(source_fd, path=None):
             os.close(fd)
 
 
+class _PinnedConfig(dict):
+    """Keep the checked source descriptor out of upstream client settings."""
+
+    source_fd: int
+
+
 @contextmanager
-def secure_config(config_dir):
+def secure_config(config_dir, *, restore_missing=False):
     """Read nonsecret settings and pin credentials within this child only.
 
     Do not call upstream load_config: it writes defaults and trusts environment.
     The HttpOnly compatibility copy is sealed memory, never a persistent file.
+    Connect may restore a missing jar only after its parent is pinned and checked.
     """
     directory_fd = cookie_dir_fd = cookie_fd = source_fd = None
     try:
+        keyring_id = os.fspath(config_dir)
         config_dir = Path(config_dir)
         directory_fd = secure_directory(config_dir)
         settings = {}
@@ -693,10 +701,17 @@ def secure_config(config_dir):
         if not cookie_path.is_absolute():
             cookie_path = config_dir / cookie_path
         cookie_dir_fd = secure_directory(cookie_path.parent)
-        source_fd = secure_file(cookie_dir_fd, cookie_path.name, private=True, path=cookie_path)
+        try:
+            source_fd = secure_file(cookie_dir_fd, cookie_path.name, private=True, path=cookie_path)
+        except FileNotFoundError:
+            if not restore_missing:
+                raise
+            _restore_missing_session(keyring_id, cookie_dir_fd, cookie_path.name)
+            source_fd = secure_file(cookie_dir_fd, cookie_path.name, private=True, path=cookie_path)
         cookie_fd = compatible_cookie_descriptor(source_fd, cookie_path)
-        config = {"cookies_file": f"/proc/self/fd/{cookie_fd}",
-                  "node_id": required_text(settings.get("node_id")) or secrets.token_hex(8)}
+        config = _PinnedConfig(cookies_file=f"/proc/self/fd/{cookie_fd}",
+                               node_id=required_text(settings.get("node_id")) or secrets.token_hex(8))
+        config.source_fd = source_fd
         if settings.get("vm_id"):
             config["vm_id"] = required_text(settings["vm_id"])
         yield config
@@ -850,6 +865,8 @@ def validate_request(request):
                "billing": set(),
                "invite_badge": set(),
                "peers_status": set(),
+               "shared_agents": set(),
+               "shared_agent_definition": {"shared_agent_id"},
                "product_improvements": set(),
                "memory_search": {"query"},
                "memory_get": {"memory_uri"},
@@ -4327,24 +4344,25 @@ def error_response(error):
     return response
 
 
-def _session_cookie_line(config_dir, maximum=65536):
+def _session_cookie_line(config_dir, maximum=65536, *, source_fd=None):
     """Read the session jar's single cookie row (M5).
 
     The jar is the validated private file the login helper writes (`cookies.txt`,
-    `# Netscape HTTP Cookie File` + JAR_MARKER + one `muse.ai` / `thatch_sess`
-    row). Only that row is read; anything else in the file is ignored. The
-    caller owns the directory already (secure_config), so permissions were
-    checked at open; this re-checks the row shape so a malformed file is a
-    refusal, never a guess.
+    `# Netscape HTTP Cookie File` + JAR_MARKER + one `muse.ai` / `hatch_sess`
+    row). Only that row is read; anything else in the file is ignored.
+    Connect supplies the descriptor already checked by secure_config, so
+    configured jars and HttpOnly rows are read without reopening a pathname.
     """
     import os
     if (not isinstance(config_dir, str) or not config_dir.startswith("/")
             or "\x00" in config_dir):
         raise BridgeFailure("bridge_failure")
-    path = os.path.join(config_dir, "cookies.txt")
     try:
-        with open(path, "rb") as fh:
-            raw = fh.read(maximum + 1)
+        if source_fd is not None:
+            raw = os.pread(source_fd, maximum + 1, 0)
+        else:
+            with open(os.path.join(config_dir, "cookies.txt"), "rb") as fh:
+                raw = fh.read(maximum + 1)
     except OSError as error:
         raise BridgeFailure("bridge_failure", detail=repr(error)) from None
     if len(raw) > maximum:
@@ -4353,12 +4371,10 @@ def _session_cookie_line(config_dir, maximum=65536):
     if not lines or lines[0] != "# Netscape HTTP Cookie File":
         raise BridgeFailure("protocol_error")
     for line in lines:
-        is_row = (not line.startswith("#")) or line.startswith("#HttpOnly_muse.ai")
-        if is_row and "thatch_sess" in line:
-            parts = line.split("\t")
-            if len(parts) != 7:
-                raise BridgeFailure("protocol_error")
-            return {"http_only": parts[0] == "#HttpOnly_muse.ai",
+        parts = line.split("\t")
+        if (len(parts) == 7 and parts[0].removeprefix("#HttpOnly_") in ("muse.ai", ".muse.ai")
+                and parts[2] == "/" and parts[3] == "TRUE" and parts[5] == "hatch_sess"):
+            return {"http_only": parts[0].startswith("#HttpOnly_"),
                     "expires": parts[4], "value": parts[6]}
     raise BridgeFailure("protocol_error")
 
@@ -4458,7 +4474,7 @@ def _keyring(config_dir):
         return None
 
 
-def keyring_mirror_session(config_dir, backend=None):
+def keyring_mirror_session(config_dir, backend=None, *, source_fd=None):
     """Mirror the just-read session cookie into the OS keychain (M5).
 
     The file stays the runtime channel the client reads; the keychain becomes
@@ -4467,7 +4483,7 @@ def keyring_mirror_session(config_dir, backend=None):
     records nothing, and the next connect retries the mirror.
     """
     try:
-        cookie = _session_cookie_line(config_dir)
+        cookie = _session_cookie_line(config_dir, source_fd=source_fd)
     except BridgeFailure:
         return False
     live = backend or _keyring(config_dir)
@@ -4490,46 +4506,62 @@ def keyring_restore_session(config_dir, backend=None):
     helper's check_existing_jar validates, so the normal read path accepts it
     on the next open.
     """
-    import os
     if (not isinstance(config_dir, str) or not config_dir.startswith("/")
             or "\x00" in config_dir):
         return "no_keyring"
-    path = os.path.join(config_dir, "cookies.txt")
-    if os.path.lexists(path):
+    directory = secure_directory(config_dir)
+    try:
+        return _restore_missing_session(config_dir, directory, "cookies.txt", backend)
+    finally:
+        os.close(directory)
+
+
+def _restore_missing_session(config_dir, directory, name, backend=None):
+    """Publish to an already validated directory without replacing any entry."""
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
         return "unchanged"
     live = backend or _keyring(config_dir)
     if live is None:
         return "no_keyring"
-    stored = live.load(config_dir)
-    if stored is None:
-        return "no_session"
-    prefix = b"#HttpOnly_muse.ai" if stored["http_only"] else b"muse.ai"
-    data = (b"# Netscape HTTP Cookie File\n# unofficial-muse session\n"
-            + prefix + b"\tFALSE\t/\tTRUE\t"
-            + str(stored["expires"]).encode("ascii", errors="replace")
-            + b"\tthatch_sess\t"
-            + stored["value"].encode("utf-8", errors="replace") + b"\n")
-    temporary = ".cookies-" + secrets.token_hex(16)
-    directory = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=directory)
+        stored = live.load(config_dir)
+    except Exception:
+        return "no_keyring"
+    if not isinstance(stored, dict):
+        return "no_session"
+    value = stored.get("value")
+    expiry = stored.get("expires")
+    if (not isinstance(value, str) or len(value) > 16384
+            or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+", value)
+            or not isinstance(expiry, str) or not re.fullmatch(r"[0-9]{1,20}", expiry)):
+        return "no_session"
+    prefix = b"#HttpOnly_muse.ai" if stored.get("http_only") is True else b"muse.ai"
+    data = (b"# Netscape HTTP Cookie File\n# Unofficial Muse for Linux isolated sign-in\n"
+            + prefix + b"\tFALSE\t/\tTRUE\t"
+            + expiry.encode("ascii")
+            + b"\thatch_sess\t"
+            + value.encode("ascii") + b"\n")
+    temporary = ".cookies-" + secrets.token_hex(16)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
         try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, "cookies.txt", src_dir_fd=directory, dst_dir_fd=directory)
-            os.fsync(directory)
-        except BaseException:
-            try:
-                os.unlink(temporary, dir_fd=directory)
-            except OSError:
-                pass
-            raise
+            os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
+        except FileExistsError:
+            return "unchanged"
     finally:
-        os.close(directory)
+        os.unlink(temporary, dir_fd=directory)
+    os.fsync(directory)
     return "restored"
 
 
@@ -4544,7 +4576,7 @@ def keyring_clear_session(config_dir, backend=None):
 def handle_request(request, client_factory=None):
     try:
         validate_request(request)
-        with secure_config(request["config_dir"]) as config:
+        with secure_config(request["config_dir"], restore_missing=request["op"] == "connect") as config:
             client = (client_factory or community_client)(config)
             if request["op"] in SHARED_GATEWAY_OPS:
                 with shared_gateway(client, config):
@@ -4820,14 +4852,12 @@ class Adapter:
 
     def _dispatch(self, request):
         if request["op"] == "connect":
-            # M5: when the jar is missing, the keychain is the durable copy —
-            # restore it before the client looks, never overwriting an
-            # existing jar. After a successful connect the session the file
-            # just proved is mirrored back (best-effort; a refusing keyring
-            # never fails a session the file already carries).
-            keyring_restore_session(request.get("config_dir"))
             facts = session_facts(self.client, self.config)
-            keyring_mirror_session(request.get("config_dir"))
+            # Mirror the checked jar (including its original HttpOnly marker),
+            # not a fresh path lookup or a different, default jar.
+            source_fd = getattr(self.config, "source_fd", None)
+            if source_fd is not None:
+                keyring_mirror_session(request.get("config_dir"), source_fd=source_fd)
             return {
                 "identity_name": facts["identity_name"],
                 "vm_id": facts["vm_id"],
@@ -5688,6 +5718,119 @@ class Adapter:
                 "invite_open": body.get("invite_open") is True,
                 "invite_inbox": body.get("invite_inbox") is True,
                 "invite_decline": body.get("invite_decline") is True,
+            }
+        if request["op"] == "shared_agents":
+            # Read the Shared Agents catalog, once. Two path-only GETs from
+            # the pinned route table (16.0 registry: `/shared-agents/capabilities`
+            # then `/shared-agents`), in the order the Mac client reads them:
+            # the capability answer gates the listing, and a 404 there means
+            # the service has no Shared Agents surface for this account.
+            with self.client._gateway(self.config) as gateway:
+                try:
+                    answer = gateway.call_json(
+                        "shared_agents.capabilities", timeout=20)
+                except Exception as exc:
+                    if getattr(exc, "status", None) == 404:
+                        return {"supported": False, "version": 0,
+                                "features": [], "agents": []}
+                    raise
+                body = answer if isinstance(answer, dict) else {}
+                version = body.get("version")
+                version = version if isinstance(version, int) and not isinstance(
+                    version, bool) else 0
+                features = body.get("features")
+                features = features if isinstance(features, list) else []
+                supported = body.get("supported") is True
+                if not supported:
+                    return {"supported": False, "version": version,
+                            "features": [name[:40] for name in features
+                                         if isinstance(name, str)][:16],
+                            "agents": []}
+                listing = gateway.call_json("shared_agents.list", timeout=20)
+
+            def projected_agent(row):
+                row = row if isinstance(row, dict) else {}
+                presentation = row.get("presentation")
+                presentation = presentation if isinstance(presentation, dict) else {}
+                identifier = content_text(row.get("shared_agent_id"))
+                name = content_text(row.get("display_name"))
+                if identifier is None or name is None:
+                    return None
+                avatar = presentation.get("avatar_source")
+                accent = presentation.get("accent_color")
+                created = row.get("created_at_ms")
+                created = created if isinstance(created, int) and not isinstance(
+                    created, bool) and created >= 0 else 0
+                return {
+                    "id": identifier[:64],
+                    "name": name[:120],
+                    "description": (content_text(row.get("description")) or "")[:600],
+                    "state": "archived" if row.get("state") == "archived"
+                             else "running",
+                    "avatar": "owner_identity" if avatar != "none" else "none",
+                    "accent": accent[:24] if isinstance(accent, str) else "blue",
+                    "created_at_ms": created,
+                }
+
+            rows = listing.get("shared_agents") if isinstance(listing, dict) else None
+            rows = rows if isinstance(rows, list) else []
+            agents = []
+            for row in rows:
+                projected = projected_agent(row)
+                if projected is not None:
+                    agents.append(projected)
+                if len(agents) >= 25:
+                    break
+            return {"supported": True, "version": version,
+                    "features": [name[:40] for name in features
+                                 if isinstance(name, str)][:16],
+                    "agents": agents}
+        if request["op"] == "shared_agent_definition":
+            # Read one shared agent's definition, once: its instructions and
+            # the exact scope it can reach (16.0 registry: GET
+            # `/shared-agents/{shared_agent_id}/definition`). The id comes from
+            # the listing row, so it is validated before it reaches a path.
+            identifier = request.get("shared_agent_id")
+            if (not isinstance(identifier, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier) is None):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json(
+                    "shared_agents.definition",
+                    body={"shared_agent_id": identifier}, timeout=20)
+            body = answer if isinstance(answer, dict) else {}
+            inner = body.get("shared_agent")
+            if isinstance(inner, dict):
+                body = inner
+            scope = []
+            rows = body.get("scope_items")
+            for row in rows if isinstance(rows, list) else []:
+                row = row if isinstance(row, dict) else {}
+                # The Mac client's validator requires all five: an item that
+                # cannot name what it is and where it points is not shown.
+                present = [content_text(row.get(key)) for key in
+                           ("scope_item_id", "kind", "mode", "resource_id",
+                            "display_name")]
+                if any(value is None for value in present):
+                    continue
+                kind, mode, name = present[1], present[2], present[4]
+                scope.append({
+                    "kind": kind[:40],
+                    "mode": mode[:40],
+                    "name": name[:160],
+                    "summary": (content_text(row.get("summary")) or "")[:400],
+                })
+                if len(scope) >= 50:
+                    break
+            capabilities = body.get("capability_descriptors")
+            instructions = body.get("instructions")
+            return {
+                "shared_agent_id": identifier,
+                "instructions": (instructions[:4000]
+                                 if isinstance(instructions, str) else ""),
+                "scope": scope,
+                "capability_count": len(capabilities)
+                if isinstance(capabilities, list) else 0,
             }
         if request["op"] == "product_improvements":
             # Read the product-improvement preference, once. Path-only GET

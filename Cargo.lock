@@ -782,6 +782,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -827,6 +828,9 @@ version = "0.1.0"
 [[package]]
 name = "muse-linux-core"
 version = "0.1.0"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "muse-local-link"

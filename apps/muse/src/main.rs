@@ -12,6 +12,7 @@ use gio::prelude::*;
 mod account_state;
 mod app;
 mod archived;
+mod bundled_webkit;
 mod chat;
 mod chat_surface;
 mod composer;
@@ -60,18 +61,12 @@ fn application_id(flatpak_id: Option<String>) -> String {
 /// the pages, the provider turns, and the helper probe), so no wait on
 /// startup spins a core and no two surfaces can drift apart.
 pub(crate) const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
-/// Where the bundled libwebkit looks for its helper processes (see
-/// scripts/patch-webkit-path.py): the app points this path at the
-/// bundle's helpers on every launch. A WebView with no helpers
-/// aborts the process, so frames check it before constructing one.
-pub(crate) const WEBKIT_STAGING: &str = "/tmp/.webkitgtk-6.0-umfl";
-/// The same staging for the shell window's engine: the bundled
-/// WebKitGTK 4.1 library is patched to look at this path, and the app
-/// points it at the bundle's 4.1 helpers before it spawns the window,
-/// whose WebKit spawns the same way this process's does.
-pub(crate) const WEBKIT41_STAGING: &str = "/tmp/.webkit2gtk-4.1-umfl";
 
 fn main() {
+    if let Err(error) = configure_bundled_webkit() {
+        eprintln!("muse: cannot initialize AppImage WebKit helpers: {error}");
+        std::process::exit(1);
+    }
     crate::webui::mark_start();
     // The build line ends stale-binary confusion: every diagnosis starts from
     // the exact commit the log came from, and from which copy is running -- a
@@ -93,26 +88,7 @@ fn main() {
     // SAFETY: main() is single-threaded here and nothing has spawned
     // a thread or touched the environment yet.
     unsafe { std::env::remove_var("GTK_THEME") };
-    // WebKit sandboxes its helpers with bubblewrap, whose mount
-    // namespace cannot see the FUSE mount this AppImage runs from: the
-    // staged helpers then die with "cannot open shared object file"
-    // even though the bundle is complete (proven against the release
-    // artifact: files, RUNPATH, and $ORIGIN resolution all verified,
-    // and a scrubbed unsandboxed probe of the same binaries passes).
-    // Outside the bundle the system manages its own helpers and the
-    // sandbox stays on.
-    // SAFETY: same single-threaded window as above.
-    if std::env::var_os("APPIMAGE").is_some() {
-        unsafe { std::env::remove_var("WEBKIT_FORCE_SANDBOX") };
-        unsafe { std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1") };
-        eprintln!("muse: WebKit sandbox disabled inside the bundle (FUSE mount is sandbox-blind)");
-    }
-    // The bundled libwebkit finds its helpers only through the
-    // staging symlink (see WEBKIT_STAGING): the shell window's engine
-    // spawns them the same way, so the stage is laid before it starts.
-    // A no-op everywhere except inside the bundle.
-    stage_webkit_helpers();
-    // The helper probe starts once the helpers are staged: its answer is
+    // The helper probe starts after the bundle layout is validated: its answer is
     // read on the shared `ANSWER_POLL` cadence by any WebView this process
     // still builds.
     crate::widget::probe_helpers();
@@ -174,9 +150,8 @@ fn start(app: &gio::Application) {
     let started = std::time::Instant::now();
     let linked = session::load_saved_link().filter(|link| link.consent);
     let first_run = session::first_run_marker().is_none_or(|marker| !marker.is_file());
-    // A fresh install pays one-time setup (config folders, helper
-    // staging, interpreter probe) on a worker: the shell window has no
-    // first-run surface, so the work lands behind the page being built.
+    // Run one-time setup (config folders and interpreter probe) on a worker;
+    // the shell can load its first page without waiting for it.
     if first_run {
         std::thread::spawn(|| {
             session::first_run_setup();
@@ -339,56 +314,23 @@ fn note_signin_surface(surface: &str) {
     eprintln!("muse: sign-in surface: {surface}");
 }
 
-/// Point the staging paths at the bundle's helpers. Inside the
-/// AppImage the helpers ride beside the binary (`usr/lib/webkitgtk-6.0`
-/// and `usr/lib/webkit2gtk-4.1` next to `usr/bin/muse`); outside it
-/// there is nothing to stage and this is a silent no-op. Failures only
-/// log: a missing 6.0 stage means widget frames would fall back to text,
-/// and a missing 4.1 stage means the shell window cannot come up -- and
-/// this app has no second window to take its place.
-fn stage_webkit_helpers() {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => {
-            eprintln!("muse: cannot locate its own binary: {error}");
-            return;
-        }
-    };
-    let prefix = match exe.parent().and_then(|bin| bin.parent()) {
-        Some(prefix) => prefix,
-        None => return,
-    };
-    stage_helpers(
-        &prefix.join("lib/webkitgtk-6.0"),
-        std::path::Path::new(WEBKIT_STAGING),
-    );
-    stage_helpers(
-        &prefix.join("lib/webkit2gtk-4.1"),
-        std::path::Path::new(WEBKIT41_STAGING),
-    );
-}
+/// Validate both packaged engines before starting a probe or opening a window.
+/// The non-bundled app still uses the system's WebKit and working directory.
+fn configure_bundled_webkit() -> Result<(), String> {
+    use bundled_webkit::{LIB, appdir, validate};
 
-/// Link one generation's staging path at its bundled helpers, when the
-/// bundle carries them.
-fn stage_helpers(helpers: &std::path::Path, stage: &std::path::Path) {
-    if !helpers.join("WebKitNetworkProcess").is_file() {
-        return;
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    let root = std::env::var_os("APPDIR");
+    if !appimage && root.is_none() {
+        return Ok(());
     }
-    if std::fs::read_link(stage).ok().as_deref() == Some(helpers) {
-        return;
-    }
-    let _ = std::fs::remove_file(stage);
-    // A stale directory (an older broken stage) must go before the
-    // link lands; its absence is the common case, not an error.
-    if stage.is_dir() && std::fs::remove_dir_all(stage).is_err() {
-        eprintln!("muse: cannot clear {}", stage.display());
-        return;
-    }
-    if std::os::unix::fs::symlink(helpers, stage).is_err() {
-        eprintln!("muse: cannot stage WebKit helpers at {}", stage.display());
-    } else {
-        eprintln!("muse: staged WebKit helpers from {}", helpers.display());
-    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let Some(root) = appdir(appimage, root.as_deref(), &exe)? else {
+        return Ok(());
+    };
+    let lib = validate(&exe, root)?;
+    LIB.set(lib)
+        .map_err(|_| "bundle already initialized".to_owned())
 }
 
 #[cfg(test)]

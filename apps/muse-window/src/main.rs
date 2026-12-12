@@ -164,6 +164,9 @@ fn main() {
             )
             .title("Unofficial Muse for Linux")
             .min_inner_size(window_state::MIN_WIDTH, window_state::MIN_HEIGHT)
+            // External links are handed off explicitly, never loaded into a
+            // webview that holds the app's command bridge.
+            .on_navigation(shell_navigation_allowed)
             .initialization_script(SHIM)
             // Opt-in only: a normal launch has no inspector, and the window's
             // own commands are not reachable from a page it did not serve.
@@ -226,6 +229,16 @@ fn main() {
         .expect("the Tauri window builds");
     eprintln!("muse-window: event loop up at {}ms", elapsed_ms());
     build.run(|_app, _event| {});
+}
+
+/// Only documents served by the shell protocol, including reloads and fragments.
+fn shell_navigation_allowed(url: &tauri::Url) -> bool {
+    url.scheme() == "muse"
+        && url.host_str() == Some("localhost")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "/" | "/shell")
 }
 
 /// Whether a saved place still lands on a display this seat has.
@@ -740,6 +753,34 @@ mod tests {
         page_from_env, parse, read_boot, reply_script,
     };
     use serde_json::json;
+
+    #[test]
+    fn shell_navigation_stays_on_its_own_documents() {
+        for address in [
+            "muse://localhost/shell",
+            "muse://localhost/",
+            "muse://localhost/shell#feed",
+        ] {
+            assert!(
+                super::shell_navigation_allowed(&tauri::Url::parse(address).unwrap()),
+                "{address}"
+            );
+        }
+        for address in [
+            "https://localhost/shell",
+            "muse://localhost.example/shell",
+            "muse://localhost:8080/shell",
+            "muse://other@localhost/shell",
+            "muse://localhost/other",
+            "about:blank",
+            "file:///shell",
+        ] {
+            assert!(
+                !super::shell_navigation_allowed(&tauri::Url::parse(address).unwrap()),
+                "{address}"
+            );
+        }
+    }
 
     /// Only the browser's own commands are answered by the window; everything
     /// else, `chat.snapshot` included, is the app's and must reach it.

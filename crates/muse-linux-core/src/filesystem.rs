@@ -5,7 +5,11 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use rustix::io::Errno;
 
 /// Maximum amount of text the first read-only connector will return per file.
 pub const MAX_TEXT_FILE_BYTES: u64 = 1_048_576;
@@ -15,10 +19,11 @@ pub const MAX_SEARCH_RESULTS: usize = 500;
 const MAX_SEARCH_ENTRIES: usize = 10_000;
 const MAX_SEARCH_DEPTH: usize = 64;
 
-/// A user-selected directory, held as a canonical path and usable only for reads.
+/// A user-selected directory, with a pinned descriptor for text reads.
 #[derive(Debug, Clone)]
 pub struct FilesystemGrant {
     root: PathBuf,
+    directory: Arc<File>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,10 +124,18 @@ impl FilesystemGrant {
     /// Creates a read-only grant from a directory explicitly selected by the user.
     pub fn new(root: impl AsRef<Path>) -> Result<Self, GrantError> {
         let root = fs::canonicalize(root)?;
-        if !root.is_dir() {
-            return Err(GrantError::InvalidRoot);
-        }
-        Ok(Self { root })
+        let directory = match openat2(
+            CWD,
+            &root,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(fd) => Arc::new(File::from(fd)),
+            Err(Errno::NOTDIR) => return Err(GrantError::InvalidRoot),
+            Err(error) => return Err(io::Error::from(error).into()),
+        };
+        Ok(Self { root, directory })
     }
 
     /// Returns the canonical root for display in the grant-management UI.
@@ -174,8 +187,28 @@ impl FilesystemGrant {
 
     /// Reads a bounded UTF-8 text file within the granted root.
     pub fn read_text(&self, relative_file: &Path) -> Result<String, GrantError> {
-        let file_path = self.resolve(relative_file)?;
-        let metadata = fs::metadata(&file_path)?;
+        if relative_file.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
+            return Err(GrantError::PathOutsideGrant);
+        }
+        // The kernel checks confinement during the open itself. Relative
+        // symlinks beneath the grant can still resolve normally.
+        let file = match openat2(
+            &*self.directory,
+            relative_file,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::XDEV | Errno::LOOP) => return Err(GrantError::PathOutsideGrant),
+            Err(error) => return Err(io::Error::from(error).into()),
+        };
+        let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(GrantError::NotAFile);
         }
@@ -187,9 +220,7 @@ impl FilesystemGrant {
         }
 
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        File::open(file_path)?
-            .take(MAX_TEXT_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)?;
+        file.take(MAX_TEXT_FILE_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
             return Err(GrantError::FileTooLarge {
                 size_bytes: bytes.len() as u64,

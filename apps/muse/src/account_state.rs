@@ -604,16 +604,23 @@ pub(crate) fn grant_row_text(
     line
 }
 
-/// Approval content for the card: the exact proposal text the
-/// person reviews, capped for the card with the cap named.
-/// Wrapping the whole result in one scrollable view would let a
-/// megabyte proposal set the row height; the cap keeps the card
-/// a card.
-pub(crate) fn preview_content(content: &str) -> String {
-    const LIMIT: usize = 2000;
-    if content.chars().count() <= LIMIT {
-        return content.to_owned();
+/// Show the exact proposal text, already bounded by the broker to 64 KiB.
+/// The card scrolls this text rather than truncating it before review.
+fn preview_content(content: &str) -> String {
+    content.to_owned()
+}
+
+#[cfg(test)]
+mod approval_preview_tests {
+    use super::preview_content;
+
+    #[test]
+    fn preview_preserves_full_broker_bounded_text() {
+        // 64 KiB, including multibyte characters and a distinct final line.
+        let content = format!("{}\nend", "é".repeat(32_766));
+        assert!(
+            preview_content(&content) == content,
+            "approval text was altered"
+        );
     }
-    let shown: String = content.chars().take(LIMIT).collect();
-    format!("{shown}\n…(showing the first {LIMIT} characters)")
 }
