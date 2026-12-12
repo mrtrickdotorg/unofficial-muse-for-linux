@@ -1262,6 +1262,44 @@ pub struct SharedAgentDefinition {
     pub capability_count: i64,
 }
 
+/// One line of a meeting transcript (`meetings.transcript`). `text` is the
+/// speech itself; `at_s` is the recording offset when the service sent one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingLine {
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub speaker: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at_s: Option<f64>,
+}
+
+/// One conversation's meeting transcript, as the service returned it: lines
+/// (bounded by the bridge), the cursor the next read would use, and the
+/// service's own status word.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingTranscript {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub next_cursor: i64,
+    #[serde(default)]
+    pub lines: Vec<MeetingLine>,
+}
+
+/// The games host's availability (`muse_games.host_status`). No host token
+/// crosses the bridge: `ready` means the service has one, not that this client
+/// can use it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamesHostStatus {
+    #[serde(default)]
+    pub state: String,
+}
+
 /// What the service said about a space share repair it took.
 ///
 /// Acceptance only: the sentence or the refusal is the answer, and the
@@ -2248,6 +2286,30 @@ impl AccountClient {
             serde_json::json!({"op": "shared_agent_definition", "shared_agent_id": id}),
             true,
         )
+    }
+
+    /// Read one conversation's meeting transcript, once. The id must be a
+    /// conversation the listing named; it is validated here before it names a
+    /// path.
+    pub fn meeting_transcript(&self, chat_id: &str) -> Result<MeetingTranscript, AccountError> {
+        if chat_id.is_empty()
+            || chat_id.len() > 128
+            || !chat_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "meeting_transcript", "chat_id": chat_id}),
+            true,
+        )
+    }
+
+    /// Read the games host's availability, once (path-only GET). A service
+    /// without the route answers `unavailable`, never an error.
+    pub fn games_host_status(&self) -> Result<GamesHostStatus, AccountError> {
+        self.request(serde_json::json!({ "op": "games_host_status" }), true)
     }
 
     /// Read the product-improvement preference, once (path-only GET).

@@ -54,6 +54,60 @@ describe("the Chat web page", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Muse is replying");
   });
 
+
+  it("reads one meeting transcript per press and hides it on the next", async () => {
+    const boot = snapshot([message({ id: "m-1", text: "hello" })], { thread: "chat-9" });
+    window.__MUSE_BOOT__ = boot;
+    const requests: Record<string, unknown>[] = [];
+    const commands = installChannel(
+      (cmd) =>
+        cmd === "chat.transcript"
+          ? {
+              ok: true,
+              status: "ready",
+              next_cursor: 3,
+              lines: [
+                { cursor: 1, kind: "speech", speaker: "Ada", text: "Let's start.", at_s: 12 },
+                { cursor: 2, kind: "joined", speaker: "Grace" },
+              ],
+            }
+          : { ok: true, ...boot },
+      (request) => requests.push(request),
+    );
+
+    render(<Chat />);
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    const panel = await screen.findByRole("region", { name: "Meeting transcript" });
+    await waitFor(() => expect(panel).toHaveTextContent("Let's start."));
+    expect(commands).toContain("chat.transcript");
+    // The open thread's own id travels as chat_id.
+    expect(requests.find((request) => request.cmd === "chat.transcript")).toMatchObject({
+      chat_id: "chat-9",
+    });
+    expect(panel).toHaveTextContent("Grace joined");
+
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Meeting transcript" })).toBeNull(),
+    );
+  });
+
+  it("says a conversation has no meeting transcript when the list is empty", async () => {
+    const boot = snapshot([message({ id: "m-1", text: "hello" })]);
+    window.__MUSE_BOOT__ = boot;
+    installChannel((cmd) =>
+      cmd === "chat.transcript"
+        ? { ok: true, status: "none", next_cursor: 0, lines: [] }
+        : { ok: true, ...boot },
+    );
+
+    render(<Chat />);
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await waitFor(() =>
+      expect(screen.getByText("This conversation has no meeting transcript.")).toBeTruthy(),
+    );
+  });
+
   it("opens on the native transcript's rows, notices and option pills", async () => {
     const boot = snapshot([
       { ...message({}), kind: "day", id: "", day: "Today" },

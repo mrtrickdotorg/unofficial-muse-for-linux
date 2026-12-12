@@ -2496,6 +2496,76 @@ class BridgeTests(unittest.TestCase):
                         {"op": "shared_agent_definition", "shared_agent_id": identifier})
                 self.assertEqual(caught.exception.code, "invalid_request")
 
+    def test_meeting_transcript_projects_valid_lines_only(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"status": "ready", "next_cursor": 42, "lines": [
+                    {"cursor": 1, "kind": "speech", "speaker": "Ada",
+                     "text": "Let's start.", "at_s": 12.5, "extra": "dropped"},
+                    {"cursor": 2, "kind": "joined", "speaker": "Grace"},
+                    {"cursor": 3, "kind": "speech", "speaker": "Ada", "text": "  "},
+                    {"cursor": "4", "kind": "left", "speaker": "Bob"},
+                    {"cursor": 5, "kind": "shout", "speaker": "Bob"},
+                    {"cursor": 6, "kind": "left"},
+                ]}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "meeting_transcript", "chat_id": "chat-1"}),
+            {"status": "ready", "next_cursor": 42, "lines": [
+                {"cursor": 1, "kind": "speech", "speaker": "Ada",
+                 "text": "Let's start.", "at_s": 12.5},
+                {"cursor": 2, "kind": "joined", "speaker": "Grace"},
+            ]})
+        self.assertEqual(calls, [("meetings.transcript",
+                                  {"body": {"chat_id": "chat-1"}, "timeout": 20})])
+
+    def test_meeting_transcript_refuses_a_path_in_the_id(self):
+        bridge = load_bridge()
+        for chat_id in ("", "a/b", "../x", "x" * 129, 7, None):
+            with self.subTest(chat_id=chat_id):
+                with self.assertRaises(bridge.BridgeFailure) as caught:
+                    bridge.Adapter(FakeClient(), {}).dispatch(
+                        {"op": "meeting_transcript", "chat_id": chat_id})
+                self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_games_host_status_treats_absence_as_unavailable(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Missing(Exception):
+            status = 404
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                class Gateway:
+                    def call_json(self, method, **kwargs):
+                        raise Missing()
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "games_host_status"}),
+            {"state": "unavailable"})
+
+    def test_games_host_status_drops_the_host_token(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                class Gateway:
+                    def call_json(self, method, **kwargs):
+                        return {"state": "ready", "token": "HOST-SECRET"}
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "games_host_status"}),
+            {"state": "ready"})
+
     def test_space_share_fix_sends_one_path_only_post(self):
         from contextlib import contextmanager
         bridge = load_bridge()

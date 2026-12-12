@@ -15,9 +15,10 @@ already held all fifteen `shared_agents.*` routes — so Shared Agents was a cli
 protocol gap. This client now ships a **read-only Shared Agents page**: one
 `shared_agents.capabilities` answer gates one bounded `shared_agents.list` listing, nothing is
 created, edited or shared, and an account without the surface sees a sentence rather than an
-error (`shared_agents.refresh`, bridge op `shared_agents`). Meetings and Games stay unbuilt
-until the route table is advanced past its 15.1 pin; both are recorded as boundaries in
-[feature-parity.md](feature-parity.md) rather than implemented against guessed shapes.
+error (`shared_agents.refresh`, bridge op `shared_agents`). The pin then advanced to `muse-mcp` `7794a4e`, which carries all eleven `meetings.*` and
+`muse_games.*` routes, and two read-only surfaces shipped against it: the Chat **Transcript**
+panel (one conversation per press; 404 reads as "no transcript") and a Settings **Games** row
+printing the host state. The four meeting writes and the binary games host-link stay unbuilt.
 
 **Dec 6, 2026 — 15.1 recon.** The `Muse-15.1.dmg` reference is frozen with its parity delta in
 [endo-15.1-recon.md](endo-15.1-recon.md). It adds one whole product the client lacks —

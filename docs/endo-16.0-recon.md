@@ -80,13 +80,26 @@ instructions and its scope items (kind, mode, name, summary, capped at 50) throu
 travels as `agent_id`, because the channel owns `id`. That is the review the write flow needs,
 read-only.
 
-### Meetings and Games need a pin advance
+### Meetings and Games: the pin advanced
 
-`meetings.*` (five routes: `transcript` GET, `post`, `ask`, `wrap_up`, `leave`) and
-`muse_games.*` (six routes) are **absent from the pinned table**, so this client cannot call
-them. Wiring them means advancing `muse-mcp` past `7419708`, re-running the account gate, and
-probing one read first — not building against the registry alone. They are recorded as
-boundaries in the feature matrix until then.
+`muse-mcp` moved from `7419708` to **`7794a4e`**, which adds all eleven 16.0
+`meetings.*` / `muse_games.*` routes to the pinned table (the five meeting routes, the six
+games routes, including the two binary host-link routes this client does not call). The app's
+gate reads the same commit, so a fresh install and CI name one pin.
+
+Shipped against it, read-only and on purpose:
+
+- **Meeting transcript.** `chat.transcript` (bridge op `meeting_transcript`,
+  `GET /api/meetings/{chat_id}/transcript`) reads one conversation's transcript when the reader
+  presses **Transcript** in Chat; 404 is "this conversation has no meeting transcript", not an
+  error. Lines are the Mac client's own shape (cursor, kind `speech|joined|left`, speaker,
+  text for speech, `at_s`), capped at 200, and the panel closes on the next press.
+- **Games host status.** `games.host_status` (bridge op `games_host_status`,
+  `GET /api/game/host/status`) reads the host state once for the Settings **Games** pane and
+  prints `Games host: ready|starting|unavailable`. A 404 is `unavailable`; the host token the
+  service may return never crosses the bridge. The games *surface* (host link, invites,
+  playing) stays unbuilt: those routes stream binary frames for the web game, which this
+  client has no window for.
 
 ## 3. Native delta against 15.1
 

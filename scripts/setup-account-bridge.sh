@@ -14,11 +14,12 @@ import subprocess
 import sys
 
 SOURCE_URL = "https://github.com/mrtrick37/muse-mcp.git"
-# Our fork's head after the route-table sync, plus the Connections availability
-# read (peers.status) the 15.1 reference records. scripts/test-account.sh reads
+# Our fork's head after the route-table sync: the 16.0 meeting and games routes
+# join the Connections availability read (peers.status) the 15.1 reference
+# records. scripts/test-account.sh reads
 # this same pin and refuses to run the wire tests against any other revision, so
 # a fresh install and the gate always name one location and one commit.
-SOURCE_COMMIT = "7419708a94343b12033a9a3c2f356448fdb5958b"
+SOURCE_COMMIT = "7794a4e248cee14e142c9afff125c9d865bf7caa"
 
 
 def fail(message):

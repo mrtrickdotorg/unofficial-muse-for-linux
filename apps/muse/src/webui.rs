@@ -702,6 +702,10 @@ pub(crate) enum Fetched {
     SharedAgents(muse_account::SharedAgents),
     /// One shared agent's definition: instructions and the exact scope.
     SharedAgentDefinition(muse_account::SharedAgentDefinition),
+    /// One conversation's meeting transcript.
+    MeetingTranscript(muse_account::MeetingTranscript),
+    /// The games host's availability.
+    GamesHostStatus(muse_account::GamesHostStatus),
     /// One space's share answer: the service's own words, including the
     /// disclosure it wants accepted before anything is published.
     SpaceShare(muse_account::SpaceShareAnswer),
@@ -1074,6 +1078,40 @@ fn fresh_shared_agent_definition(client: Option<AccountClient>, id: String) -> R
             None => Fetched::Failed("no account link in this app".into()),
             Some(client) => match client.shared_agent_definition(&id) {
                 Ok(definition) => Fetched::SharedAgentDefinition(definition),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read one conversation's meeting transcript on a worker thread: one GET,
+/// nothing written. The id is the open thread's own.
+fn fresh_meeting_transcript(client: Option<AccountClient>, chat_id: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.meeting_transcript(&chat_id) {
+                Ok(transcript) => Fetched::MeetingTranscript(transcript),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read the games host's availability on a worker thread: one GET, nothing
+/// written. A service without the route answers `unavailable`.
+fn fresh_games_host_status(client: Option<AccountClient>) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.games_host_status() {
+                Ok(status) => Fetched::GamesHostStatus(status),
                 Err(error) => Fetched::Failed(error.to_string()),
             },
         };
@@ -2549,6 +2587,25 @@ pub(crate) fn handle_command_with(
         // created or shared from this client; the page paints the listing the
         // service returned, or says the surface is not available.
         "shared_agents.refresh" => Answer::Later(fresh_shared_agents(client)),
+        // One conversation's meeting transcript, named by the open thread.
+        "chat.transcript" => {
+            let chat_id = request
+                .get("chat_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if chat_id.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "no conversation is open",
+                }))
+            } else {
+                Answer::Later(fresh_meeting_transcript(client, chat_id.to_owned()))
+            }
+        }
+        // The games host's availability: one GET; `unavailable` is an answer,
+        // not an error.
+        "games.host_status" => Answer::Later(fresh_games_host_status(client)),
         // One shared agent's definition, named by the listing row's own id.
         "shared_agents.definition" => {
             // `agent_id`, not `id`: the channel owns `id` (the reply ticket),
@@ -3930,6 +3987,33 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 "capability_count": definition.capability_count,
             })
         }
+        Fetched::MeetingTranscript(transcript) => {
+            eprintln!(
+                "muse webui: {command} read a meeting transcript: lines={} status={} ms={}",
+                transcript.lines.len(),
+                transcript.status,
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "status": transcript.status,
+                "next_cursor": transcript.next_cursor,
+                "lines": transcript.lines,
+            })
+        }
+        Fetched::GamesHostStatus(status) => {
+            eprintln!(
+                "muse webui: {command} read the games host: state={} ms={}",
+                status.state,
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "state": status.state,
+                // The Settings row prints one line, like every other pane.
+                "line": format!("Games host: {}", status.state),
+            })
+        }
         Fetched::Voices(held) => {
             let voice_count = held.voices.len();
             crate::pages::voices_cache(held);
@@ -4514,6 +4598,8 @@ mod tests {
             Fetched::SharedAgentDefinition(..) => {
                 panic!("a library read must not answer a shared agent definition")
             }
+            Fetched::MeetingTranscript(..) => panic!("a library read must not answer a transcript"),
+            Fetched::GamesHostStatus(..) => panic!("a library read must not answer a transcript"),
         }
         let request = server.join().expect("server");
         assert!(request.contains(r#""op":"artifacts""#), "{request}");
@@ -5174,6 +5260,8 @@ mod tests {
             Fetched::PeersStatus(..) => panic!("no client, no peers"),
             Fetched::SharedAgents(..) => panic!("no client, no shared agents"),
             Fetched::SharedAgentDefinition(..) => panic!("no client, no shared agent definition"),
+            Fetched::MeetingTranscript(..) => panic!("no client, no transcript"),
+            Fetched::GamesHostStatus(..) => panic!("no client, no transcript"),
             Fetched::Goals(..) => panic!("no client, no goals"),
             Fetched::Tasks(..) => panic!("no client, no tasks"),
             Fetched::Voices(..) => panic!("no client, no voices"),
@@ -5334,6 +5422,8 @@ mod tests {
             Fetched::SharedAgentDefinition(..) => {
                 panic!("a wallet read must not answer a shared agent definition")
             }
+            Fetched::MeetingTranscript(..) => panic!("a wallet read must not answer a transcript"),
+            Fetched::GamesHostStatus(..) => panic!("a wallet read must not answer a transcript"),
             Fetched::Voices(..) => panic!("a wallet read must not answer with voices"),
             Fetched::Rows(..) => panic!("a wallet read must not answer with rows"),
             Fetched::Goals(..) => panic!("a wallet read must not answer with goals"),
@@ -5442,6 +5532,58 @@ mod tests {
         assert_eq!(reply["error"], "that shared agent has no id");
     }
 
+    /// A transcript read names the open thread, and an empty name never
+    /// reaches a worker.
+    #[test]
+    fn chat_transcript_reads_on_its_own_and_refuses_an_empty_id() {
+        let (id, answer, command) = handle_command_with(
+            r#"{"id":17,"cmd":"chat.transcript","chat_id":"chat-1"}"#,
+            None,
+            None,
+        );
+        assert_eq!(id, serde_json::json!(17));
+        assert_eq!(command, "chat.transcript");
+        let Answer::Later(receiver) = answer else {
+            panic!("a transcript read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no transcript"),
+        }
+
+        let (_, answer, _) = handle_command_with(
+            r#"{"id":18,"cmd":"chat.transcript","chat_id":"  "}"#,
+            None,
+            None,
+        );
+        let Answer::Now(reply) = answer else {
+            panic!("an empty id must answer at once");
+        };
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "no conversation is open");
+    }
+
+    /// The games host's availability is a wire read of its own.
+    #[test]
+    fn games_host_status_reports_a_missing_link() {
+        let (_, answer, command) =
+            handle_command_with(r#"{"id":19,"cmd":"games.host_status"}"#, None, None);
+        assert_eq!(command, "games.host_status");
+        let Answer::Later(receiver) = answer else {
+            panic!("a games read must leave the main loop");
+        };
+        match receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+        {
+            Fetched::Failed(error) => assert_eq!(error, "no account link in this app"),
+            _ => panic!("no client, no games host"),
+        }
+    }
+
     /// A key typed on the providers' sheet is held in process memory: the
     /// route answers the sheet's state, and neither the reply nor a refusal
     /// ever carries the key back.
@@ -5517,6 +5659,8 @@ mod tests {
             Fetched::SharedAgentDefinition(..) => {
                 panic!("a local probe must not answer a shared agent definition")
             }
+            Fetched::MeetingTranscript(..) => panic!("a local probe must not answer a transcript"),
+            Fetched::GamesHostStatus(..) => panic!("a local probe must not answer a transcript"),
             Fetched::SpaceShare(..) => panic!("a local probe must not answer with a share"),
             Fetched::Activity(..) => panic!("a local probe must not answer with activity"),
             Fetched::Connectors(..) => panic!("a local probe must not answer with connectors"),

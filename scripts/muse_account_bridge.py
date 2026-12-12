@@ -870,6 +870,8 @@ def validate_request(request):
                "product_improvements": set(),
                "memory_search": {"query"},
                "memory_get": {"memory_uri"},
+               "meeting_transcript": {"chat_id"},
+               "games_host_status": set(),
                "search": {"query"},
                "tasks": set(),
                "voices": set(),
@@ -5832,6 +5834,72 @@ class Adapter:
                 "capability_count": len(capabilities)
                 if isinstance(capabilities, list) else 0,
             }
+        if request["op"] == "meeting_transcript":
+            # One conversation's meeting transcript, once (16.0 registry:
+            # GET /api/meetings/{chat_id}/transcript). The line shape is the
+            # Mac client's own validator: cursor, kind, speaker, and text for
+            # speech; `at_s` is the recording offset, when the service sent one.
+            chat_id = request.get("chat_id")
+            if (not isinstance(chat_id, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", chat_id) is None):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                try:
+                    answer = gateway.call_json(
+                        "meetings.transcript", body={"chat_id": chat_id}, timeout=20)
+                except Exception as exc:
+                    # The Mac client reads 404 as "this conversation has no
+                    # transcript", not as a failure.
+                    if getattr(exc, "status", None) == 404:
+                        return {"status": "none", "next_cursor": 0, "lines": []}
+                    raise
+            body = answer if isinstance(answer, dict) else {}
+            lines = []
+            rows = body.get("lines")
+            for row in rows if isinstance(rows, list) else []:
+                row = row if isinstance(row, dict) else {}
+                cursor = row.get("cursor")
+                kind = row.get("kind")
+                speaker = content_text(row.get("speaker"))
+                if (not isinstance(cursor, int) or isinstance(cursor, bool)
+                        or kind not in ("speech", "joined", "left")
+                        or speaker is None):
+                    continue
+                line = {"cursor": cursor, "kind": kind, "speaker": speaker[:120]}
+                text = row.get("text")
+                if kind == "speech":
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    line["text"] = text[:4000]
+                at_s = row.get("at_s")
+                if isinstance(at_s, (int, float)) and not isinstance(at_s, bool):
+                    line["at_s"] = at_s
+                lines.append(line)
+                if len(lines) >= 200:
+                    break
+            next_cursor = body.get("next_cursor")
+            next_cursor = next_cursor if isinstance(next_cursor, int) and not isinstance(
+                next_cursor, bool) else 0
+            status = body.get("status")
+            return {"status": (content_text(status) or "")[:40],
+                    "next_cursor": next_cursor, "lines": lines[:200]}
+        if request["op"] == "games_host_status":
+            # The games host's availability, once (16.0 registry:
+            # GET /api/game/host/status). The Mac client treats 404 as
+            # "unavailable" rather than an error, and the host token it may
+            # carry never leaves this process.
+            with self.client._gateway(self.config) as gateway:
+                try:
+                    answer = gateway.call_json("muse_games.host_status", timeout=20)
+                except Exception as exc:
+                    if getattr(exc, "status", None) == 404:
+                        return {"state": "unavailable"}
+                    raise
+            body = answer if isinstance(answer, dict) else {}
+            state = body.get("state")
+            if state not in ("ready", "starting", "unavailable"):
+                state = "starting" if isinstance(body.get("token"), str) else "unavailable"
+            return {"state": state}
         if request["op"] == "product_improvements":
             # Read the product-improvement preference, once. Path-only GET
             # (probed Dec 2, 2026): `{training_enabled, training_objection:
