@@ -93,14 +93,19 @@ snapshots again:
 | `shared_agents.refresh` | `supported: false` — this account does not offer Shared Agents |
 | `upcoming.snapshot`, `settings.snapshot`, `desktop.snapshot`, `providers.snapshot`, `localhost.snapshot` | answer with held state |
 
-Two reads answered a gateway failure rather than data, and both are service answers this
-seat cannot turn into a pass:
+Two reads first answered a gateway failure rather than data, and the cause was this seat, not
+the service: the installed adapter was still at the previous pin (`7419708`, 259 routes) while
+the tree pins `7794a4e` (270 routes, the 16.0 meeting and games routes). Re-provisioning the
+adapter from the tree's own installer fixed both, and they now certify:
 
-- `chat.transcript` for a listed conversation that is not a meeting: the bridge maps a 404 to
-  "no transcript", so a generic gateway failure means the route answered something else for
-  this chat. It cannot be certified until a real meeting conversation exists.
-- `games.host_status`: same shape — 404 would read "unavailable"; this account's route
-  answered a failure instead.
+- `games.host_status` -> `{"state": "unavailable", "line": "Games host: unavailable", "ok": true}`
+- `chat.transcript` for a listed conversation that is not a meeting ->
+  `{"status": "none", "lines": [], "ok": true}` (the 404 the Mac client calls "no transcript")
+
+That re-provisioning also exposed a rough edge now fixed in `scripts/setup-account-bridge.sh`:
+a seat installed under the older layout has a symlink at the prefix, and the installer answered
+a bare `File exists: 'account-bridge'`. It now says what is there — a symlink or a directory —
+and what to do (move it aside or pass `--prefix`).
 
 `mail.refresh` answered its own sentence, "link a mailbox first" — correct state, not a defect.
 `search`, `memory`, `contacts`, `notes` and `calendar` read on a query or an open, so their
