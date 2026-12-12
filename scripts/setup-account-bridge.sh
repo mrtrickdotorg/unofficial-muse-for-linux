@@ -54,7 +54,21 @@ def create_destination(destination, home):
                 fail("install ancestors must have trusted ownership and not be group/other-writable")
             os.close(fd)
             fd = child
-        # mkdir rather than exist_ok: do not reuse, overwrite, or remove any target.
+        # mkdir rather than exist_ok: do not reuse, overwrite, or remove any
+        # target. A bare EEXIST is unreadable when the seat was installed under
+        # the older layout, where this prefix was a symlink into the checkout,
+        # so name what is there and what to do about it.
+        try:
+            existing = os.stat(destination.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            kind = "a symlink" if stat.S_ISLNK(existing.st_mode) else "a directory"
+            fail(
+                f"{destination} is already {kind}; this installer never replaces an "
+                "existing installation. Move it aside (mv) or pass --prefix with a new "
+                "path, then run this again."
+            )
         os.mkdir(destination.name, 0o700, dir_fd=fd)
     finally:
         os.close(fd)
