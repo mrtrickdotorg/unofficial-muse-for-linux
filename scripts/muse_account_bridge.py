@@ -867,6 +867,7 @@ def validate_request(request):
                "peers_status": set(),
                "shared_agents": set(),
                "shared_agent_definition": {"shared_agent_id"},
+               "shared_agent_shares": {"shared_agent_id"},
                "product_improvements": set(),
                "memory_search": {"query"},
                "memory_get": {"memory_uri"},
@@ -5900,6 +5901,44 @@ class Adapter:
             if state not in ("ready", "starting", "unavailable"):
                 state = "starting" if isinstance(body.get("token"), str) else "unavailable"
             return {"state": state}
+        if request["op"] == "shared_agent_shares":
+            # One shared agent's shares, once (16.0 registry: GET
+            # `/shared-agents/{shared_agent_id}/shares`). Read-only: the
+            # create/revoke writes stay on the service until this client can
+            # show the scope a share would grant. The shareid is the service's
+            # own handle; states are the Mac validator's three words.
+            identifier = request.get("shared_agent_id")
+            if (not isinstance(identifier, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier) is None):
+                raise BridgeFailure("invalid_request")
+            with self.client._gateway(self.config) as gateway:
+                answer = gateway.call_json(
+                    "shared_agents.shares.list",
+                    body={"shared_agent_id": identifier}, timeout=20)
+            body = answer if isinstance(answer, dict) else {}
+            shares = []
+            rows = body.get("shares")
+            for row in rows if isinstance(rows, list) else []:
+                row = row if isinstance(row, dict) else {}
+                share_id = content_text(row.get("share_id"))
+                state = row.get("state")
+                created = row.get("created_at_ms")
+                if (share_id is None
+                        or state not in ("pending", "active", "revoked")
+                        or not isinstance(created, int) or isinstance(created, bool)):
+                    continue
+                shares.append({"id": share_id[:64], "state": state,
+                               "created_at_ms": created})
+                if len(shares) >= 100:
+                    break
+            can_create = body.get("can_create_share")
+            return {
+                "shared_agent_id": identifier,
+                "definition_locked": body.get("definition_locked") is True,
+                "can_create_share": can_create if isinstance(can_create, bool) else None,
+                "has_more": body.get("has_more") is True,
+                "shares": shares,
+            }
         if request["op"] == "product_improvements":
             # Read the product-improvement preference, once. Path-only GET
             # (probed Dec 2, 2026): `{training_enabled, training_objection:

@@ -37,6 +37,21 @@ type Definition = {
   capability_count: number;
 };
 
+/// One share of an agent: the service's handle, its state word and when it was
+/// created. Read-only here; creating or revoking stays on the service.
+type Share = { id: string; state: string; created_at_ms: number };
+
+/// One agent's shares (`shared_agents.shares`). `definition_locked` is the
+/// service saying the definition cannot change while shares exist.
+type Shares = {
+  ok: boolean;
+  shared_agent_id: string;
+  definition_locked: boolean;
+  can_create_share: boolean | null;
+  has_more: boolean;
+  shares: Share[];
+};
+
 const stateWords = (state: string): string =>
   state === "archived" ? "Archived" : "Running";
 
@@ -48,6 +63,10 @@ export function SharedAgents() {
   const [definition, setDefinition] = useState<Definition | null>(null);
   const [definitionError, setDefinitionError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
+  const [sharesFor, setSharesFor] = useState<string | null>(null);
+  const [shares, setShares] = useState<Shares | null>(null);
+  const [sharesError, setSharesError] = useState<string | null>(null);
+  const [sharesBusy, setSharesBusy] = useState(false);
 
   // One read per press, the same rule the other pages keep: opening the page
   // reads once, and Refresh is the only other read. Nothing here writes.
@@ -100,6 +119,27 @@ export function SharedAgents() {
     [openId],
   );
 
+  // Shares are read on purpose, one press at a time, for the row that asked.
+  const openShares = async (id: string) => {
+    if (sharesFor === id) {
+      setSharesFor(null);
+      setShares(null);
+      setSharesError(null);
+      return;
+    }
+    setSharesFor(id);
+    setShares(null);
+    setSharesError(null);
+    setSharesBusy(true);
+    try {
+      setShares(await call<Shares>("shared_agents.shares", 40_000, { agent_id: id }));
+    } catch (failure) {
+      setSharesError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setSharesBusy(false);
+    }
+  };
+
   const agents = data?.agents ?? [];
 
   return (
@@ -151,6 +191,50 @@ export function SharedAgents() {
                   >
                     {openId === agent.id ? "Hide scope" : "Show scope"}
                   </button>
+                  <button
+                    className="inline-button"
+                    onClick={() => void openShares(agent.id)}
+                    disabled={sharesBusy && sharesFor === agent.id}
+                  >
+                    {sharesFor === agent.id ? "Hide shares" : "Shares"}
+                  </button>
+                  {sharesFor === agent.id && (
+                    <div className="shared-agent-shares">
+                      {sharesBusy && <div className="empty">Reading the shares…</div>}
+                      {sharesError && (
+                        <div className="banner">Shares failed: {sharesError}</div>
+                      )}
+                      {shares && (
+                        <>
+                          {shares.shares.length === 0 ? (
+                            <div className="empty">Nothing is shared yet.</div>
+                          ) : (
+                            <ul className="shared-agent-scope">
+                              {shares.shares.map((share) => (
+                                <li key={share.id}>
+                                  <span className="note">{share.state}</span>{" "}
+                                  {new Date(share.created_at_ms).toLocaleDateString()}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {shares.definition_locked && (
+                            <p className="note">
+                              The definition cannot change while shares exist.
+                            </p>
+                          )}
+                          {shares.can_create_share === false && (
+                            <p className="note">
+                              Creating a share is not available for this account.
+                            </p>
+                          )}
+                          {shares.has_more && (
+                            <p className="note">More shares exist than are listed.</p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                   {openId === agent.id && (
                     <div className="shared-agent-definition">
                       {reading && <div className="empty">Reading the definition…</div>}

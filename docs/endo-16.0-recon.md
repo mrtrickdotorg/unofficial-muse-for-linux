@@ -79,6 +79,10 @@ instructions and its scope items (kind, mode, name, summary, capped at 50) throu
 `shared_agent_definition`; the id is validated as `[A-Za-z0-9_-]{1,64}` on both sides and
 travels as `agent_id`, because the channel owns `id`. That is the review the write flow needs,
 read-only.
+**Shares, also read-only:** `shared_agents.shares` reads one agent's share list (handle, state
+`pending|active|revoked`, created time) plus `definition_locked`, `can_create_share` and
+`has_more`; the page prints them under the row that asked. Creating or revoking a share still
+needs the consent screen, so those stay unbuilt.
 
 ### Meetings and Games: the pin advanced
 

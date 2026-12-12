@@ -2566,6 +2566,52 @@ class BridgeTests(unittest.TestCase):
             bridge.Adapter(Client(), {}).dispatch({"op": "games_host_status"}),
             {"state": "ready"})
 
+    def test_shared_agent_shares_projects_states_and_drops_unknowns(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {
+                    "shares": [
+                        {"share_id": "sh-1", "state": "active",
+                         "created_at_ms": 1700000000000,
+                         "updated_at_ms": 1700000001000, "extra": "dropped"},
+                        {"share_id": "sh-2", "state": "pending", "created_at_ms": 1},
+                        {"share_id": "sh-3", "state": "sold", "created_at_ms": 1},
+                        {"state": "active", "created_at_ms": 1},
+                    ],
+                    "definition_locked": True,
+                    "can_create_share": False,
+                    "has_more": False,
+                }
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "shared_agent_shares", "shared_agent_id": "sa-1"}),
+            {"shared_agent_id": "sa-1", "definition_locked": True,
+             "can_create_share": False, "has_more": False,
+             "shares": [
+                 {"id": "sh-1", "state": "active", "created_at_ms": 1700000000000},
+                 {"id": "sh-2", "state": "pending", "created_at_ms": 1},
+             ]})
+        self.assertEqual(calls, [("shared_agents.shares.list",
+                                  {"body": {"shared_agent_id": "sa-1"},
+                                   "timeout": 20})])
+
+    def test_shared_agent_shares_refuses_a_path_in_the_id(self):
+        bridge = load_bridge()
+        for identifier in ("", "a/b", "x" * 65, None):
+            with self.subTest(identifier=identifier):
+                with self.assertRaises(bridge.BridgeFailure) as caught:
+                    bridge.Adapter(FakeClient(), {}).dispatch(
+                        {"op": "shared_agent_shares", "shared_agent_id": identifier})
+                self.assertEqual(caught.exception.code, "invalid_request")
+
     def test_space_share_fix_sends_one_path_only_post(self):
         from contextlib import contextmanager
         bridge = load_bridge()

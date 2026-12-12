@@ -702,6 +702,8 @@ pub(crate) enum Fetched {
     SharedAgents(muse_account::SharedAgents),
     /// One shared agent's definition: instructions and the exact scope.
     SharedAgentDefinition(muse_account::SharedAgentDefinition),
+    /// One shared agent's shares, read-only.
+    SharedAgentShares(muse_account::SharedAgentShares),
     /// One conversation's meeting transcript.
     MeetingTranscript(muse_account::MeetingTranscript),
     /// The games host's availability.
@@ -1095,6 +1097,23 @@ fn fresh_meeting_transcript(client: Option<AccountClient>, chat_id: String) -> R
             None => Fetched::Failed("no account link in this app".into()),
             Some(client) => match client.meeting_transcript(&chat_id) {
                 Ok(transcript) => Fetched::MeetingTranscript(transcript),
+                Err(error) => Fetched::Failed(error.to_string()),
+            },
+        };
+        let _ = sender.send(fetched);
+    });
+    receiver
+}
+
+/// Read one shared agent's shares on a worker thread: one GET, nothing
+/// written. Creating and revoking a share stay on the service.
+fn fresh_shared_agent_shares(client: Option<AccountClient>, id: String) -> Receiver<Fetched> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fetched = match client {
+            None => Fetched::Failed("no account link in this app".into()),
+            Some(client) => match client.shared_agent_shares(&id) {
+                Ok(shares) => Fetched::SharedAgentShares(shares),
                 Err(error) => Fetched::Failed(error.to_string()),
             },
         };
@@ -2603,6 +2622,22 @@ pub(crate) fn handle_command_with(
                 Answer::Later(fresh_meeting_transcript(client, chat_id.to_owned()))
             }
         }
+        // One shared agent's shares, named by the listing row's own id.
+        "shared_agents.shares" => {
+            let id = request
+                .get("agent_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if id.is_empty() {
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "that shared agent has no id",
+                }))
+            } else {
+                Answer::Later(fresh_shared_agent_shares(client, id.to_owned()))
+            }
+        }
         // The games host's availability: one GET; `unavailable` is an answer,
         // not an error.
         "games.host_status" => Answer::Later(fresh_games_host_status(client)),
@@ -4001,6 +4036,21 @@ pub(crate) fn reply_for(fetched: Fetched, command: &str, started: Instant) -> se
                 "lines": transcript.lines,
             })
         }
+        Fetched::SharedAgentShares(shares) => {
+            eprintln!(
+                "muse webui: {command} read shared agent shares: shares={} ms={}",
+                shares.shares.len(),
+                started.elapsed().as_millis()
+            );
+            serde_json::json!({
+                "ok": true,
+                "shared_agent_id": shares.shared_agent_id,
+                "definition_locked": shares.definition_locked,
+                "can_create_share": shares.can_create_share,
+                "has_more": shares.has_more,
+                "shares": shares.shares,
+            })
+        }
         Fetched::GamesHostStatus(status) => {
             eprintln!(
                 "muse webui: {command} read the games host: state={} ms={}",
@@ -4599,6 +4649,7 @@ mod tests {
                 panic!("a library read must not answer a shared agent definition")
             }
             Fetched::MeetingTranscript(..) => panic!("a library read must not answer a transcript"),
+            Fetched::SharedAgentShares(..) => panic!("a library read must not answer shares"),
             Fetched::GamesHostStatus(..) => panic!("a library read must not answer a transcript"),
         }
         let request = server.join().expect("server");
@@ -5261,6 +5312,7 @@ mod tests {
             Fetched::SharedAgents(..) => panic!("no client, no shared agents"),
             Fetched::SharedAgentDefinition(..) => panic!("no client, no shared agent definition"),
             Fetched::MeetingTranscript(..) => panic!("no client, no transcript"),
+            Fetched::SharedAgentShares(..) => panic!("no client, no shares"),
             Fetched::GamesHostStatus(..) => panic!("no client, no transcript"),
             Fetched::Goals(..) => panic!("no client, no goals"),
             Fetched::Tasks(..) => panic!("no client, no tasks"),
@@ -5423,6 +5475,7 @@ mod tests {
                 panic!("a wallet read must not answer a shared agent definition")
             }
             Fetched::MeetingTranscript(..) => panic!("a wallet read must not answer a transcript"),
+            Fetched::SharedAgentShares(..) => panic!("a wallet read must not answer shares"),
             Fetched::GamesHostStatus(..) => panic!("a wallet read must not answer a transcript"),
             Fetched::Voices(..) => panic!("a wallet read must not answer with voices"),
             Fetched::Rows(..) => panic!("a wallet read must not answer with rows"),
@@ -5660,6 +5713,7 @@ mod tests {
                 panic!("a local probe must not answer a shared agent definition")
             }
             Fetched::MeetingTranscript(..) => panic!("a local probe must not answer a transcript"),
+            Fetched::SharedAgentShares(..) => panic!("a local probe must not answer shares"),
             Fetched::GamesHostStatus(..) => panic!("a local probe must not answer a transcript"),
             Fetched::SpaceShare(..) => panic!("a local probe must not answer with a share"),
             Fetched::Activity(..) => panic!("a local probe must not answer with activity"),

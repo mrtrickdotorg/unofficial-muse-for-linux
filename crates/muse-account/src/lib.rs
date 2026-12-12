@@ -1247,6 +1247,35 @@ pub struct SharedAgentScopeItem {
     pub summary: String,
 }
 
+/// One share of a shared agent (`shared_agents.shares.list`): the service's
+/// own handle, its state word, and when it was created.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentShare {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+/// One shared agent's shares, read-only. `definition_locked` is the service
+/// saying the definition cannot change while shares exist; `has_more` says
+/// the listing was cut at the bridge's cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentShares {
+    #[serde(default)]
+    pub shared_agent_id: String,
+    #[serde(default)]
+    pub definition_locked: bool,
+    #[serde(default)]
+    pub can_create_share: Option<bool>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub shares: Vec<SharedAgentShare>,
+}
+
 /// One shared agent's definition: its durable instructions and the exact scope
 /// it can reach. Read-only here; the create, edit and share writes stay on
 /// the service until this client can show the scope a share would grant.
@@ -2310,6 +2339,24 @@ impl AccountClient {
     /// without the route answers `unavailable`, never an error.
     pub fn games_host_status(&self) -> Result<GamesHostStatus, AccountError> {
         self.request(serde_json::json!({ "op": "games_host_status" }), true)
+    }
+
+    /// Read one shared agent's shares, once. Read-only: creating and revoking
+    /// shares stay on the service until this client can show the scope a
+    /// share would grant.
+    pub fn shared_agent_shares(&self, id: &str) -> Result<SharedAgentShares, AccountError> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "shared_agent_shares", "shared_agent_id": id}),
+            true,
+        )
     }
 
     /// Read the product-improvement preference, once (path-only GET).

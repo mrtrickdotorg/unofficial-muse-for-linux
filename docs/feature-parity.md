@@ -197,7 +197,7 @@ is a client-evidence row, not an enablement claim.
 
 | Mac capability | 16.0 evidence | Our client |
 |---|---|---|
-| Shared Agents | fifteen `shared_agents.*` routes (list, capabilities, detail, definition, shares, remote open/send); create/define/share dialogs in the shell | **read-only page shipped**: `shared_agents.refresh` reads the capability answer then the bounded listing, and `shared_agents.definition` shows one agent's instructions and scope; creation, editing and sharing stay unbuilt |
+| Shared Agents | fifteen `shared_agents.*` routes (list, capabilities, detail, definition, shares, remote open/send); create/define/share dialogs in the shell | **read-only page shipped**: `shared_agents.refresh` reads the capability answer then the bounded listing, `shared_agents.definition` shows one agent's instructions and scope, and `shared_agents.shares` lists its shares with their states; creation, editing and creating or revoking a share stay unbuilt |
 | Meetings | `meetings.transcript` (GET) plus `post`, `ask`, `wrap_up`, `leave`; a `HatchMeetingPanel` surface | **read-only transcript shipped**: `chat.transcript` reads one conversation on a press, 404 reads as "no transcript"; the four writes stay unbuilt |
 | Muse Games | `muse_games.host_status`, `invite_state`, `playing`, `host_link.send/poll`, `cover` | **host status shipped** as a Settings row (`games.host_status`, token dropped, 404 = unavailable); the binary host-link/playing surfaces stay unbuilt |
 | Usage purchase | `HatchBuyAdditionalUsagePage`, `settings_usage` and "You're out of usage" copy | still a boundary: usage rides Abra GraphQL, not a gateway route (15.1 finding, unchanged) |
