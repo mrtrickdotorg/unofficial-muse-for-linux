@@ -70,11 +70,49 @@ attempted here. Everything below is wiring/shape evidence, and is labelled as su
 | Local host / browser / computer | shipped locally | wiring verified |
 | Usage purchase, Locked Use/CVM PIN, Photos, Apple Events, ScreenCaptureKit | not built | boundaries recorded in the 16.0 recon |
 
-## 5. What stays unverified until a sign-in
+## 4a. Signed-in run (later the same day)
 
-Live reads for every page above; `chat.send`; streaming/cancel; dictation; approval reads and
-any decision press; meeting transcript on a real meeting; Shared Agents content; games host
-state. These need a signed-in session, not more code.
+After the owner signed in, the same probe was walked again. The session answers, and the
+pages that read on demand were asked for their reads (`*.refresh`) and then for their
+snapshots again:
+
+| Command | Live answer |
+|---|---|
+| `shell.snapshot` | account **Lotus** |
+| `chat.snapshot` | `loaded: true`, 32 rows |
+| `history.snapshot` | 14 rows |
+| `threads.refresh` / `threads.snapshot` | `loaded: true`, 14 threads |
+| `tasks.refresh` / `tasks.snapshot` | 34 schedules, 25 runs |
+| `library.refresh` / `library.snapshot` | `total: 250`, 50 painted |
+| `feed.refresh` / `feed.snapshot` | 27 cards |
+| `ideas.refresh` / `ideas.snapshot` | 60 ideas |
+| `goals.refresh` / `goals.snapshot` | 54 goals |
+| `connectors.snapshot` | `loaded: true` |
+| `connections.refresh` | `supported: true` |
+| `activity.snapshot` | `loaded: true` |
+| `shared_agents.refresh` | `supported: false` — this account does not offer Shared Agents |
+| `upcoming.snapshot`, `settings.snapshot`, `desktop.snapshot`, `providers.snapshot`, `localhost.snapshot` | answer with held state |
+
+Two reads answered a gateway failure rather than data, and both are service answers this
+seat cannot turn into a pass:
+
+- `chat.transcript` for a listed conversation that is not a meeting: the bridge maps a 404 to
+  "no transcript", so a generic gateway failure means the route answered something else for
+  this chat. It cannot be certified until a real meeting conversation exists.
+- `games.host_status`: same shape — 404 would read "unavailable"; this account's route
+  answered a failure instead.
+
+`mail.refresh` answered its own sentence, "link a mailbox first" — correct state, not a defect.
+`search`, `memory`, `contacts`, `notes` and `calendar` read on a query or an open, so their
+snapshots stay empty until a press; their command wiring is what this walk proves.
+
+## 5. What still is not proven
+
+`chat.send` and a streamed reply; cancel; dictation; approval reads and any decision press;
+the transcript of a real meeting; Shared Agents content (this account reports `supported:
+false`); the games host state (service answered a failure); folder grants and local-host
+dispatch on this seat (no grants are held). These need a press or a service that answers, not
+more wiring.
 
 ## 6. Recommendation
 
