@@ -111,6 +111,18 @@ and what to do (move it aside or pass `--prefix`).
 `search`, `memory`, `contacts`, `notes` and `calendar` read on a query or an open, so their
 snapshots stay empty until a press; their command wiring is what this walk proves.
 
+## 4b. The window, pressed (AT-SPI)
+
+With the session's accessibility bus reachable again, `scripts/gui-walk.py` pressed every rail
+page in the running window over AT-SPI and read back what the page painted. All pages switched
+(`pressed=True`), and the content pages carried live rows: Feed with the day's units
+("Copilot Studio agent blocking ends December 23…", "GE-Proton 11-18 is out today…"), Ideas with
+four cards, Goals with four goals, Settings with its panes (ACCOUNT, PLAN AND BILLING,
+INVITES). Chat painted the open conversation's history side by side with its transcript.
+
+That is the GUI-side counterpart to the command walk: the same dispatcher, reached by a press
+instead of a ticket.
+
 ## 5. What still is not proven
 
 `chat.send` and a streamed reply; cancel; dictation; approval reads and any decision press;
