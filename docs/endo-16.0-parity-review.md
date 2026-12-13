@@ -123,6 +123,25 @@ INVITES). Chat painted the open conversation's history side by side with its tra
 That is the GUI-side counterpart to the command walk: the same dispatcher, reached by a press
 instead of a ticket.
 
+## 4c. One real turn (send, stream) — and the crash it found
+
+`scripts/chat-probe.py` (a window stand-in like the shell probe, but interactive) opened a new
+conversation, sent `"Hermes probe: reply with the single word PONG and nothing else."`, and
+polled the snapshot while the answer streamed: the assistant row grew from empty to `PONG`
+across the polls, and both `chat.send` answers came back `ok` (280 µs, 417 µs).
+
+**The first run aborted the process.** `web_send` painted the composer through a `RefCell`
+guard that lived to the end of its block, and `send_text_scoped` then re-borrowed the same
+composer to mark the send — `RefCell already borrowed` at `app.rs:2187`, a non-unwinding panic.
+Every page Send would have aborted the app. Fixed by scoping the guard, with a regression test
+(`a_page_send_without_a_client_is_refused_instead_of_panicking`) that walks the same path.
+
+**Cancel is not certified.** Two attempts sent the prompt `chat.stop` 0.5 s and 1.0 s after the
+send; both times the service answered `cancelled: false` ("Nothing was running.") and the turn
+left its user row with no assistant row. That is either a turn that finished faster than the
+stop or one the stop emptied — this account cannot distinguish them, so the row stays open
+rather than claimed.
+
 ## 5. What still is not proven
 
 `chat.send` and a streamed reply; cancel; dictation; approval reads and any decision press;

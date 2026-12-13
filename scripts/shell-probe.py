@@ -97,6 +97,26 @@ def main(argv=None):
             ticket[0] += 1
             ask(ticket[0], "chat.transcript", {"chat_id": transcript_id[0]})
         out.flush()
+        match = os.environ.get("PROBE_THREAD_MATCH", "").lower()
+        if match:
+            ticket[0] += 1
+            ask(ticket[0], "threads.snapshot")
+            time.sleep(2)
+            with lock:
+                threads = []
+                for command, reply in answered.values():
+                    if command == "threads.snapshot":
+                        threads = reply.get("threads") or []
+            row = next((row for row in threads
+                        if isinstance(row, dict) and match in str(row.get("title", "")).lower()),
+                       None)
+            if row:
+                ticket[0] += 1
+                ask(ticket[0], "history.open", {"thread": row.get("id")})
+                time.sleep(3)
+                ticket[0] += 1
+                ask(ticket[0], "chat.snapshot")
+                time.sleep(2)
         # Every answer is on disk once the last ticket drains; a window that
         # stays open would keep the app up forever.
         while True:

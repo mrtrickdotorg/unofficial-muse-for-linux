@@ -2471,8 +2471,14 @@ impl Chat {
         *self.send_note.borrow_mut() = None;
         self.paint_chips();
         self.paint_reply();
-        let composer = self.composer.borrow();
-        self.surface.refresh_composer(&composer);
+        // The guard must die before the dispatch: `send_text_scoped` marks the
+        // same composer sending, and a guard that lives to the end of this
+        // block (drop glue, not last use) made every page send panic with
+        // "RefCell already borrowed".
+        {
+            let composer = self.composer.borrow();
+            self.surface.refresh_composer(&composer);
+        }
         match self.send_text(dispatch.text, dispatch.images, reply, SendHome::Composer) {
             SendStart::Dispatched | SendStart::Queued => {
                 // One draft: the words the page sent leave the native window's
@@ -3228,6 +3234,20 @@ mod tests {
 
     /// The chat's logic renders with no GTK at all: no `gtk::init`, no
     /// widgets, just the headless surface and the state it was made with.
+    /// A page send must reach the dispatch without a live composer borrow:
+    /// the guard that painted the composer used to live to the end of the
+    /// block, so `send_text_scoped`'s `mark_sending` re-borrowed it and the
+    /// process aborted with "RefCell already borrowed" on every page send.
+    #[test]
+    fn a_page_send_without_a_client_is_refused_instead_of_panicking() {
+        let chat = Chat::headless();
+        let error = chat
+            .web_send("hello", None)
+            .expect_err("a send with no client is refused");
+        assert_eq!(error, "Sign in before sending.");
+        assert!(!chat.composer.borrow().sending(), "the slot was released");
+    }
+
     #[test]
     fn headless_chat_renders_without_gtk() {
         let chat = Chat::headless();
