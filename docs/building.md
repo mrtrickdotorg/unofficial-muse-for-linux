@@ -11,15 +11,13 @@ The workspace uses edition 2024 and is verified with Rust 1.99; a lower minimum 
 cargo fmt --all -- --check
 cargo build --workspace --locked
 cargo test --workspace --locked
-# Requires Xvfb and xauth; TMPDIR must be a writable test scratch directory.
-xvfb-run -a cargo test -p unofficial-muse-for-linux native_account_page_consent_failure_and_disconnect_signal_smoke --locked -- --ignored --test-threads=1
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run -p muse
 ```
 
 `test-account.sh` syntax-checks all shell scripts under `scripts/`, compiles Python source without writing bytecode, parses the installer's embedded Python via `--help`, and runs all offline unittest cases under the bridge interpreter it finds by itself -- the installation `setup-account-bridge.sh` writes, or the one `MUSE_ACCOUNT_TEST_PYTHON` names -- after checking that installation's commit against the installer's pin. No variable has to be exported for the default install; a missing, stale or unusable bridge fails the gate with the exact command to run instead of skipping the wire tests. The gate fails if any test is skipped. Its scratch directory comes from `XDG_RUNTIME_DIR` or `HOME` (verified private: owned by the runner, no group/other bits) rather than `/tmp`, because the sign-in tests prove their config directory's whole path is private and a host whose `/tmp` belongs to `nobody`, or a checkout inside a group-writable tree, would otherwise fail those cases for reasons unrelated to the code. Account/login tests use controlled fakes; local-host wire tests use the pinned external runtime's real protobuf classes with fake gateway IO. No account credentials, live service, or actual installed browser are used. Installing the dependency requires network access; running these tests does not.
 
-CI installs the same pinned external runtime for tests and retains formatting, locked workspace build/test, explicit native GUI smoke tests, and warning-denying Clippy checks. Unit tests do not establish live browser sign-in, service compatibility, packaged GUI behavior, or actual device registration.
+CI installs the same pinned external runtime for tests and retains formatting, locked workspace build/test, the shell-window update-card check, and warning-denying Clippy checks. Unit tests do not establish live browser sign-in, service compatibility, packaged GUI behavior, or actual device registration.
 
 ## Live model-server smoke test
 
@@ -39,73 +37,50 @@ server stays green.
 A server that answers but does not serve the app's `llama3.2` is skipped too,
 with the `ollama pull` that makes the test run.
 
-## Driving the state layer's widget tests locally
+## Running the shell window's display check locally
 
-CI runs the display-dependent GUI tests under `xvfb-run`. A workstation without
-GTK4 development packages can use the user-level toolbox prefix instead, which
-needs no root and installs nothing:
-
-```sh
-. "$HOME/.local/share/muse-toolbox/env.sh"   # GTK4 pkg-config, linker, TMPDIR
-cargo build -p muse --locked
-```
-
-Where neither the system packages nor that toolbox prefix exist -- a fresh
-container without root, say -- `scripts/gtk-prefix.sh` downloads the same
-Ubuntu noble development and runtime packages as the invoking user, unpacks
-them under `/tmp`, and runs cargo against them, the app tests included:
+The state layer has no GTK widgets and no ignored widget tests; its behaviour is
+covered by the headless workspace tests and the React suite under
+`apps/muse/ui`. The display-dependent check CI runs is
+`scripts/settings-update-shell.py`: it drives the shell window's update card
+through the accessibility tree under Xvfb, covering the busy step, the offered
+release, the staged download, the Restart refusal, a broken feed, and a real
+staged takeover. Build the window first, then run it:
 
 ```sh
-./scripts/gtk-prefix.sh                          # cargo test -p muse --locked
-./scripts/gtk-prefix.sh -- cargo clippy -p muse --all-targets --locked -- -D warnings
+cargo build --manifest-path apps/muse-window/Cargo.toml --locked
+dbus-run-session -- xvfb-run -a ./scripts/settings-update-shell.py --timeout 150
 ```
 
-A completed unpack leaves a marker, so a later run skips the download;
-`--refresh` re-downloads. Nothing is installed into `/usr`, no lock is taken,
-and the tree disappears with `/tmp`. Packages come over HTTPS and apt verifies
-the archive's signature against the host's Ubuntu keyring
-(`GTK_PREFIX_KEYRINGS`, default `/etc/apt/trusted.gpg.d`); a host where that
-check cannot work warns and uses the script's documented HTTPS fallback without
-signature checks.
+It needs the shell window's GTK 3 / WebKitGTK 4.1 build stack and
+`python3-gi`, `gir1.2-atspi-2.0`, `at-spi2-core`, `dbus-x11`, `xvfb` and
+`xauth`. On a seat with a display, run
+`./scripts/settings-update-shell.py --timeout 150` directly.
 
-The `#[ignore]`d tests then drive the real widgets in-process: they construct the
-same `AccountPage` CI smokes, click and type through the widget API, and assert on
-what the widgets say. That needs a display but no compositor, accessibility bus or
-input-injection tool, and an existing Xwayland session supplies one:
-
-```sh
-TMPDIR="$HOME/.cache/muse-tmp" cargo test -p unofficial-muse-for-linux \
-  native_account_page_consent_failure_and_disconnect_signal_smoke \
-  --locked -- --ignored --test-threads=1
-```
-
-This reproduces the workspace's in-process widget assertions: they run against real
-GTK widgets rather than a model of them. It opens no window and produces no
-pixels. Behavioural and visual review of the app's UI happens in the shell
-window, the surface this port is checked on: `scripts/muse-gui.sh` opens it on a
-linked clone, prints its window id for capture, and takes no flag that selects
-another window. That last part is why it produces pixels.
-The pinned `gsk4` exposes no `Snapshot` wrapper, so rendering a window to a file
-would need raw FFI, and the host has no capture tool (`spectacle`, `import`,
-`grim`) — visual review still means looking at the packaged AppImage or adding one
-of those tools. A Broadway session is not a substitute: `broadwayd` binds an
-abstract socket the GTK client does not look for, and the browser side is a canvas
-with no widgets to address.
+Behavioural and visual review happens in the shell window, the surface this port
+is checked on: `scripts/muse-gui.sh` opens it on a linked clone, prints its
+window id for capture, and takes no flag that selects another window. On this
+seat XTEST input does not reach the WebKit view, so presses go through the
+accessibility tree, as the update-card check does, or are made by hand. The host
+has no capture tool (`spectacle`, `import`, `grim`); visual review still means
+looking at the packaged AppImage or adding one of those tools.
 
 ## Running the packaged window on a lean seat
 
-A seat without GTK 4 development packages, a container, or root still runs this
-checkout's app in the shipped shell window: the window binary and its runtime
-come from the released AppImage, the app is built only against the
-`gtk-prefix.sh` tree, and the account bridge is installed under `$HOME` with a
-hand-bootstrapped venv. This is the setup these local checks used; no step
-writes to `/usr`.
+A seat without GTK development packages, a container, or root still runs this
+checkout's app in the shipped shell window. The app binary links only GLib,
+GIO and OpenSSL, so a plain Rust toolchain builds it; the window binary and its
+GTK 3 / WebKitGTK 4.1 runtime come from the released AppImage; and the account
+bridge is installed under `$HOME` with a hand-bootstrapped venv. This is the
+setup these local checks used; no step writes to `/usr`.
 
 The image comes from the `appimage-latest` release; the app's update check
 stores it under `~/.cache/muse-updates`. Extraction provides the window binary
-and both WebKit trees. It also carries the account sidecars the packaged app
-ships, which this run does not use: `MUSE_WINDOW_BIN` names the window, and
-the app itself is the checkout build.
+and the WebKitGTK 4.1 tree it loads; the bundle's GTK 4 and WebKitGTK 6.0
+closure goes unused, because the checkout app links no GTK or WebKit. It also
+carries the account sidecars the packaged app ships, which this run does not
+use: `MUSE_WINDOW_BIN` names the window, and the app itself is the checkout
+build.
 
 ```sh
 mkdir -p ~/.cache/muse-appimage-extract
@@ -114,65 +89,53 @@ cd ~/.cache/muse-appimage-extract
 # -> ~/.cache/muse-appimage-extract/squashfs-root/usr/bin/muse-window
 ```
 
-With Rust on `~/.cargo/bin` (the minimal rustup profile is enough),
-`gtk-prefix.sh` unpacks the GTK 4 and WebKitGTK 6.0 development tree under
-`/tmp/muse-gtk-prefix` and runs cargo against it:
+With Rust on `~/.cargo/bin` (the minimal rustup profile is enough), the app
+needs no GTK development package, no prefix script and no library fixups. Its
+native dependencies beyond libc are GLib, GIO and OpenSSL, which the seat
+provides:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
   | sh -s -- -y --profile minimal --default-toolchain stable
-./scripts/gtk-prefix.sh -- cargo build -p muse --locked
+cargo build -p muse --locked
 ```
 
-Where apt skipped a runtime package the host already has, the prefix's dev
-symlink dangles and the linker stops with `rust-lld: error: unable to find
-library -lcairo` (and `-lpangocairo-1.0`, `-lpango-1.0`, `-lharfbuzz`,
-`-lgdk_pixbuf-2.0`, `-lcairo-gobject`, `-lvulkan`). Link the host's copy of
-every name the prefix lacks, then build again:
-
-```sh
-for lib in /usr/lib/x86_64-linux-gnu/lib*.so*; do
-  name=$(basename "$lib")
-  prefix=/tmp/muse-gtk-prefix/usr/lib/x86_64-linux-gnu
-  [ -e "$prefix/$name" ] || ln -s "$lib" "$prefix/$name"
-done
-./scripts/gtk-prefix.sh -- cargo build -p muse --locked
-```
-
-WebKit's helper processes are looked up under `/tmp/.webkit*-umfl`; without
-them the window exits with `Unable to spawn ... WebKitNetworkProcess (No such
-file or directory)`:
+The window's WebKitGTK 4.1 library is patched to look for its helper processes
+under `/tmp/.webkit2gtk-4.1-umfl`; without that link the window exits with
+`Unable to spawn ... WebKitNetworkProcess (No such file or directory)`. The
+bundle's WebKitGTK 6.0 tree needs no link: nothing in this run loads it.
 
 ```sh
 APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
 ln -sfn "$APPDIR/usr/lib/webkit2gtk-4.1" /tmp/.webkit2gtk-4.1-umfl
-ln -sfn "$APPDIR/usr/lib/webkitgtk-6.0" /tmp/.webkitgtk-6.0-umfl
 ```
 
-The shell window's WebKit media backend also wants GStreamer plugins, which
-the release bundle does not carry (it ships only the libraries). The
-`gtk-prefix.sh` tree already holds the base/good plugin set (from WebKit's own
-dependency chain); point the window's GStreamer at it, and add PulseAudio's
-client library so its `pulsesrc` plugin loads:
+The shell window's WebKit media backend wants GStreamer plugins, which the
+release bundle does not carry (it ships the libraries, not the plugins). A seat
+with none logs `GStreamer element appsink not found. Please install it.` at
+launch, and media in a page cannot play. Unpack the base/good plugin set and
+PulseAudio's client library under `/tmp`, and name them on the window's
+environment:
 
 ```sh
-cd /tmp && apt-get download libpulse0 pulseaudio-utils
-for deb in *.deb; do dpkg -x "$deb" /tmp/muse-audio-prefix; done
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
-PREFIXLIB=/tmp/muse-gtk-prefix/usr/lib/x86_64-linux-gnu
-AUDIO=/tmp/muse-audio-prefix
-ln -sfn "$APPDIR/usr/lib" /tmp/muse-appimage-lib
-export PATH="$AUDIO/usr/bin:$PATH"
-export GST_PLUGIN_PATH="$PREFIXLIB/gstreamer-1.0"
-export GST_PLUGIN_SCANNER="$PREFIXLIB/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+cd /tmp && apt-get download gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libpulse0 pulseaudio-utils
+for deb in *.deb; do dpkg -x "$deb" /tmp/muse-media-prefix; done
+MEDIA=/tmp/muse-media-prefix
+GSTLIB="$MEDIA/usr/lib/x86_64-linux-gnu"
+mkdir -p /tmp/muse-local
+export PATH="$MEDIA/usr/bin:$PATH"
+export GST_PLUGIN_PATH="$GSTLIB/gstreamer-1.0"
+export GST_PLUGIN_SCANNER="$GSTLIB/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
 export GST_REGISTRY=/tmp/muse-local/gst-registry.bin
-export LD_LIBRARY_PATH="/tmp/muse-appimage-lib:$AUDIO/usr/lib/x86_64-linux-gnu:$AUDIO/usr/lib/x86_64-linux-gnu/pulseaudio:$PREFIXLIB"
+export LD_LIBRARY_PATH="$GSTLIB:$GSTLIB/pulseaudio"
 ```
 
-The `/tmp/muse-appimage-lib` alias matters: `web_shell` strips the bundle's
-own `usr/lib` entry from the window's `LD_LIBRARY_PATH`, so the plugin
-scanner and the plugins lose the bundle's libraries unless the same directory
-is named through another path. The registry file is writable scratch; the
+None of those paths sits inside the bundle, so `web_shell` keeps them when it
+hands the window its environment. The window finds the bundle's own libraries
+through its `RUNPATH` (`$ORIGIN/../lib`), and the app drops every bundle path
+(and any `webkitgtk-6.0` entry) from the window's `LD_LIBRARY_PATH`, so the two
+WebKit generations never meet. The registry file is writable scratch; the
 window's plugins are scanned once per launch.
 
 Dictation does not use GStreamer: `voice.rs` records with `parecord`,
@@ -220,12 +183,9 @@ what lets `xwininfo` and `scripts/x11-shot.py` see it:
 APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
 env GDK_BACKEND=x11 DISPLAY=:0 \
   APPDIR="$APPDIR" GTK_DATA_PREFIX="$APPDIR" GTK_EXE_PREFIX="$APPDIR/usr" \
-  GTK_PATH="$APPDIR/usr/lib/gtk-4.0" \
   XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share" \
   GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas" \
-  GI_TYPELIB_PATH="$APPDIR/usr/lib/girepository-1.0" \
   GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" \
-  LD_LIBRARY_PATH="$APPDIR/usr/lib" \
   MUSE_WINDOW_BIN="$APPDIR/usr/bin/muse-window" \
   ./target/debug/muse
 ```
@@ -243,9 +203,9 @@ local `cargo test -p muse` over `/tmp` fails six of them: run it with a private
 `TMPDIR` (`TMPDIR="$HOME/.cache/muse-tmp"`). The manual venv has no
 `installation.json` or `installed-dependencies.txt`, so `test-account.sh` cannot
 use it as the default installation; point `MUSE_ACCOUNT_TEST_PYTHON` at the venv
-instead. Dictation also needed the GStreamer `appsink` plugin (`GStreamer
-element appsink not found` at launch), which none of the account pages use; the
-plugin tree above is that set.
+instead. The `GStreamer element appsink not found` line at launch is the
+window's media backend asking for the plugin tree above; dictation itself uses
+no GStreamer.
 
 ## Optional runtime account dependency
 
@@ -259,7 +219,7 @@ Choose the printed absolute `.venv/bin/python` in the app. Setup pins the commun
 
 ## Pinned x86_64 AppImage build
 
-The container uses Rust 1.99 on Ubuntu 24.04 (the base is that release on purpose: the bundle carries its GTK, and the AppImage's glibc floor is 2.39) with GTK 4 and GTK 3 packaging dependencies — the state layer is GTK 4 + WebKitGTK 6.0, the shell window is GTK 3 + WebKitGTK 4.1 — Python and a pinned test-only community runtime for the offline account/host gate. The test runtime is installed as an unprivileged build user under `/opt/muse-test` and is **not copied into the AppImage**. The linuxdeploy builder and GTK plugin use pinned version/commit downloads checked by SHA-256 before execution. The base image tag and apt packages are not digest/package-version locked; this is not a bit-for-bit reproducibility claim.
+The container uses Rust 1.99 on Ubuntu 24.04 (the base is that release on purpose: the bundle carries its GTK, and the AppImage's glibc floor is 2.39) with GTK 4 and GTK 3 packaging dependencies, Python and a pinned test-only community runtime for the offline account/host gate. The state layer links no GTK or WebKit and the shell window is GTK 3 + WebKitGTK 4.1; the bundled GTK 4 / WebKitGTK 6.0 closure is unused. The test runtime is installed as an unprivileged build user under `/opt/muse-test` and is **not copied into the AppImage**. The linuxdeploy builder and GTK plugin use pinned version/commit downloads checked by SHA-256 before execution. The base image tag and apt packages are not digest/package-version locked; this is not a bit-for-bit reproducibility claim.
 
 ```sh
 podman build -f Containerfile.appimage -t muse-linux-appimage-builder .
@@ -277,11 +237,11 @@ CI runs this same build on every push to `main` (`.github/workflows/appimage.yml
 
 The build runs `test-account.sh` and locked workspace Rust tests before creating `dist/unofficial-muse-for-linux-x86_64.AppImage`. `MUSE_BUILD_SKIP_ACCOUNT_TESTS=1` skips only that account gate, for a host without the pinned bridge; the workspace tests still run.
 
-It bundles GTK/runtime support through linuxdeploy and **only our** `muse_account_bridge.py`, `muse_account_login.py`, `muse_account_host.py` and `muse_local_host.py` under `usr/share/unofficial-muse-for-linux/account/`. It also ships the shell window (`apps/muse-window`, built as its own project) as `usr/bin/muse-window` beside `usr/bin/muse`, the icon set at 16/32/48/64/128/256/512 in the hicolor tree, the desktop entry and the AppStream metadata. The window binary is installed *before* linuxdeploy's deploy, so that step deploys its GTK 3 / WebKitGTK 4.1 library closure into the same AppDir, and the WebKitGTK 4.1 helper tree rides in `usr/lib/webkit2gtk-4.1` with the same treatment as the 6.0 set — RUNPATH on the helpers and the injected bundle, the library's compiled-in helper path patched to the staging path the app links on launch — while `patch-webkit-path.py` refuses to package unless both generations were patched. `web_shell::clean_library_path` still strips the bundle's own library entries from the child's `LD_LIBRARY_PATH`, so the two generations never meet in one process. A host without that pair still runs: the app falls back to its native GTK 4 window. It does not bundle the external community checkout, Meta-derived route/descriptors, Python environment, browser, or any credentials. The host must supply the selected Python environment and, for fresh sign-in, a compatible Chromium browser. Host session services, portals, accessibility, display server, and graphics stack are not bundled.
+It bundles GTK/runtime support through linuxdeploy and **only our** `muse_account_bridge.py`, `muse_account_login.py`, `muse_account_host.py` and `muse_local_host.py` under `usr/share/unofficial-muse-for-linux/account/`. It also ships the shell window (`apps/muse-window`, built as its own project) as `usr/bin/muse-window` beside `usr/bin/muse`, the icon set at 16/32/48/64/128/256/512 in the hicolor tree, the desktop entry and the AppStream metadata. The window binary is installed *before* linuxdeploy's deploy, so that step deploys its GTK 3 / WebKitGTK 4.1 library closure into the same AppDir, and the WebKitGTK 4.1 helper tree rides in `usr/lib/webkit2gtk-4.1` with the same treatment as the 6.0 set — RUNPATH on the helpers and the injected bundle, the library's compiled-in helper path patched to the staging path the app links on launch — while `patch-webkit-path.py` refuses to package unless both generations were patched. `web_shell::clean_library_path` still strips the bundle's own library entries from the child's `LD_LIBRARY_PATH`, so the two generations never meet in one process. The shell window is the app's only window: if it cannot start, the app reports the failure and exits. It does not bundle the external community checkout, Meta-derived route/descriptors, Python environment, browser, or any credentials. The host must supply the selected Python environment and, for fresh sign-in, a compatible Chromium browser. Host session services, portals, accessibility, display server, and graphics stack are not bundled.
 
 ## Building the AppImage on a workstation
 
-Without the container, the same script builds on a host that has both GTK generations' development packages, WebKit's helper processes (WebKitGTK 6.0, for the state layer), `patchelf`, Python 3 and network access for the pinned linuxdeploy/appimagetool downloads:
+Without the container, the same script builds on a host that has both GTK generations' development packages, both WebKit helper trees (WebKitGTK 6.0's is packaged but unused by the state layer), `patchelf`, Python 3 and network access for the pinned linuxdeploy/appimagetool downloads:
 
 ```sh
 scripts/render-icons.py resources/unofficial-muse-for-linux.svg /tmp/muse-icons 16 32 48 64 128 256 512
@@ -289,7 +249,7 @@ MUSE_BUILD_SKIP_ACCOUNT_TESTS=1 ./scripts/build-appimage.sh
 # -> dist/unofficial-muse-for-linux-x86_64.AppImage
 ```
 
-Run it with the environment the app itself is built in (the GTK 4 `PKG_CONFIG_PATH`); the script bakes absolute library paths and fails loudly when WebKit's helpers are missing. The icon set under `resources/icons/` and the window's own icons come from `scripts/render-icons.py`, which renders the app SVG through gdk-pixbuf (the app's own image stack) because this tree does not depend on rsvg-convert or ImageMagick: The developer build is a different artifact: `cargo run -p muse` uses `target/debug/muse` and `apps/muse-window/target/debug/muse-window`, and has a checkout, the `target` directories and the window's own dev path behind it. The packaged app finds `muse-window` beside its executable, so no `target` path is involved.
+Run it with `pkg-config` able to find the shell window's GTK 3 / WebKitGTK 4.1 development packages; the script bakes absolute library paths and fails loudly when either WebKit helper tree is missing. The icon set under `resources/icons/` and the window's own icons come from `scripts/render-icons.py`, which renders the app SVG through gdk-pixbuf (the app's own image stack) because this tree does not depend on rsvg-convert or ImageMagick: The developer build is a different artifact: `cargo run -p muse` uses `target/debug/muse` and `apps/muse-window/target/debug/muse-window`, and has a checkout, the `target` directories and the window's own dev path behind it. The packaged app finds `muse-window` beside its executable, so no `target` path is involved.
 
 On a host without FUSE the built image still runs (`APPIMAGE_EXTRACT_AND_RUN=1 ./dist/unofficial-muse-for-linux-x86_64.AppImage`).
 
