@@ -133,6 +133,10 @@ Tests: **320** in the `muse` bin, ~300 across the crates, **319** web, **275** P
   appends a detail to its fixed sentence, so the message reads "…failed. (HTTP 404)" instead of
   the same sentence for every cause. Tests cover the status, the non-numeric case, and the
   refused-body path.
+- **S1.1 (borrow/panic class), contained.** `web_shell::serve` now runs the dispatcher inside
+  `catch_unwind` and answers the page's own ticket with `internal error on that request` instead
+  of letting a panic unwind through the GLib trampoline and abort the process (which is what the
+  `RefCell` bug in `0bc68ca` did). A unit test proves a panicking call comes back as `Err`.
 - **S2.5 (dead code), partly.** `chat.rs`'s renderer-era pipeline and its three tests are gone
   (611 → 305 lines). `session.rs`'s six unused helpers and its module-level `allow(dead_code)`
   remain the next cleanup.

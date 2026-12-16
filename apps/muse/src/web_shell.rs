@@ -312,24 +312,50 @@ fn push_drawer_boot() {
     write(&serde_json::json!({ "boot": boot }));
 }
 
+/// Run a dispatcher call so a panic comes back as `Err` instead of unwinding
+/// through the GLib trampoline (where Rust aborts the whole process).
+fn catch_dispatch<T>(body: impl FnOnce() -> T) -> Result<T, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).map_err(|_| ())
+}
+
 /// Answer one page command. On the main thread by construction: the held rows
 /// are thread-locals of the thread that painted them.
 fn serve(raw: &str) {
     ANSWERED.store(true, Ordering::Relaxed);
     let started = Instant::now();
-    let (id, answer, command) = SOURCE.with(|slot| match slot.borrow().as_ref() {
-        Some(source) => handle_command_with(raw, source.client.clone(), Some(&source.routes)),
-        None => (
-            // No state to answer from, but the page is still waiting on its own
-            // ticket: a refusal under the wrong id would leave it waiting.
-            ticket(raw),
-            Answer::Now(serde_json::json!({
-                "ok": false,
-                "error": "the app has no page state yet"
-            })),
-            "?".to_owned(),
-        ),
+    let dispatched = catch_dispatch(|| {
+        SOURCE.with(|slot| match slot.borrow().as_ref() {
+            Some(source) => handle_command_with(raw, source.client.clone(), Some(&source.routes)),
+            None => (
+                // No state to answer from, but the page is still waiting on its own
+                // ticket: a refusal under the wrong id would leave it waiting.
+                ticket(raw),
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the app has no page state yet"
+                })),
+                "?".to_owned(),
+            ),
+        })
     });
+    let (id, answer, command) = match dispatched {
+        Ok(answered) => answered,
+        Err(()) => {
+            // A panic inside the dispatcher is a bug, but it must not take the
+            // user's window down: a RefCell re-borrow once aborted the process
+            // through the GLib trampoline. Answer on the page's own ticket and
+            // keep the log content-free.
+            eprintln!("muse shell: a command panicked inside the dispatcher and was refused");
+            (
+                ticket(raw),
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the app hit an internal error on that request"
+                })),
+                "?".to_owned(),
+            )
+        }
+    };
     match answer {
         Answer::Now(reply) => {
             eprintln!(
@@ -502,6 +528,17 @@ mod tests {
             clean_library_path_outside("/tmp/.mount_museAbC123/usr/lib", Some(appdir)),
             None
         );
+    }
+
+    /// A panic inside the dispatcher must come back as a value, not unwind
+    /// through the GLib trampoline: that is where the process aborts instead of
+    /// answering the page's ticket.
+    #[test]
+    fn a_panicking_dispatcher_call_is_caught_not_fatal() {
+        let caught = crate::web_shell::catch_dispatch(|| -> u32 { panic!("dispatcher bug") });
+        assert!(caught.is_err());
+        let ok = crate::web_shell::catch_dispatch(|| 7u32);
+        assert_eq!(ok, Ok(7));
     }
 
     /// A window's stdin that keeps what the app writes, standing in for the
