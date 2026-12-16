@@ -549,6 +549,8 @@ pub(crate) struct HeldMemory {
 thread_local! {
     pub(crate) static MEMORY_STORE: std::cell::RefCell<HeldMemory> =
         std::cell::RefCell::new(HeldMemory::default());
+    // A search replacement or a newer open invalidates an in-flight open.
+    static MEMORY_OPEN_TICKET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The held memory state, for the web UI slice: the query and the opened entry
@@ -558,9 +560,50 @@ pub(crate) fn memory_snapshot() -> HeldMemory {
     MEMORY_STORE.with(|store| store.borrow().clone())
 }
 
-/// Replace the held memory state with what a read just produced.
+/// Replace the held memory state with the results of a search.
 pub(crate) fn memory_cache(held: HeldMemory) {
+    next_memory_open_ticket();
     MEMORY_STORE.with(|store| *store.borrow_mut() = held);
+}
+
+fn next_memory_open_ticket() -> u64 {
+    MEMORY_OPEN_TICKET.with(|current| {
+        let ticket = current.get().wrapping_add(1);
+        current.set(ticket);
+        ticket
+    })
+}
+
+/// Only the service addresses published by the current search can be opened.
+pub(crate) fn memory_begin_open(memory_uri: &str) -> Option<u64> {
+    if !memory_uri.starts_with("memory://") {
+        return None;
+    }
+    let known = MEMORY_STORE.with(|store| {
+        store
+            .borrow()
+            .rows
+            .iter()
+            .any(|row| row.memory_uri == memory_uri)
+    });
+    known.then(next_memory_open_ticket)
+}
+
+/// Apply only the passage from the latest open in the current search. A
+/// superseded answer returns the current snapshot without touching it.
+pub(crate) fn memory_finish_open(
+    ticket: u64,
+    result: Result<MemoryEntryView, String>,
+) -> Result<HeldMemory, String> {
+    if !MEMORY_OPEN_TICKET.with(|current| current.get() == ticket) {
+        return Ok(memory_snapshot());
+    }
+    let entry = result?;
+    MEMORY_STORE.with(|store| {
+        let mut held = store.borrow_mut();
+        held.entry = Some(entry);
+        Ok(held.clone())
+    })
 }
 
 /// The source line a hit or an entry names: the path with its line range and

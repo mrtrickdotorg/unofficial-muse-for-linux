@@ -14,11 +14,12 @@ import subprocess
 import sys
 
 SOURCE_URL = "https://github.com/mrtrick37/muse-mcp.git"
-# Our fork's head after the route-table sync, plus the Connections availability
-# read (peers.status) the 15.1 reference records. scripts/test-account.sh reads
+# Our fork's head after the route-table sync: the 16.0 meeting and games routes
+# join the Connections availability read (peers.status) the 15.1 reference
+# records. scripts/test-account.sh reads
 # this same pin and refuses to run the wire tests against any other revision, so
 # a fresh install and the gate always name one location and one commit.
-SOURCE_COMMIT = "7419708a94343b12033a9a3c2f356448fdb5958b"
+SOURCE_COMMIT = "7794a4e248cee14e142c9afff125c9d865bf7caa"
 
 
 def fail(message):
@@ -53,7 +54,21 @@ def create_destination(destination, home):
                 fail("install ancestors must have trusted ownership and not be group/other-writable")
             os.close(fd)
             fd = child
-        # mkdir rather than exist_ok: do not reuse, overwrite, or remove any target.
+        # mkdir rather than exist_ok: do not reuse, overwrite, or remove any
+        # target. A bare EEXIST is unreadable when the seat was installed under
+        # the older layout, where this prefix was a symlink into the checkout,
+        # so name what is there and what to do about it.
+        try:
+            existing = os.stat(destination.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            kind = "a symlink" if stat.S_ISLNK(existing.st_mode) else "a directory"
+            fail(
+                f"{destination} is already {kind}; this installer never replaces an "
+                "existing installation. Move it aside (mv) or pass --prefix with a new "
+                "path, then run this again."
+            )
         os.mkdir(destination.name, 0o700, dir_fd=fd)
     finally:
         os.close(fd)

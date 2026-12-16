@@ -6,6 +6,20 @@ comes before the rest, and what proves it done.
 
 ## State of play — Nov 13, 2026
 
+**Dec 11, 2026 — 16.0 recon and the first Shared Agents read.** `Muse-16.0.dmg` (build
+`1136887026`, 111,696,393 bytes) is frozen as the new reference in
+[endo-16.0-recon.md](endo-16.0-recon.md). Its 483-method registry adds
+**Meetings** (`meetings.transcript/post/ask/wrap_up/leave`, five new routes the pinned bridge
+does not carry) and **Muse Games** (`muse_games.*`, six routes), while the pinned route table
+already held all fifteen `shared_agents.*` routes — so Shared Agents was a client gap, not a
+protocol gap. This client now ships a **read-only Shared Agents page**: one
+`shared_agents.capabilities` answer gates one bounded `shared_agents.list` listing, nothing is
+created, edited or shared, and an account without the surface sees a sentence rather than an
+error (`shared_agents.refresh`, bridge op `shared_agents`). The pin then advanced to `muse-mcp` `7794a4e`, which carries all eleven `meetings.*` and
+`muse_games.*` routes, and two read-only surfaces shipped against it: the Chat **Transcript**
+panel (one conversation per press; 404 reads as "no transcript") and a Settings **Games** row
+printing the host state. The four meeting writes and the binary games host-link stay unbuilt.
+
 **Dec 6, 2026 — 15.1 recon.** The `Muse-15.1.dmg` reference is frozen with its parity delta in
 [endo-15.1-recon.md](endo-15.1-recon.md). It adds one whole product the client lacks —
 **Connections** (`peers.*`: people, invites, SAS-verified requests, sharing rules, space

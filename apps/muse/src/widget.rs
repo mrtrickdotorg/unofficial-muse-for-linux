@@ -1,7 +1,7 @@
 //! The WebKit helper gate, and nothing else.
 //!
 //! A feed unit's graphic is service markup the React page mounts in a frame;
-//! inside an AppImage that frame only works when the bundle's staged WebKit
+//! inside an AppImage that frame only works when the bundle's WebKit
 //! helper processes can actually load. This module answers that question: a
 //! disposable child is spawned for every helper WebKit would spawn, because an
 //! `ld.so` failure aborts whoever loads, and only a probe child may attempt it.
@@ -10,7 +10,7 @@
 //! that collects the worker's answer is put on the main loop with plain GLib;
 //! this process builds no GTK widget.
 
-/// Whether the staging directory carries the helper WebKit needs before it
+/// Whether the helper directory carries the process WebKit needs before it
 /// will start a web process at all.
 fn helpers_present(dir: &std::path::Path) -> bool {
     dir.join("WebKitNetworkProcess").is_file()
@@ -38,7 +38,7 @@ impl Probe {
 
     /// Whether the helpers load: `None` until the worker answers, then the
     /// answer. Outside the bundle the system manages its own helpers, so
-    /// there is nothing to answer; a staging directory without them answers
+    /// there is nothing to answer; a directory without helpers answers
     /// at once, and no probe runs for it.
     fn state(&self, in_bundle: bool, staging: &std::path::Path) -> Option<bool> {
         use std::sync::atomic::Ordering;
@@ -106,17 +106,16 @@ fn probe_helper_health(staging: &std::path::Path) -> bool {
     // web process, and a network-only probe once passed while the web
     // helper died. Each runs as a disposable scrubbed child; the first
     // failure names itself in the log.
-    for helper in [
-        "WebKitWebProcess",
-        "WebKitNetworkProcess",
-        "WebKitGPUProcess",
-    ] {
+    for helper in crate::bundled_webkit::HELPERS {
         let binary = staging.join(helper);
-        // Scrubbed exactly the way WebKit spawns its helpers: the probe
-        // must resolve libraries through RUNPATH alone. Inheriting this
-        // process's LD_LIBRARY_PATH (which names the bundle's lib dir)
-        // would pass a probe the real spawn then fails.
-        let mut child = match Command::new(&binary).env_clear().arg("--help").spawn() {
+        // Check RUNPATH without hiding missing dependencies behind the
+        // launcher's environment. This is not a sandbox or WebView test.
+        let mut child = match Command::new(&binary)
+            .current_dir(staging.parent().unwrap_or(staging))
+            .env_clear()
+            .arg("--help")
+            .spawn()
+        {
             Ok(child) => child,
             Err(_) => {
                 eprintln!("muse: WebKit helper {helper} would not start");
@@ -159,13 +158,13 @@ fn probe_helper_health(staging: &std::path::Path) -> bool {
     true
 }
 
-/// Whether the staged helpers load (see [`Probe::state`]): `None` while the
+/// Whether the bundled helpers load (see [`Probe::state`]): `None` while the
 /// probe runs, then the answer.
 fn helpers_state() -> Option<bool> {
-    PROBE.state(
-        std::env::var_os("APPIMAGE").is_some(),
-        std::path::Path::new(crate::WEBKIT_STAGING),
-    )
+    let Some(lib) = crate::bundled_webkit::LIB.get() else {
+        return Some(true);
+    };
+    PROBE.state(true, &lib.join(crate::bundled_webkit::GTK6))
 }
 
 /// Start the probe now rather than on the first feed read's ask, so its answer
@@ -176,7 +175,7 @@ pub(crate) fn probe_helpers() {
 }
 
 /// Whether frames are worth building: false only when the probe has said the
-/// helpers are broken (or they are not staged). A listing painted while the
+/// helpers are broken. A listing painted while the
 /// probe still runs keeps its text, so no press can construct a frame that
 /// would abort the process.
 pub(crate) fn helpers_expected() -> bool {

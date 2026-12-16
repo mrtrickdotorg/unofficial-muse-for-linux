@@ -5,5 +5,8 @@ edition = "2024"
 license = "GPL-3.0-only"
 description = "Permission-scoped Linux host capabilities for an unofficial Muse client"
 
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [lib]
 path = "src/lib.rs"

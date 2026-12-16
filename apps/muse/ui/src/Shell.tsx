@@ -16,6 +16,7 @@ import { Activity } from "./Activity";
 import { Browser } from "./Browser";
 import { Computer } from "./Computer";
 import { Connections } from "./Connections";
+import { SharedAgents } from "./SharedAgents";
 import { Calendar } from "./Calendar";
 import { Connectors } from "./Connectors";
 import { QuickChat } from "./QuickChat";
@@ -58,6 +59,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   ideas: Ideas,
   goals: Goals,
   connections: Connections,
+  shared_agents: SharedAgents,
   settings: Settings,
   activity: Activity,
   connectors: Connectors,
@@ -85,6 +87,8 @@ const ICONS: Record<string, string> = {
   goals: tasksIcon,
   // Connections borrows the Library glyph rather than inventing one.
   connections: libraryIcon,
+  // Shared Agents borrows the Library glyph rather than inventing one.
+  shared_agents: libraryIcon,
   settings: menuIcon,
   // The log's icon is the clock the native rail uses for Tasks, and the
   // pages the native rail does not carry borrow a sibling rather than
@@ -111,6 +115,7 @@ const DRAWER_ONLY = new Set([
   "memory",
   "activity",
   "connections",
+  "shared_agents",
   "connectors",
   "calendar",
   "mail",

@@ -195,6 +195,28 @@ describe("the Local host web page", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not clear saved write permissions when stopping fails", async () => {
+    const held = bootPayload({ policy_on: true });
+    window.__MUSE_BOOT__ = held;
+    const seen: Record<string, unknown>[] = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    installChannel(
+      (command) =>
+        command === "localhost.stop"
+          ? { ok: false, error: "stop_failed" }
+          : { ok: true, ...held },
+      (request) => seen.push(request),
+    );
+    render(<LocalHost />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop & revoke all" }));
+    await waitFor(() =>
+      expect(seen.some((request) => request.cmd === "localhost.stop")).toBe(true),
+    );
+    expect(seen.some((request) => request.cmd === "localhost.clear_policy")).toBe(false);
+    vi.restoreAllMocks();
+  });
+
   it("names a move's destination when the card carries one", async () => {
     const held = bootPayload({
       pending: [

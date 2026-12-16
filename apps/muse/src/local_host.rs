@@ -581,7 +581,24 @@ impl Controller {
             let _ = save_grants(&config.config_dir, &SavedGrants::default());
             return Err("The saved local-host setup belongs to another account.");
         }
-        for folder in saved.folders.into_iter().take(8) {
+        self.restore_saved_folders(saved.folders);
+        if self.broker.grants().is_empty() {
+            self.notice =
+                "Saved folders are unavailable. Review folder access in Local host settings."
+                    .into();
+            return Err(
+                "Saved folders are unavailable. Review folder access in Local host settings.",
+            );
+        }
+        let result = self.start(Some(config), true);
+        if let Err(message) = result {
+            self.notice = message.into();
+        }
+        result
+    }
+
+    fn restore_saved_folders(&mut self, folders: Vec<SavedGrant>) {
+        for folder in folders.into_iter().take(8) {
             let path = PathBuf::from(&folder.path);
             let Ok(canonical) = std::fs::canonicalize(&path) else {
                 continue;
@@ -611,19 +628,6 @@ impl Controller {
                 continue;
             }
         }
-        if self.broker.grants().is_empty() {
-            self.notice =
-                "Saved folders are unavailable. Review folder access in Local host settings."
-                    .into();
-            return Err(
-                "Saved folders are unavailable. Review folder access in Local host settings.",
-            );
-        }
-        let result = self.start(Some(config), true);
-        if let Err(message) = result {
-            self.notice = message.into();
-        }
-        result
     }
 
     pub(crate) fn configure(&mut self, config_dir: PathBuf) {
@@ -906,49 +910,41 @@ impl Controller {
     /// now) or off. Durable first, then enforced: a save that fails leaves the
     /// broker exactly as it was.
     pub(crate) fn set_write_policy(&mut self, allow: bool) -> Result<(), &'static str> {
+        if !allow {
+            return self.clear_folder_policies();
+        }
         let directory = self
             .config_dir
             .clone()
             .ok_or("Start the local host once before saving this permission.")?;
-        let roots = if allow {
-            let mut roots = self.policies.clone();
-            for root in self
-                .broker
-                .grants()
-                .iter()
-                .filter(|grant| grant.writable)
-                .map(|grant| grant.root.clone())
-            {
-                if !roots.contains(&root) {
-                    roots.push(root);
-                }
+        let mut roots = self.policies.clone();
+        for root in self
+            .broker
+            .grants()
+            .into_iter()
+            .filter(|grant| grant.writable)
+            .map(|grant| grant.root)
+        {
+            if !roots.contains(&root) {
+                roots.push(root);
             }
-            if roots.is_empty() {
-                return Err("Grant a read-write folder before saving this permission.");
-            }
-            roots
-        } else {
-            Vec::new()
-        };
+        }
+        if roots.is_empty() {
+            return Err("Grant a read-write folder before saving this permission.");
+        }
         save_folder_policies(&directory, &roots)?;
-        self.policies = roots.clone();
         for root in &roots {
             self.broker.set_folder_policy(root, true);
         }
+        self.policies = roots;
         Ok(())
     }
     pub fn clear_folder_policies(&mut self) -> Result<(), &'static str> {
-        let Some(directory) = self.config_dir.clone() else {
-            // No config was bound until a host has run once. Keep the local
-            // controller's state safe even if called from an unusual path.
-            self.policies.clear();
-            return Ok(());
-        };
-        save_folder_policies(&directory, &[])?;
-        self.policies.clear();
-        for root in self.broker.policy_roots() {
-            self.broker.set_folder_policy(&root, false);
+        if let Some(directory) = &self.config_dir {
+            save_folder_policies(directory, &[])?;
         }
+        self.broker.clear_folder_policies();
+        self.policies.clear();
         Ok(())
     }
 
@@ -1667,6 +1663,68 @@ mod tests {
         }
         save_folder_policies(&fixture.dir, &[]).unwrap();
         assert!(load_folder_policies(&fixture.dir).is_empty());
+    }
+
+    #[test]
+    fn turning_off_write_policy_clears_the_live_broker() {
+        let fixture = Fixture::new();
+        let other = Fixture::new();
+        let mut host = Controller::new();
+        host.config_dir = Some(fixture.dir.clone());
+        let first = host.broker.grant(&fixture.dir).unwrap();
+        let second = host.broker.grant(&other.dir).unwrap();
+        let live_broker = host.broker.clone();
+        host.set_write_policy(true).unwrap();
+        assert!(live_broker.folder_policy(&first.root));
+        assert!(live_broker.folder_policy(&second.root));
+
+        host.set_write_policy(false).unwrap();
+
+        assert!(host.snapshot().policies.is_empty());
+        assert!(load_folder_policies(&fixture.dir).is_empty());
+        assert!(live_broker.policy_roots().is_empty());
+        assert_eq!(live_broker.grants().len(), 2);
+    }
+
+    #[test]
+    fn saved_folders_restore_only_when_the_directory_identity_matches() {
+        let fixture = Fixture::new();
+        let folder = fixture.dir.join("shared");
+        std::fs::create_dir(&folder).unwrap();
+        let metadata = std::fs::metadata(&folder).unwrap();
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (0, 0);
+        let remembered = SavedGrant {
+            path: folder.display().to_string(),
+            writable: false,
+            device,
+            inode,
+        };
+        let preferences = SavedGrants {
+            enabled: true,
+            account: Some("account-1".into()),
+            folders: vec![remembered.clone()],
+        };
+        save_grants(&fixture.dir, &preferences).unwrap();
+        let loaded = load_saved_grants(&fixture.dir);
+        assert!(loaded.enabled);
+        assert_eq!(loaded.account.as_deref(), Some("account-1"));
+        let mut host = Controller::new();
+        host.restore_saved_folders(loaded.folders);
+        let restored = host.snapshot().grants;
+        assert_eq!(restored.len(), 1);
+        assert!(!restored[0].writable);
+
+        let mut replaced = remembered;
+        replaced.inode = replaced.inode.wrapping_add(1);
+        let mut another_host = Controller::new();
+        another_host.restore_saved_folders(vec![replaced]);
+        assert!(another_host.snapshot().grants.is_empty());
     }
 
     #[test]

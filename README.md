@@ -19,7 +19,7 @@ chmod +x unofficial-muse-for-linux-x86_64.AppImage
 
 That one file is the whole app: the state layer, its shell window, the icon set at every desktop size, the desktop entry and the app metadata. Once you're running from the AppImage, updates arrive in the app itself: it checks, verifies the download's size and checksum, swaps the file it was launched from in place, and relaunches. Your session is never touched.
 
-The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1, because the state layer's GTK 4 and WebKitGTK 6.0 cannot share a process with them. The AppImage carries that pair beside its own GTK 4 stack — the window binary, the WebKitGTK 4.1 helper tree and its library closure — and points that engine at the bundle before the window starts. If the shell window cannot start, the app reports the failure and exits.
+The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1. The AppImage keeps both WebKit helper trees inside the bundle and checks them before starting the window. It does not create shared helper links in `/tmp` or disable the renderer sandbox. If the bundle layout is invalid or the shell window cannot start, the app reports the failure and exits.
 
 ## What it's like inside
 

@@ -64,22 +64,44 @@ def main(argv=None):
             if line.strip():
                 out.append(line.rstrip())
         try:
-            for child in node:
-                walk(child, depth + 1, out)
+            count = node.get_child_count()
         except Exception:  # noqa: BLE001
-            pass
+            return
+        for index in range(count):
+            try:
+                child = node.get_child_at_index(index)
+            except Exception:  # noqa: BLE001
+                continue
+            walk(child, depth + 1, out)
 
     out = []
     window_found = False
-    for i in range(desktop.get_child_count()):
-        child = desktop.get_child_at_index(i)
+
+    def matches(node):
         try:
-            title = (child.get_name() or "") + " " + (child.get_role_name() or "")
+            title = (node.get_name() or "") + " " + (node.get_role_name() or "")
+        except Exception:  # noqa: BLE001
+            return False
+        return args.name.lower() in title.lower()
+
+    # The desktop's children are applications (`muse-window`), and the window's
+    # title lives on the frame inside one of them. Matching only the desktop's
+    # own children is why this probe once reported "no accessible window" while
+    # the frame was right there, named "Unofficial Muse for Linux".
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if matches(app):
+            window_found = True
+            walk(app, 0, out)
+            continue
+        try:
+            frames = [app.get_child_at_index(j) for j in range(app.get_child_count())]
         except Exception:  # noqa: BLE001
             continue
-        if args.name.lower() in title.lower():
-            window_found = True
-            walk(child, 0, out)
+        for frame in frames:
+            if matches(frame):
+                window_found = True
+                walk(frame, 0, out)
 
     if not window_found:
         print(f"no accessible window matching {args.name!r}; "

@@ -8,9 +8,8 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
-# Publishing the rolling download needs write access to releases.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Keyed by commit, not just ref: GitHub keeps one running plus one pending run
@@ -35,6 +34,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - name: Build pinned builder container
       run: docker build -f Containerfile.appimage -t "$IMAGE" .
@@ -92,6 +93,9 @@ jobs:
   publish:
     needs: appimage
     if: github.ref == 'refs/heads/main'
+    # Only this job can change the rolling release.
+    permissions:
+      contents: write
     # Serialize mutations of the one rolling release. Builds remain per-commit
     # and parallel; only the small publish step shares this lock.
     concurrency:

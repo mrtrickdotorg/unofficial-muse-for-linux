@@ -1,6 +1,4 @@
-//! Small handoffs: two Muse features whose work happens on Muse's own site, so
-//! the app opens that page in the reader's browser instead of reimplementing
-//! it.
+//! Small handoffs: pages the app opens in the reader's browser.
 //!
 //! - **The Chrome extension.** 15.1 advertises it in Settings with an
 //!   external-link affordance and opens `/chrome-extension` on the web; there
@@ -11,7 +9,9 @@
 //!   the app carries nothing but a code the reader pasted and a URL it builds
 //!   from it.
 //!
-//! Neither is a wire write: nothing here signs, spends, or stores a code. The
+//! - **Feed links.** The app opens web links from cards outside the shell.
+//!
+//! None is a wire write: nothing here signs, spends, or stores a code. The
 //! press opens a page in the reader's own browser -- never the in-app browser,
 //! which is a second profile with its own sign-in -- and answers with the
 //! address it opened, so the page paints the app's sentence rather than its
@@ -52,6 +52,17 @@ pub(crate) fn invite(raw: &str) -> serde_json::Value {
             "url": serde_json::Value::Null,
             "sentence": refusal.clone(),
             "error": refusal,
+        }),
+    }
+}
+
+/// Open an absolute web link from the Feed, never another desktop URI scheme.
+pub(crate) fn feed_link(raw: &str) -> serde_json::Value {
+    match url::Url::parse(raw) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => press(url.as_str(), "the Feed link"),
+        _ => serde_json::json!({
+            "ok": false,
+            "error": "Only HTTP and HTTPS Feed links can open in your browser.",
         }),
     }
 }

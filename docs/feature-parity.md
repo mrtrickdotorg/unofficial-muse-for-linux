@@ -190,6 +190,18 @@ Source table: `mrtrick37/muse-mcp` @ `965cc2f` → `routes.json` (258 entries), 
 
 - **Deprecated feed endpoints** (`feed.unit.share`, `feed.ingest`): POST answers 410 `deprecated_endpoint` with no replacement, so the Linux port has no concept to mirror. Verdict: not-applicable.
 
+### The 16.0 additions (Dec 11, 2026)
+
+Read statically from `Muse-16.0.dmg` (build `1136887026`); no live probe was made, so each row
+is a client-evidence row, not an enablement claim.
+
+| Mac capability | 16.0 evidence | Our client |
+|---|---|---|
+| Shared Agents | fifteen `shared_agents.*` routes (list, capabilities, detail, definition, shares, remote open/send); create/define/share dialogs in the shell | **read-only page shipped**: `shared_agents.refresh` reads the capability answer then the bounded listing, `shared_agents.definition` shows one agent's instructions and scope, and `shared_agents.shares` lists its shares with their states; creation, editing and creating or revoking a share stay unbuilt |
+| Meetings | `meetings.transcript` (GET) plus `post`, `ask`, `wrap_up`, `leave`; a `HatchMeetingPanel` surface | **read-only transcript shipped**: `chat.transcript` reads one conversation on a press, 404 reads as "no transcript"; the four writes stay unbuilt |
+| Muse Games | `muse_games.host_status`, `invite_state`, `playing`, `host_link.send/poll`, `cover` | **host status shipped** as a Settings row (`games.host_status`, token dropped, 404 = unavailable); the binary host-link/playing surfaces stay unbuilt |
+| Usage purchase | `HatchBuyAdditionalUsagePage`, `settings_usage` and "You're out of usage" copy | still a boundary: usage rides Abra GraphQL, not a gateway route (15.1 finding, unchanged) |
+
 ### The 15.1 boundaries (Dec 6, 2026)
 
 Recorded from the Muse 15.1 hatch registry (471 methods) so a future reader does not hunt for

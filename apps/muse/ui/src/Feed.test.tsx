@@ -196,23 +196,86 @@ describe("the Feed web page", () => {
     expect(shadow?.textContent).toContain("42%");
   });
 
-  it("renders the native body markup, links included", () => {
+  it("opens a body link via the app instead of navigating the shell", async () => {
+    const url = "https://example.test/a?b=1&c=2#section";
     const held = bootPayload({
       cards: [
         card({
           id: "u-1",
-          body: 'Read <a href="https://example.test/a">the advisory</a> now.',
+          body: 'Read <a href="https://example.test/a?b=1&amp;c=2#section"><strong>the advisory</strong></a> now.',
         }),
       ],
       total: 1,
     });
     window.__MUSE_BOOT__ = held;
-    installChannel(() => ({ ok: true, ...held }));
+    const requests: Record<string, unknown>[] = [];
+    installChannel(() => ({ ok: true, ...held }), (request) => requests.push(request));
 
     render(<Feed />);
 
     const link = screen.getByRole("link", { name: "the advisory" });
-    expect(link).toHaveAttribute("href", "https://example.test/a");
+    expect(link).toHaveAttribute("href", url);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link.querySelector("strong")!, click);
+    expect(requests.filter((request) => request.cmd !== "feed.snapshot")).toEqual([
+      expect.objectContaining({ cmd: "feed.open_link", url }),
+    ]);
+    expect(click.defaultPrevented).toBe(true);
+    expect(await screen.findByRole("heading", { name: "Feed", level: 1 })).toBeInTheDocument();
+  });
+
+  it("opens links in live graphics without navigating out of the shadow root", async () => {
+    const url = "http://example.test/graphic";
+    const held = bootPayload({
+      cards: [card({ live: true, widget_html: `<a href="${url}" target="_blank"><span>Visit</span></a>` })],
+      total: 1,
+    });
+    window.__MUSE_BOOT__ = held;
+    const requests: Record<string, unknown>[] = [];
+    installChannel(() => ({ ok: true, ...held }), (request) => requests.push(request));
+
+    const { container } = render(<Feed />);
+    const target = container.querySelector(".feed-graphic")!.shadowRoot!.querySelector("span")!;
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, composed: true });
+    fireEvent(target, click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(requests.filter((request) => request.cmd !== "feed.snapshot")).toEqual([
+      expect.objectContaining({ cmd: "feed.open_link", url }),
+    ]);
+    expect(await screen.findByRole("heading", { name: "Feed", level: 1 })).toBeInTheDocument();
+  });
+
+  it("hands a middle-clicked link to the default browser", async () => {
+    const url = "https://example.test/";
+    const held = bootPayload({ cards: [card({ body: `<a href="${url}">Visit</a>` })] });
+    window.__MUSE_BOOT__ = held;
+    const requests: Record<string, unknown>[] = [];
+    installChannel(() => ({ ok: true, ...held }), (request) => requests.push(request));
+
+    render(<Feed />);
+    const click = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
+    fireEvent(screen.getByRole("link", { name: "Visit" }), click);
+    expect(requests.filter((request) => request.cmd !== "feed.snapshot")).toEqual([
+      expect.objectContaining({ cmd: "feed.open_link", url }),
+    ]);
+    expect(click.defaultPrevented).toBe(true);
+    expect(await screen.findByRole("heading", { name: "Feed", level: 1 })).toBeInTheDocument();
+  });
+
+  it("blocks non-web and relative widget links without handing them off", async () => {
+    const held = bootPayload({
+      cards: [card({ live: true, widget_html: '<a href="file:///somewhere">File</a><a href="/shell">Relative</a>' })],
+    });
+    window.__MUSE_BOOT__ = held;
+    const commands = installChannel(() => ({ ok: true, ...held }));
+
+    const { container } = render(<Feed />);
+    const root = container.querySelector(".feed-graphic")!.shadowRoot!;
+    for (const link of root.querySelectorAll("a")) {
+      expect(fireEvent.click(link)).toBe(false);
+    }
+    expect(await screen.findByRole("heading", { name: "Feed", level: 1 })).toBeInTheDocument();
+    expect(commands).toEqual(["feed.snapshot"]);
   });
 
   it("asks the channel for a hero and hangs the data URI it answers", async () => {

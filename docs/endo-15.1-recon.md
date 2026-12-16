@@ -321,8 +321,16 @@ with Wayland backend on Wayland"), and `scripts/build-appimage.sh` now replaces 
 fails the build if it comes back. The GTK renderer is retired with it: `MUSE_SHELL=gtk` is
 refused by name, a missing window binary exits with its sentence, a window that dies before
 answering quits instead of presenting GTK, and the native-window fallback closure is gone
-(`main.rs`, `web_shell.rs`). Still owed: the systemd unit's reboot proof and the AT-SPI live
-read; deleting the GTK modules themselves is the next phase (see the parity matrix).
+(`main.rs`, `web_shell.rs`). The AT-SPI live read was then re-heard on the shell window
+(Dec 7, 2026) after fixing the probe itself: it matched the desktop's top-level nodes only, so
+the window's title (which lives on a frame inside the application node) was never matched, and
+it walked with an iterator that stopped at the first node. Matching frames and indexing
+children, `scripts/at-spi-probe.py` printed the window's own tree — `frame Unofficial Muse for
+Linux` → `document web Muse` → `landmark Pages` with every rail page, `landmark Drawer` with
+its search entry, history rows and page list, and the conversation's `Attach images`,
+`Dictate`, `Message`, `Thinking mode`, `Send` and `Approvals` controls — 51 named lines, exit
+0. Still owed: the systemd unit's reboot proof; deleting the GTK modules themselves is the
+next phase (see the parity matrix).
 
 Ordering is unchanged: existence proof before breadth, policy before capability, one route
 probe per phase first.

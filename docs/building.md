@@ -67,20 +67,13 @@ looking at the packaged AppImage or adding one of those tools.
 
 ## Running the packaged window on a lean seat
 
-A seat without GTK development packages, a container, or root still runs this
-checkout's app in the shipped shell window. The app binary links only GLib,
-GIO and OpenSSL, so a plain Rust toolchain builds it; the window binary and its
-GTK 3 / WebKitGTK 4.1 runtime come from the released AppImage; and the account
-bridge is installed under `$HOME` with a hand-bootstrapped venv. This is the
-setup these local checks used; no step writes to `/usr`.
+To check the packaged app on a seat without development packages, use the
+complete AppImage, not a mix of checkout and bundled binaries. The app's update
+check stores the image under `~/.cache/muse-updates`. Extraction gives you the
+same window, libraries, and account sidecars without a FUSE mount.
 
-The image comes from the `appimage-latest` release; the app's update check
-stores it under `~/.cache/muse-updates`. Extraction provides the window binary
-and the WebKitGTK 4.1 tree it loads; the bundle's GTK 4 and WebKitGTK 6.0
-closure goes unused, because the checkout app links no GTK or WebKit. It also
-carries the account sidecars the packaged app ships, which this run does not
-use: `MUSE_WINDOW_BIN` names the window, and the app itself is the checkout
-build.
+The account bridge is installed under `$HOME` with a hand-bootstrapped venv when
+the installer refuses the default path. No step writes to `/usr`.
 
 ```sh
 mkdir -p ~/.cache/muse-appimage-extract
@@ -100,15 +93,14 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 cargo build -p muse --locked
 ```
 
-The window's WebKitGTK 4.1 library is patched to look for its helper processes
-under `/tmp/.webkit2gtk-4.1-umfl`; without that link the window exits with
-`Unable to spawn ... WebKitNetworkProcess (No such file or directory)`. The
-bundle's WebKitGTK 6.0 tree needs no link: nothing in this run loads it.
-
-```sh
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
-ln -sfn "$APPDIR/usr/lib/webkit2gtk-4.1" /tmp/.webkit2gtk-4.1-umfl
-```
+Do not recreate the shared `/tmp` WebKit links used by old bundles. The
+current bundle resolves its WebKit helper trees relative to its own `usr/lib`
+and validates the AppImage layout marker before launch. For a checkout build,
+build and run the shell against system WebKit. To test bundled helper lookup,
+build a matching AppImage and run it both normally (FUSE) and through the
+extracted AppDir's `AppRun`. Keep the WebKit sandbox enabled and verify that the
+window actually renders in both modes; a successful loader probe alone does not
+check the renderer's sandbox mounts.
 
 The shell window's WebKit media backend wants GStreamer plugins, which the
 release bundle does not carry (it ships the libraries, not the plugins). A seat
@@ -131,12 +123,11 @@ export GST_REGISTRY=/tmp/muse-local/gst-registry.bin
 export LD_LIBRARY_PATH="$GSTLIB:$GSTLIB/pulseaudio"
 ```
 
-None of those paths sits inside the bundle, so `web_shell` keeps them when it
-hands the window its environment. The window finds the bundle's own libraries
-through its `RUNPATH` (`$ORIGIN/../lib`), and the app drops every bundle path
-(and any `webkitgtk-6.0` entry) from the window's `LD_LIBRARY_PATH`, so the two
-WebKit generations never meet. The registry file is writable scratch; the
-window's plugins are scanned once per launch.
+These are checkout-development settings; the packaged window uses its own
+bundle library path. For a non-bundled checkout launch, `web_shell` strips
+bundle paths and `webkitgtk-6.0` entries from the window's inherited
+`LD_LIBRARY_PATH` while keeping these `/tmp` paths. The registry file is
+writable scratch; the window's plugins are scanned once per launch.
 
 Dictation does not use GStreamer: `voice.rs` records with `parecord`,
 `pw-record` or `arecord` (16 kHz mono s16le, 30 s cap) and sends the take
@@ -180,14 +171,9 @@ Launching with `GDK_BACKEND=x11` keeps the window an Xwayland client, which is
 what lets `xwininfo` and `scripts/x11-shot.py` see it:
 
 ```sh
-APPDIR="$HOME/.cache/muse-appimage-extract/squashfs-root"
-env GDK_BACKEND=x11 DISPLAY=:0 \
-  APPDIR="$APPDIR" GTK_DATA_PREFIX="$APPDIR" GTK_EXE_PREFIX="$APPDIR/usr" \
-  XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share" \
-  GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas" \
-  GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" \
-  MUSE_WINDOW_BIN="$APPDIR/usr/bin/muse-window" \
-  ./target/debug/muse
+env GDK_BACKEND=x11 DISPLAY=:0 ./target/debug/muse
+# To test an extracted bundle instead, launch its entry point:
+env GDK_BACKEND=x11 DISPLAY=:0 "$HOME/.cache/muse-appimage-extract/squashfs-root/AppRun"
 ```
 
 ```sh
@@ -237,7 +223,7 @@ CI runs this same build on every push to `main` (`.github/workflows/appimage.yml
 
 The build runs `test-account.sh` and locked workspace Rust tests before creating `dist/unofficial-muse-for-linux-x86_64.AppImage`. `MUSE_BUILD_SKIP_ACCOUNT_TESTS=1` skips only that account gate, for a host without the pinned bridge; the workspace tests still run.
 
-It bundles GTK/runtime support through linuxdeploy and **only our** `muse_account_bridge.py`, `muse_account_login.py`, `muse_account_host.py` and `muse_local_host.py` under `usr/share/unofficial-muse-for-linux/account/`. It also ships the shell window (`apps/muse-window`, built as its own project) as `usr/bin/muse-window` beside `usr/bin/muse`, the icon set at 16/32/48/64/128/256/512 in the hicolor tree, the desktop entry and the AppStream metadata. The window binary is installed *before* linuxdeploy's deploy, so that step deploys its GTK 3 / WebKitGTK 4.1 library closure into the same AppDir, and the WebKitGTK 4.1 helper tree rides in `usr/lib/webkit2gtk-4.1` with the same treatment as the 6.0 set — RUNPATH on the helpers and the injected bundle, the library's compiled-in helper path patched to the staging path the app links on launch — while `patch-webkit-path.py` refuses to package unless both generations were patched. `web_shell::clean_library_path` still strips the bundle's own library entries from the child's `LD_LIBRARY_PATH`, so the two generations never meet in one process. The shell window is the app's only window: if it cannot start, the app reports the failure and exits. It does not bundle the external community checkout, Meta-derived route/descriptors, Python environment, browser, or any credentials. The host must supply the selected Python environment and, for fresh sign-in, a compatible Chromium browser. Host session services, portals, accessibility, display server, and graphics stack are not bundled.
+It bundles GTK/runtime support through linuxdeploy and **only our** `muse_account_bridge.py`, `muse_account_login.py`, `muse_account_host.py` and `muse_local_host.py` under `usr/share/unofficial-muse-for-linux/account/`. It also ships the shell window (`apps/muse-window`, built as its own project) as `usr/bin/muse-window` beside `usr/bin/muse`, the icon set at 16/32/48/64/128/256/512 in the hicolor tree, the desktop entry and the AppStream metadata. The window binary is installed *before* linuxdeploy's deploy, so that step deploys its GTK 3 / WebKitGTK 4.1 library closure into the same AppDir. Both WebKit helper trees ride in `usr/lib/webkitgtk-6.0` and `usr/lib/webkit2gtk-4.1`, with `$ORIGIN` RUNPATHs on the helpers and their injected bundles; `patch-webkit-path.py` rewrites both engines' helper lookup to paths relative to the bundle's `usr/lib` and refuses to package unless both were relocated, and the build adds the `.muse-webkit-relative-v1` layout marker the app validates before launch. The bundled window runs from that `usr/lib` directory. The shell window is the app's only window: if it cannot start, the app reports the failure and exits. It does not bundle the external community checkout, Meta-derived route/descriptors, Python environment, browser, or any credentials. The host must supply the selected Python environment and, for fresh sign-in, a compatible Chromium browser. Host session services, portals, accessibility, display server, and graphics stack are not bundled.
 
 ## Building the AppImage on a workstation
 
@@ -249,7 +235,7 @@ MUSE_BUILD_SKIP_ACCOUNT_TESTS=1 ./scripts/build-appimage.sh
 # -> dist/unofficial-muse-for-linux-x86_64.AppImage
 ```
 
-Run it with `pkg-config` able to find the shell window's GTK 3 / WebKitGTK 4.1 development packages; the script bakes absolute library paths and fails loudly when either WebKit helper tree is missing. The icon set under `resources/icons/` and the window's own icons come from `scripts/render-icons.py`, which renders the app SVG through gdk-pixbuf (the app's own image stack) because this tree does not depend on rsvg-convert or ImageMagick: The developer build is a different artifact: `cargo run -p muse` uses `target/debug/muse` and `apps/muse-window/target/debug/muse-window`, and has a checkout, the `target` directories and the window's own dev path behind it. The packaged app finds `muse-window` beside its executable, so no `target` path is involved.
+Run it with `pkg-config` able to find the shell window's GTK 3 / WebKitGTK 4.1 development packages; the script fails loudly when either WebKit helper tree is missing. The icon set under `resources/icons/` and the window's own icons come from `scripts/render-icons.py`, which renders the app SVG through gdk-pixbuf (the app's own image stack) because this tree does not depend on rsvg-convert or ImageMagick: The developer build is a different artifact: `cargo run -p muse` uses `target/debug/muse` and `apps/muse-window/target/debug/muse-window`, and has a checkout, the `target` directories and the window's own dev path behind it. The packaged app finds `muse-window` beside its executable, so no `target` path is involved.
 
 On a host without FUSE the built image still runs (`APPIMAGE_EXTRACT_AND_RUN=1 ./dist/unofficial-muse-for-linux-x86_64.AppImage`).
 

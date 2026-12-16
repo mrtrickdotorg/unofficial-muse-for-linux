@@ -283,7 +283,9 @@ class Connection:
             # This attempt belongs to a dispatch the watchdog already
             # abandoned; whatever connection is held now is not its to use.
             raise self.bridge.BridgeFailure("bridge_failure")
-        with self.bridge.secure_config(self.config_dir) as config:
+        with self.bridge.secure_config(
+            self.config_dir, restore_missing=request["op"] == "connect"
+        ) as config:
             digest = cookie_digest(config.get("cookies_file"))
             if self.client is None or digest != self.digest:
                 self.close()

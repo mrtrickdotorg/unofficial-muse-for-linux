@@ -65,6 +65,7 @@ if [[ "${MUSE_BUILD_SKIP_ACCOUNT_TESTS:-}" == "1" ]]; then
 else
     ./scripts/test-account.sh
 fi
+python3 -B -m unittest discover -s scripts/tests -p test_webkit_packaging.py
 cargo test --workspace --locked
 cargo build --release --locked -p muse
 cargo build --release --locked -p muse-reminder-runner
@@ -80,18 +81,15 @@ install -m 755 "$ROOT/target/release/muse" "$APPDIR/usr/bin/muse"
 # and install the user service (scripts/install-reminder-service.sh); the
 # image itself cannot register a systemd unit.
 install -m 755 "$ROOT/target/release/muse-reminder-runner" "$APPDIR/usr/bin/muse-reminder-runner"
-# The shell window rides beside the app binary: the app looks for it
-# there first, and linuxdeploy deploys its GTK 3 / WebKitGTK 4.1
-# library closure alongside the app's own GTK 4 one.
+# The shell window rides beside the app binary. linuxdeploy deploys its
+# GTK 3 / WebKitGTK 4.1 closure; 6.0 ships for the existing helper probe.
 install -m 755 "$ROOT/apps/muse-window/target/release/muse-window" "$APPDIR/usr/bin/muse-window"
 
 # WebKit's helper processes are not part of the binary's library
 # closure, so linuxdeploy cannot find them on its own — copy the
 # directory into the AppDir explicitly, and fail the build rather
-# than ship frames that can never render. (How the engine finds
-# them at runtime is the staging story in patch-webkit-path.py:
-# its compiled-in path is absolute, so the bundle's library is
-# patched to a staging path the app symlinks on launch.)
+# than ship frames that can never render. patch-webkit-path.py makes
+# the bundled engine resolve its helpers relative to its own usr/lib.
 webkit_helpers=""
 for candidate in /usr/lib/*/webkitgtk-6.0; do
     if [[ -d "$candidate" ]]; then
@@ -108,9 +106,7 @@ cp -r "$webkit_helpers" "$APPDIR/usr/lib/"
 
 # The shell window's helpers are the same story for the other WebKit
 # generation: copy the directory in explicitly, and fail the build
-# rather than ship a window whose first page can never render. (Its
-# library is patched to the 4.1 staging path by the same
-# patch-webkit-path.py run, and the app links that path on launch.)
+# rather than ship a window whose first page can never render.
 webkit41_helpers=""
 for candidate in /usr/lib/*/webkit2gtk-4.1; do
     if [[ -d "$candidate" ]]; then
@@ -185,9 +181,8 @@ PY
     fi
 fi
 
-# WebKit launches its helper processes with a scrubbed
-# environment — LD_LIBRARY_PATH does not survive — so the helpers
-# must find the bundled libraries through their own RUNPATH:
+# Helpers must also load without the launcher's environment (the existing
+# load probe clears it), so give them their own RUNPATH:
 # $ORIGIN/.. from usr/lib/webkitgtk-6.0 (and ../.. for the
 # injected bundle). Without this the helpers die on launch with
 # "libwebkitgtk-6.0.so.4: cannot open shared object file" and the
@@ -215,6 +210,7 @@ for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
 done
 patchelf --set-rpath '$ORIGIN/../..' \
     "$APPDIR/usr/lib/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so"
+touch "$APPDIR/usr/lib/.muse-webkit-relative-v1"
 
 ARCH=x86_64 "$APPIMAGETOOL" "$APPDIR" "$ROOT/target/unofficial-muse-for-linux-x86_64.AppImage"
 

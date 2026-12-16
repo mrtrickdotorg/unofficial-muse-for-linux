@@ -436,7 +436,17 @@ def launch(root, feed, timeout, display, delay_ms, restart=False, appimage=None)
     process = subprocess.Popen([str(APP)], cwd=ROOT, env=env,
                                stdout=handle, stderr=subprocess.STDOUT,
                                start_new_session=True)
-    window = wait_window(env, timeout)
+    try:
+        window = wait_window(env, timeout)
+    except Failure:
+        # A launch that shows no window: the app's own log is the only evidence
+        # that says why, and a CI run cannot reach the runner's temp files.
+        handle.flush()
+        print("--- the app's own log (last 40 lines) ---")
+        for line in log.read_text(errors="replace").splitlines()[-40:]:
+            print(line)
+        print("--- end of the app's log ---")
+        raise
     return process, window, log, env
 
 

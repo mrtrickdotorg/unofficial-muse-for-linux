@@ -219,6 +219,26 @@ function Turn({
 
 // `pollMs` is a seam for the tests: a page under test should not have to
 // wait two seconds per look to prove that a growing reply reaches the DOM.
+
+/// One line of a meeting transcript (`chat.transcript`): the service's own
+/// cursor, the speaker, and the words when the line is speech.
+type MeetingLine = {
+  cursor: number;
+  kind: string;
+  speaker: string;
+  text?: string;
+  at_s?: number;
+};
+
+/// One conversation's transcript. `status` is the service's word; `none` means
+/// the service has no transcript for this conversation.
+type MeetingTranscript = {
+  ok: boolean;
+  status: string;
+  next_cursor: number;
+  lines: MeetingLine[];
+};
+
 export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
   const boot = window.__MUSE_BOOT__;
   const [data, setData] = useState<ChatSnapshot | null>(
@@ -707,11 +727,40 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
     return () => observer.disconnect();
   }, []);
   const turn: TurnMenu | undefined = data?.turn;
+  // The meeting transcript is read on purpose, one press at a time: most
+  // conversations have none, and this page does not ask on every open.
+  const [meeting, setMeeting] = useState<MeetingTranscript | null>(null);
+  const [meetingError, setMeetingError] = useState<string | null>(null);
+  const [meetingBusy, setMeetingBusy] = useState(false);
+
   const dictating = data?.composer?.dictating ?? false;
   const model = data?.model ?? { available: [], loaded: false };
 
   // The native probe reads this: how many transcript rows the page holds.
   (window as unknown as { __MUSE_ROWS__?: number }).__MUSE_ROWS__ = rows.length;
+
+
+  const openTranscript = async () => {
+    if (meeting) {
+      setMeeting(null);
+      setMeetingError(null);
+      return;
+    }
+    const chat_id = data?.thread;
+    if (!chat_id) {
+      setMeetingError("No conversation is open.");
+      return;
+    }
+    setMeetingBusy(true);
+    setMeetingError(null);
+    try {
+      setMeeting(await call<MeetingTranscript>("chat.transcript", 30_000, { chat_id }));
+    } catch (failure) {
+      setMeetingError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setMeetingBusy(false);
+    }
+  };
 
   return (
     <div
@@ -721,6 +770,15 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
     >
       <div className="top">
         <h1 className="title">{data?.title || "Chat"}</h1>
+        <button
+          className="chat-turn-pill"
+          type="button"
+          aria-expanded={meeting !== null}
+          onClick={() => void openTranscript()}
+          disabled={meetingBusy}
+        >
+          {meetingBusy ? "Reading…" : "Transcript"}
+        </button>
         {data?.unread ? (
           <span className="chat-unread" aria-label={`${data.unread} unread`}>
             {data.unread}
@@ -777,7 +835,35 @@ export function Chat({ pollMs = POLL_MS }: { pollMs?: number }) {
       {data?.error && <div className="banner">The last read failed: {data.error}</div>}
 
       <div className="chat-shell">
-        <div className="chat-transcript">
+        {(meeting || meetingError) && (
+        <section className="chat-meeting" aria-label="Meeting transcript">
+          {meetingError && <p className="note">Transcript: {meetingError}</p>}
+          {meeting && meeting.lines.length === 0 && (
+            <p className="note">This conversation has no meeting transcript.</p>
+          )}
+          {meeting && meeting.lines.length > 0 && (
+            <ol className="chat-meeting-lines">
+              {meeting.lines.map((line) => (
+                <li key={line.cursor}>
+                  {line.kind === "speech" ? (
+                    <>
+                      <strong>{line.speaker}</strong>
+                      {line.at_s != null ? ` (${Math.round(line.at_s)}s)` : ""}:{" "}
+                      {line.text}
+                    </>
+                  ) : (
+                    <em>
+                      {line.speaker} {line.kind}
+                    </em>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
+
+      <div className="chat-transcript">
           {/* A log, not a live region over the whole transcript: only turns
               that are added are announced, so a reply that grows under a
               reader is not re-read from the top on every delta. */}

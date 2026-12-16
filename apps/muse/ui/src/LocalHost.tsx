@@ -80,7 +80,9 @@ export function LocalHost() {
         )
       : false;
     const stopped = await write("stop", "localhost.stop", {});
-    if (stopped && data?.policy_on) await write("clear_policy", "localhost.clear_policy", {});
+    if (stopped && shouldClear) {
+      await write("clear_policy", "localhost.clear_policy", {});
+    }
   };
 
   const loadSnapshot = useCallback(async () => {

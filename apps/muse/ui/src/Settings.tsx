@@ -19,6 +19,7 @@ type Pane = { slug: string; label: string; command: string | null };
 const PANES: Pane[] = [
   { slug: "account", label: "Account", command: "settings.account" },
   { slug: "activity", label: "Activity", command: "settings.activity" },
+  { slug: "games", label: "Games", command: "games.host_status" },
   { slug: "general", label: "General", command: null },
   { slug: "identity", label: "Identity", command: "settings.identity" },
   { slug: "media", label: "Media", command: null },

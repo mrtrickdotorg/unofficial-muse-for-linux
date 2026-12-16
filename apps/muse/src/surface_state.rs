@@ -30,6 +30,7 @@ pub const PAGES: &[&str] = &[
     "ideas",
     "goals",
     "connections",
+    "shared_agents",
     "computer",
     "settings",
     "localhost",
@@ -58,6 +59,7 @@ pub fn title(name: &str) -> &str {
         "ideas" => "Ideas",
         "goals" => "Goals",
         "connections" => "Connections",
+        "shared_agents" => "Shared Agents",
         "settings" => "Settings",
         _ => name,
     }

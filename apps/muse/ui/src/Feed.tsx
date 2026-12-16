@@ -29,6 +29,25 @@ const WIDGET_URL_ATTRIBUTES = [
   "poster",
 ];
 
+function openFeedLink(
+  event: Pick<Event, "target" | "preventDefault">,
+  onOpen: (url: string) => void,
+) {
+  const anchor = event.target instanceof Element &&
+    event.target.closest("a[href], a[xlink\\:href]");
+  if (!anchor) return;
+  event.preventDefault();
+  const raw = anchor.getAttribute("href") ?? anchor.getAttribute("xlink:href");
+  let url: URL;
+  try {
+    // No base: relative addresses must not resolve against the shell.
+    url = new URL(raw ?? "");
+  } catch {
+    return;
+  }
+  if (url.protocol === "https:" || url.protocol === "http:") onOpen(url.href);
+}
+
 /// True when a URL value names a script-bearing scheme. Browsers ignore
 /// ASCII whitespace and controls inside a scheme (`java\tscript:` still
 /// runs), so the probe strips them everywhere before comparing; the
@@ -74,8 +93,8 @@ function sanitizeWidgetHtml(html: string): DocumentFragment {
 }
 
 /// One graphic's markup, in a shadow root: the service's own `<style>` stays
-/// inside the widget (no leak into this page), and link presses are
-/// cancelled so a card cannot navigate the window away. The markup is
+/// inside the widget (no leak into this page), and web links are handed to
+/// the app instead of navigating the shell. The markup is
 /// sanitized before it is inserted (see `sanitizeWidgetHtml`): a
 /// `<script>` element set through `innerHTML` would not run, but inline
 /// event handlers would — in this page's realm, where the command bridge
@@ -83,7 +102,7 @@ function sanitizeWidgetHtml(html: string): DocumentFragment {
 /// native frame keeps its promise with a caged WebKit view in another
 /// process; this page has no second process, so the markup itself is
 /// made inert instead.
-function WidgetGraphic({ html }: { html: string }) {
+function WidgetGraphic({ html, onOpen }: { html: string; onOpen: (url: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -92,15 +111,18 @@ function WidgetGraphic({ html }: { html: string }) {
     const root = node.shadowRoot ?? node.attachShadow({ mode: "open" });
     root.innerHTML = "";
     root.appendChild(sanitizeWidgetHtml(html));
-    const onClick = (event: Event) => {
-      const target = event.target as Element | null;
-      if (target && typeof target.closest === "function" && target.closest("a")) {
-        event.preventDefault();
-      }
+    // Listen inside the root, before the event target is retargeted to the host.
+    const onClick = (event: Event) => openFeedLink(event, onOpen);
+    const onAuxClick = (event: Event) => {
+      if (event instanceof MouseEvent && event.button === 1) openFeedLink(event, onOpen);
     };
     root.addEventListener("click", onClick);
-    return () => root.removeEventListener("click", onClick);
-  }, [html]);
+    root.addEventListener("auxclick", onAuxClick);
+    return () => {
+      root.removeEventListener("click", onClick);
+      root.removeEventListener("auxclick", onAuxClick);
+    };
+  }, [html, onOpen]);
 
   return <div className="feed-graphic" ref={host} />;
 }
@@ -146,9 +168,11 @@ function Hero({ url }: { url: string }) {
 function FeedCard({
   card,
   onRead,
+  onOpen,
 }: {
   card: Card;
   onRead: (unitId: string) => void;
+  onOpen: (url: string) => void;
 }) {
   return (
     <article className="feed-card">
@@ -163,11 +187,18 @@ function FeedCard({
       {/* The native body markup: escaped text with its links already
           resolved on the Rust side, the same string the GTK label shows. */}
       {card.body && (
-        <p className="feed-body" dangerouslySetInnerHTML={{ __html: card.body }} />
+        <p
+          className="feed-body"
+          onClick={(event) => openFeedLink(event, onOpen)}
+          onAuxClick={(event) => {
+            if (event.button === 1) openFeedLink(event, onOpen);
+          }}
+          dangerouslySetInnerHTML={{ __html: card.body }}
+        />
       )}
       {card.image_url && <Hero url={card.image_url} />}
       {card.live && card.widget_html ? (
-        <WidgetGraphic html={card.widget_html} />
+        <WidgetGraphic html={card.widget_html} onOpen={onOpen} />
       ) : (
         card.widget_text && <p className="feed-graphic-text">{card.widget_text}</p>
       )}
@@ -181,9 +212,7 @@ function FeedCard({
         </span>
       )}
       {card.why && <div className="feed-why">{card.why}</div>}
-      {/* Reading one unit is the only press the web slice offers. The
-          writes live on the native Feed page, which the app opens; this
-          window cannot reach the bridge's write ops. */}
+      {/* Reading one unit does not run the card action or mark it seen. */}
       {card.id && (
         <button
           type="button"
@@ -255,6 +284,14 @@ export function Feed() {
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  const openLink = useCallback((url: string) => {
+    setLinkError(null);
+    void call("feed.open_link", undefined, { url }).catch((failure) => {
+      setLinkError(failureText(failure));
+    });
+  }, []);
 
   // Opening the page costs nothing on the wire: the native side answers
   // from the cards it already painted.
@@ -398,6 +435,7 @@ export function Feed() {
       </div>
 
       {error && <div className="banner">Command failed: {error}</div>}
+      {linkError && <div className="banner" role="alert">{linkError}</div>}
       {data?.error && <div className="banner">The last read failed: {data.error}</div>}
 
       {loaded && data?.prompt && (
@@ -509,6 +547,7 @@ export function Feed() {
               key={card.id || `card-${index}`}
               card={card}
               onRead={(unitId) => void readUnit(unitId)}
+              onOpen={openLink}
             />
           ))}
         </div>

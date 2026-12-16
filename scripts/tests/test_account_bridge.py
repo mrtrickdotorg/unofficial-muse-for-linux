@@ -2380,6 +2380,238 @@ class BridgeTests(unittest.TestCase):
         # One read, and the account's identity never crosses the bridge.
         self.assertEqual(calls, [("peers.status", {"timeout": 20})])
 
+    def test_shared_agents_reads_capabilities_then_the_bounded_listing(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                if method == "shared_agents.capabilities":
+                    return {"supported": True, "version": 1,
+                            "features": ["shared_agents", 7],
+                            "http_routes": ["/shared-agents"], "extra": "dropped"}
+                return {"shared_agents": [
+                    {"shared_agent_id": "sa-1", "display_name": "Researcher",
+                     "description": "Reads papers",
+                     "presentation": {"avatar_source": "owner_identity",
+                                      "accent_color": "teal"},
+                     "state": "running", "chat_session_id": "chat-SECRET",
+                     "created_at_ms": 1700000000000, "extra": "dropped"},
+                    {"shared_agent_id": "sa-2", "display_name": "Planner",
+                     "state": "archived",
+                     "presentation": {"avatar_source": "none"}},
+                    {"display_name": "no id"},
+                    {"shared_agent_id": "sa-3"},
+                    "not a row",
+                ]}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(bridge.Adapter(Client(), {}).dispatch({"op": "shared_agents"}), {
+            "supported": True,
+            "version": 1,
+            "features": ["shared_agents"],
+            "agents": [
+                {"id": "sa-1", "name": "Researcher", "description": "Reads papers",
+                 "state": "running", "avatar": "owner_identity", "accent": "teal",
+                 "created_at_ms": 1700000000000},
+                {"id": "sa-2", "name": "Planner", "description": "",
+                 "state": "archived", "avatar": "none", "accent": "blue",
+                 "created_at_ms": 0},
+            ],
+        })
+        self.assertEqual(calls, [("shared_agents.capabilities", {"timeout": 20}),
+                                 ("shared_agents.list", {"timeout": 20})])
+
+    def test_shared_agents_absence_is_not_an_error_and_reads_no_listing(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Missing(Exception):
+            status = 404
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                raise Missing()
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(bridge.Adapter(Client(), {}).dispatch({"op": "shared_agents"}),
+                         {"supported": False, "version": 0,
+                          "features": [], "agents": []})
+        self.assertEqual(calls, [("shared_agents.capabilities", {"timeout": 20})])
+
+    def test_shared_agent_definition_projects_instructions_and_bounded_scope(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"shared_agent": {
+                    "shared_agent_id": "sa-1",
+                    "instructions": "Read papers and cite them." * 400,
+                    "scope_manifest_version": 1,
+                    "scope_items": [
+                        {"scope_item_id": "s1", "kind": "space", "mode": "snapshot",
+                         "resource_id": "r1", "display_name": "Research notes",
+                         "summary": "The folder",
+                         "content_markdown": "dropped", "metadata": {"x": 1}},
+                        {"scope_item_id": "s2", "kind": "goal", "mode": "snapshot",
+                         "resource_id": "r2", "display_name": "Quarter goal"},
+                        {"kind": "space", "display_name": "no id"},
+                        "not a row",
+                    ],
+                    "capability_descriptors": [{"a": 1}, {"b": 2}],
+                    "definition_revision": 3, "scope_revision": 4,
+                }}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        reply = bridge.Adapter(Client(), {}).dispatch(
+            {"op": "shared_agent_definition", "shared_agent_id": "sa-1"})
+        self.assertEqual(reply["shared_agent_id"], "sa-1")
+        self.assertEqual(len(reply["instructions"]), 4000)
+        self.assertEqual(reply["scope"], [
+            {"kind": "space", "mode": "snapshot", "name": "Research notes",
+             "summary": "The folder"},
+            {"kind": "goal", "mode": "snapshot", "name": "Quarter goal",
+             "summary": ""},
+        ])
+        self.assertEqual(reply["capability_count"], 2)
+        self.assertEqual(calls, [("shared_agents.definition",
+                                  {"body": {"shared_agent_id": "sa-1"},
+                                   "timeout": 20})])
+
+    def test_shared_agent_definition_refuses_a_path_in_the_id(self):
+        bridge = load_bridge()
+        for identifier in ("", "a/b", "../x", "x" * 65, 7, None):
+            with self.subTest(identifier=identifier):
+                with self.assertRaises(bridge.BridgeFailure) as caught:
+                    bridge.Adapter(FakeClient(), {}).dispatch(
+                        {"op": "shared_agent_definition", "shared_agent_id": identifier})
+                self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_meeting_transcript_projects_valid_lines_only(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {"status": "ready", "next_cursor": 42, "lines": [
+                    {"cursor": 1, "kind": "speech", "speaker": "Ada",
+                     "text": "Let's start.", "at_s": 12.5, "extra": "dropped"},
+                    {"cursor": 2, "kind": "joined", "speaker": "Grace"},
+                    {"cursor": 3, "kind": "speech", "speaker": "Ada", "text": "  "},
+                    {"cursor": "4", "kind": "left", "speaker": "Bob"},
+                    {"cursor": 5, "kind": "shout", "speaker": "Bob"},
+                    {"cursor": 6, "kind": "left"},
+                ]}
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "meeting_transcript", "chat_id": "chat-1"}),
+            {"status": "ready", "next_cursor": 42, "lines": [
+                {"cursor": 1, "kind": "speech", "speaker": "Ada",
+                 "text": "Let's start.", "at_s": 12.5},
+                {"cursor": 2, "kind": "joined", "speaker": "Grace"},
+            ]})
+        self.assertEqual(calls, [("meetings.transcript",
+                                  {"body": {"chat_id": "chat-1"}, "timeout": 20})])
+
+    def test_meeting_transcript_refuses_a_path_in_the_id(self):
+        bridge = load_bridge()
+        for chat_id in ("", "a/b", "../x", "x" * 129, 7, None):
+            with self.subTest(chat_id=chat_id):
+                with self.assertRaises(bridge.BridgeFailure) as caught:
+                    bridge.Adapter(FakeClient(), {}).dispatch(
+                        {"op": "meeting_transcript", "chat_id": chat_id})
+                self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_games_host_status_treats_absence_as_unavailable(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Missing(Exception):
+            status = 404
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                class Gateway:
+                    def call_json(self, method, **kwargs):
+                        raise Missing()
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "games_host_status"}),
+            {"state": "unavailable"})
+
+    def test_games_host_status_drops_the_host_token(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                class Gateway:
+                    def call_json(self, method, **kwargs):
+                        return {"state": "ready", "token": "HOST-SECRET"}
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch({"op": "games_host_status"}),
+            {"state": "ready"})
+
+    def test_shared_agent_shares_projects_states_and_drops_unknowns(self):
+        from contextlib import contextmanager
+        bridge = load_bridge()
+        calls = []
+        class Gateway:
+            def call_json(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {
+                    "shares": [
+                        {"share_id": "sh-1", "state": "active",
+                         "created_at_ms": 1700000000000,
+                         "updated_at_ms": 1700000001000, "extra": "dropped"},
+                        {"share_id": "sh-2", "state": "pending", "created_at_ms": 1},
+                        {"share_id": "sh-3", "state": "sold", "created_at_ms": 1},
+                        {"state": "active", "created_at_ms": 1},
+                    ],
+                    "definition_locked": True,
+                    "can_create_share": False,
+                    "has_more": False,
+                }
+        class Client(FakeClient):
+            @contextmanager
+            def _gateway(self, config):
+                yield Gateway()
+        self.assertEqual(
+            bridge.Adapter(Client(), {}).dispatch(
+                {"op": "shared_agent_shares", "shared_agent_id": "sa-1"}),
+            {"shared_agent_id": "sa-1", "definition_locked": True,
+             "can_create_share": False, "has_more": False,
+             "shares": [
+                 {"id": "sh-1", "state": "active", "created_at_ms": 1700000000000},
+                 {"id": "sh-2", "state": "pending", "created_at_ms": 1},
+             ]})
+        self.assertEqual(calls, [("shared_agents.shares.list",
+                                  {"body": {"shared_agent_id": "sa-1"},
+                                   "timeout": 20})])
+
+    def test_shared_agent_shares_refuses_a_path_in_the_id(self):
+        bridge = load_bridge()
+        for identifier in ("", "a/b", "x" * 65, None):
+            with self.subTest(identifier=identifier):
+                with self.assertRaises(bridge.BridgeFailure) as caught:
+                    bridge.Adapter(FakeClient(), {}).dispatch(
+                        {"op": "shared_agent_shares", "shared_agent_id": identifier})
+                self.assertEqual(caught.exception.code, "invalid_request")
+
     def test_space_share_fix_sends_one_path_only_post(self):
         from contextlib import contextmanager
         bridge = load_bridge()
@@ -5620,8 +5852,8 @@ class KeyringTests(unittest.TestCase):
     """
 
     JAR = (b"# Netscape HTTP Cookie File\n"
-           b"# unofficial-muse session\n"
-           b"muse.ai\tFALSE\t/\tTRUE\t1800000000\tthatch_sess\tSESSION-VALUE\n")
+           b"# Unofficial Muse for Linux isolated sign-in\n"
+           b"muse.ai\tFALSE\t/\tTRUE\t1800000000\thatch_sess\tSESSION-VALUE\n")
 
     class FakeKeyring:
         def __init__(self):
@@ -5730,29 +5962,115 @@ class KeyringTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
-    def test_connect_restores_and_mirrors_without_a_live_keyring(self):
-        # The connect hook must be a no-op degradation on seats without the
-        # Secret Service: no keyring, no jar, still the normal client path.
-        from contextlib import contextmanager
+    def test_connect_restores_missing_jar_before_client_creation(self):
+        import json
+        import tempfile
+        from unittest import mock
+        bridge = load_bridge()
+        for configured in (None, "relative", "absolute"):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as tmp:
+                directory = pathlib.Path(tmp)
+                jar = directory / "cookies.txt"
+                if configured:
+                    (directory / "private").mkdir(mode=0o700)
+                    jar = directory / "private" / "custom.jar"
+                    path = jar if configured == "absolute" else jar.relative_to(directory)
+                    (directory / "config.json").write_text(json.dumps({"cookies_file": str(path)}))
+
+                def factory(config):
+                    self.assertEqual(jar.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(jar.read_bytes(), self.JAR.replace(b"muse.ai", b"#HttpOnly_muse.ai"))
+                    self.assertEqual(pathlib.Path(config["cookies_file"]).read_bytes(), self.JAR)
+                    return FakeClient()
+
+                keyring = self.FakeKeyring()
+                backup = {"value": "SESSION-VALUE", "http_only": True, "expires": "1800000000"}
+                keyring.save(tmp, backup)
+                with mock.patch.object(bridge, "_keyring", return_value=keyring):
+                    with mock.patch.object(keyring, "save", wraps=keyring.save) as save:
+                        result = bridge.handle_request({"op": "connect", "config_dir": tmp}, factory)
+                self.assertTrue(result["ok"], result)
+                save.assert_called_once_with(tmp, backup)
+                self.assertEqual(result["data"]["identity_name"], "Test User")
+                if configured:
+                    self.assertFalse((directory / "cookies.txt").exists())
+
+    def test_missing_jar_remains_auth_required_without_backup_or_on_non_connect(self):
+        import tempfile
+        from unittest import mock
+        bridge = load_bridge()
+        for op, backend in (("connect", None), ("connect", self.FakeKeyring()),
+                            ("identity", self.FakeKeyring())):
+            with self.subTest(op=op, backend=backend), tempfile.TemporaryDirectory() as tmp:
+                factory = mock.Mock()
+                with mock.patch.object(bridge, "_keyring", return_value=backend) as lookup:
+                    result = bridge.handle_request({"op": op, "config_dir": tmp}, factory)
+                self.assertEqual(result, {"ok": False, "error": {
+                    "code": "auth_required", "uncertain": False}})
+                factory.assert_not_called()
+                if op != "connect":
+                    lookup.assert_not_called()
+                self.assertEqual(list(pathlib.Path(tmp).iterdir()), [])
+
+    def test_connect_refuses_unsafe_jar_or_destination_before_keyring_lookup(self):
+        import json
+        import tempfile
+        from unittest import mock
+        bridge = load_bridge()
+        for case in ("dangling_symlink", "public_parent", "missing_parent"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                directory = pathlib.Path(tmp)
+                jar = directory / "cookies.txt"
+                expected = "insecure_config"
+                if case == "dangling_symlink":
+                    jar.symlink_to(directory / "missing")
+                else:
+                    jar = directory / "nested" / "cookie.jar"
+                    if case == "public_parent":
+                        jar.parent.mkdir(mode=0o755)
+                        jar.parent.chmod(0o755)
+                    else:
+                        expected = "auth_required"
+                    (directory / "config.json").write_text(json.dumps({"cookies_file": str(jar)}))
+                factory = mock.Mock()
+                with mock.patch.object(bridge, "_keyring") as lookup:
+                    result = bridge.handle_request({"op": "connect", "config_dir": tmp}, factory)
+                self.assertEqual(result["error"]["code"], expected)
+                self.assertFalse(jar.exists())
+                lookup.assert_not_called()
+                factory.assert_not_called()
+
+    def test_connect_does_not_write_a_malformed_keyring_backup(self):
+        import tempfile
+        from unittest import mock
+        bridge = load_bridge()
+        with tempfile.TemporaryDirectory() as tmp:
+            keyring = self.FakeKeyring()
+            keyring.save(tmp, {"value": "INVALID\nROW", "expires": "0", "http_only": False})
+            factory = mock.Mock()
+            with mock.patch.object(bridge, "_keyring", return_value=keyring):
+                result = bridge.handle_request({"op": "connect", "config_dir": tmp}, factory)
+            self.assertEqual(result["error"]["code"], "auth_required")
+            self.assertEqual(list(pathlib.Path(tmp).iterdir()), [])
+            factory.assert_not_called()
+
+    def test_restore_does_not_replace_a_jar_created_during_keyring_lookup(self):
         import tempfile
         bridge = load_bridge()
-        tmp = tempfile.TemporaryDirectory()
-        try:
-            class Client(FakeClient):
-                @contextmanager
-                def _gateway(self, config):
-                    class G:
-                        vm_id = "vm-1"
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = pathlib.Path(tmp) / "cookies.txt"
+            existing = self.JAR
 
-                        def call_json(self, method, body=None, timeout=None, **kwargs):
-                            return {"ok": True, "name": "Test User"}
-                    yield G()
+            class RacingKeyring:
+                def load(self, config_dir):
+                    jar.write_bytes(existing)
+                    jar.chmod(0o600)
+                    return {"value": "OTHER-SESSION", "http_only": False, "expires": "0"}
 
-            result = bridge.Adapter(Client(), {}).dispatch(
-                {"op": "connect", "config_dir": tmp.name})
-            self.assertEqual(result["identity_name"], "Test User")
-        finally:
-            tmp.cleanup()
+            self.assertEqual(bridge.keyring_restore_session(tmp, backend=RacingKeyring()),
+                             "unchanged")
+            self.assertEqual(jar.read_bytes(), existing)
+            self.assertEqual(list(jar.parent.iterdir()), [jar])
 
 
 class StreamProbeTests(unittest.TestCase):
@@ -6261,3 +6579,39 @@ class AttachProbeBinaryTests(unittest.TestCase):
                     {"op": "link_preview", "url": ""}):
             with self.assertRaises(bridge.BridgeFailure):
                 bridge.validate_request(dict(bad))
+
+
+class GatewayStatusDetailTests(unittest.TestCase):
+    """A failed gateway call says which status failed.
+
+    Without it, "the gateway request failed" reads the same whether the route
+    is unknown to a stale pin or the service refused -- which hid exactly that
+    for hours. The detail is a number this bridge authored.
+    """
+
+    def test_the_clients_gateway_status_rides_into_the_detail(self):
+        bridge = load_bridge()
+
+        class FakeGatewayError(Exception):
+            status = 404
+
+        failure = bridge.classify_exception(FakeGatewayError())
+        self.assertEqual(failure.code, "bridge_failure")
+        self.assertEqual(failure.detail, "HTTP 404")
+
+    def test_a_non_numeric_status_is_not_carried(self):
+        bridge = load_bridge()
+
+        class Weird(Exception):
+            status = "nope"
+
+        failure = bridge.classify_exception(Weird())
+        self.assertIsNone(failure.detail)
+
+    def test_a_refused_body_reports_its_status(self):
+        bridge = load_bridge()
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.checked({"ok": False, "error": {"code": "gateway_error", "status": 409}},
+                           dict)
+        self.assertEqual(caught.exception.code, "bridge_failure")
+        self.assertEqual(caught.exception.detail, "HTTP 409")

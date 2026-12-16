@@ -100,6 +100,8 @@ struct State {
     /// by the grant's own root path: grant ids are minted per session, and
     /// the choice is about the folder, not about one session's grant.
     policies: HashSet<PathBuf>,
+    /// Invalidates policy-authorized writes staged before a revocation.
+    policy_epoch: u64,
     nonce: String,
     epoch: u64,
     next: u64,
@@ -525,7 +527,8 @@ impl ToolBroker {
     }
     /// Turn a mutation into an approval request. Nothing is written here: an
     /// edit computes the exact resulting bytes, a rename and a Trash move only
-    /// prove their preconditions, and every one of them waits for a person.
+    /// prove their preconditions and wait for a person unless all affected
+    /// roots have saved write permission.
     fn propose(
         &self,
         invocation: Invocation,
@@ -637,8 +640,12 @@ impl ToolBroker {
         if state.pending.len() >= 128 {
             return Decision::Reply(fail(&id, "capacity"));
         }
-        let policy_allowed =
-            WRITE_COMMANDS.contains(&operation) && state.policies.contains(&root_path);
+        let policy_epoch = (WRITE_COMMANDS.contains(&operation)
+            && state.policies.contains(&root_path)
+            && target_grant
+                .as_ref()
+                .is_none_or(|(_, path, _)| state.policies.contains(path)))
+        .then_some(state.policy_epoch);
         let request = ApprovalRequest {
             approval_id,
             invocation_id: id.clone(),
@@ -661,12 +668,12 @@ impl ToolBroker {
             deadline,
             epoch,
         };
-        if policy_allowed {
-            // The folder's writes are already allowed, so this mutation runs
+        if let Some(policy_epoch) = policy_epoch {
+            // All affected folders allow writes, so this mutation runs
             // now. The output says why, so the Activity log can distinguish a
             // saved policy from a card the person pressed.
             drop(state);
-            let mut reply = self.execute(pending);
+            let mut reply = self.execute(pending, Some(policy_epoch));
             if reply.ok {
                 if let Value::Object(fields) = &mut reply.output {
                     fields.insert("allowed_by".into(), json!("policy"));
@@ -684,15 +691,23 @@ impl ToolBroker {
         }
     }
     /// Remember, or forget, that this folder's writes were explicitly
-    /// allowed without a card. It applies to mutations proposed after the
-    /// call; a card already on screen keeps its own decision, and Stop still
-    /// revokes every pending one.
+    /// allowed without a card. Removing permission invalidates in-flight
+    /// automatic writes; a card already on screen keeps its own decision.
     pub fn set_folder_policy(&self, root: &Path, allow: bool) {
         let mut state = self.state.lock().unwrap();
         if allow {
             state.policies.insert(root.to_path_buf());
-        } else {
-            state.policies.remove(root);
+        } else if state.policies.remove(root) {
+            state.policy_epoch += 1;
+        }
+    }
+    /// Revoke automatic writes for all roots at once, without revoking grants
+    /// or pending manual approvals. Cloned brokers share this state.
+    pub fn clear_folder_policies(&self) {
+        let mut state = self.state.lock().unwrap();
+        if !state.policies.is_empty() {
+            state.policies.clear();
+            state.policy_epoch += 1;
         }
     }
     pub fn folder_policy(&self, root: &Path) -> bool {
@@ -748,9 +763,9 @@ impl ToolBroker {
             Some(p) => p,
             None => return fail("", "stale_approval"),
         };
-        self.execute(pending)
+        self.execute(pending, None)
     }
-    fn execute(&self, pending: Pending) -> ToolReply {
+    fn execute(&self, pending: Pending, policy_epoch: Option<u64>) -> ToolReply {
         let id = pending.request.invocation_id.clone();
         if Instant::now() >= pending.deadline {
             return fail(&id, "expired");
@@ -771,7 +786,9 @@ impl ToolBroker {
         #[cfg(test)]
         self.test_pause();
         let state = self.state.lock().unwrap();
-        if state.epoch != pending.epoch {
+        if state.epoch != pending.epoch
+            || policy_epoch.is_some_and(|epoch| epoch != state.policy_epoch)
+        {
             return fail(&id, "revoked");
         }
         if Instant::now() >= pending.deadline {
@@ -1660,10 +1677,84 @@ mod tests {
         assert!(matches!(broker.invoke(elsewhere), Decision::Approval(_)));
     }
 
+    #[test]
+    fn cross_folder_move_needs_both_policies_to_skip_review() {
+        for (source_allowed, destination_allowed) in [(false, true), (true, false), (true, true)] {
+            let source = tempfile::tempdir().unwrap();
+            let destination = tempfile::tempdir().unwrap();
+            let source_file = source.path().join("note.txt");
+            let destination_file = destination.path().join("note.txt");
+            std::fs::write(&source_file, "note").unwrap();
+            let broker = ToolBroker::new();
+            let source = broker.grant(source.path()).unwrap();
+            let destination = broker.grant(destination.path()).unwrap();
+            broker.set_folder_policy(&source.root, source_allowed);
+            broker.set_folder_policy(&destination.root, destination_allowed);
+            let decision = broker.invoke(Invocation {
+                id: "move-note".into(),
+                command: "files.rename".into(),
+                params: json!({
+                    "grant_id": source.id,
+                    "path": "note.txt",
+                    "new_path": "note.txt",
+                    "target_grant_id": destination.id,
+                }),
+                timeout_ms: 5000,
+            });
+            if source_allowed && destination_allowed {
+                let Decision::Reply(reply) = decision else {
+                    panic!("both folders permit automatic writes");
+                };
+                assert!(reply.ok, "{reply:?}");
+                assert_eq!(reply.output["allowed_by"], "policy");
+                assert!(!source_file.exists());
+                assert_eq!(std::fs::read_to_string(&destination_file).unwrap(), "note");
+            } else {
+                assert!(matches!(decision, Decision::Approval(_)));
+                assert!(source_file.is_file());
+                assert!(!destination_file.exists());
+            }
+        }
+    }
+
     fn pause(b: &ToolBroker) -> Arc<(std::sync::Barrier, std::sync::Barrier)> {
         let hook = Arc::new((std::sync::Barrier::new(2), std::sync::Barrier::new(2)));
         *b.pause.lock().unwrap() = Some(hook.clone());
         hook
+    }
+    #[test]
+    fn revoking_policy_cancels_automatic_commit_but_preserves_manual_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("note.txt"), "note").unwrap();
+        let broker = ToolBroker::new();
+        let grant = broker.grant(dir.path()).unwrap();
+        let rename = |id: &str, target: &str| Invocation {
+            id: id.into(),
+            command: "files.rename".into(),
+            params: json!({"grant_id": grant.id, "path": "note.txt", "new_path": target}),
+            timeout_ms: 5000,
+        };
+        let Decision::Approval(manual) = broker.invoke(rename("manual", "reviewed.txt")) else {
+            panic!("expected an approval card without policy");
+        };
+        broker.set_folder_policy(&grant.root, true);
+        let hook = pause(&broker);
+        let worker = broker.clone();
+        let invocation = rename("auto", "automatic.txt");
+        let task = std::thread::spawn(move || worker.invoke(invocation));
+        hook.0.wait();
+        broker.clear_folder_policies();
+        broker.set_folder_policy(&grant.root, true);
+        hook.1.wait();
+
+        let Decision::Reply(reply) = task.join().unwrap() else {
+            panic!("expected a revoked reply");
+        };
+        assert_eq!(reply.error.as_deref(), Some("revoked"));
+        assert!(!dir.path().join("automatic.txt").exists());
+        let reply = broker.approve(&manual.approval_id);
+        assert!(reply.ok, "{reply:?}");
+        assert!(dir.path().join("reviewed.txt").is_file());
     }
     #[test]
     fn revocation_discards_in_flight_read_results() {

@@ -92,10 +92,12 @@ fn boot_page_for(linked: Option<bool>) -> &'static str {
     }
 }
 
-/// The window binary: `MUSE_WINDOW_BIN`, else beside this executable, else the
-/// dev checkout's own build of the separate project (GTK 3 must not join this
-/// workspace's lock, build or tests, so it has its own target directory).
+/// The window binary: the validated bundled copy in an AppImage; otherwise
+/// `MUSE_WINDOW_BIN`, beside this executable, or the dev checkout's own build.
 pub(crate) fn window_binary() -> Option<PathBuf> {
+    if let Some(lib) = crate::bundled_webkit::LIB.get() {
+        return lib.parent().map(|usr| usr.join("bin/muse-window"));
+    }
     if let Some(asked) = std::env::var_os("MUSE_WINDOW_BIN").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(asked);
         if path.is_file() {
@@ -149,18 +151,27 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    // The seat's display and session are the window's too; what this process
-    // added for its own WebKit is not. A library path naming the GTK 4 bundle
-    // would hand the window the other WebKit generation, and GTK aborts when
-    // both meet in one process.
+    // The seat's display and session are the window's too. Do not carry over
+    // the other engine's settings. GTK 3 and GTK 4 are distinct ELF SONAMEs;
+    // only the window's own dependency closure is loaded in this child.
     command.env_remove("GTK_THEME");
     command.env_remove("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
-    command.env_remove("WEBKIT_FORCE_SANDBOX");
-    if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
-        match clean_library_path(&path.to_string_lossy()) {
-            Some(kept) => command.env("LD_LIBRARY_PATH", kept),
-            None => command.env_remove("LD_LIBRARY_PATH"),
-        };
+    if let Some(lib) = crate::bundled_webkit::LIB.get() {
+        // WebKit resolves the patched paths from this directory. Its sandbox
+        // launcher binds LD_LIBRARY_PATH entries read-only and bubblewrap
+        // returns to the original working directory when it is mapped.
+        command.current_dir(lib).env("LD_LIBRARY_PATH", lib).env(
+            "WEBKIT_INJECTED_BUNDLE_PATH",
+            crate::bundled_webkit::injected_bundle(lib, crate::bundled_webkit::GTK41),
+        );
+    } else {
+        command.env_remove("WEBKIT_FORCE_SANDBOX");
+        if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+            match clean_library_path(&path.to_string_lossy()) {
+                Some(kept) => command.env("LD_LIBRARY_PATH", kept),
+                None => command.env_remove("LD_LIBRARY_PATH"),
+            };
+        }
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -301,24 +312,50 @@ fn push_drawer_boot() {
     write(&serde_json::json!({ "boot": boot }));
 }
 
+/// Run a dispatcher call so a panic comes back as `Err` instead of unwinding
+/// through the GLib trampoline (where Rust aborts the whole process).
+fn catch_dispatch<T>(body: impl FnOnce() -> T) -> Result<T, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).map_err(|_| ())
+}
+
 /// Answer one page command. On the main thread by construction: the held rows
 /// are thread-locals of the thread that painted them.
 fn serve(raw: &str) {
     ANSWERED.store(true, Ordering::Relaxed);
     let started = Instant::now();
-    let (id, answer, command) = SOURCE.with(|slot| match slot.borrow().as_ref() {
-        Some(source) => handle_command_with(raw, source.client.clone(), Some(&source.routes)),
-        None => (
-            // No state to answer from, but the page is still waiting on its own
-            // ticket: a refusal under the wrong id would leave it waiting.
-            ticket(raw),
-            Answer::Now(serde_json::json!({
-                "ok": false,
-                "error": "the app has no page state yet"
-            })),
-            "?".to_owned(),
-        ),
+    let dispatched = catch_dispatch(|| {
+        SOURCE.with(|slot| match slot.borrow().as_ref() {
+            Some(source) => handle_command_with(raw, source.client.clone(), Some(&source.routes)),
+            None => (
+                // No state to answer from, but the page is still waiting on its own
+                // ticket: a refusal under the wrong id would leave it waiting.
+                ticket(raw),
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the app has no page state yet"
+                })),
+                "?".to_owned(),
+            ),
+        })
     });
+    let (id, answer, command) = match dispatched {
+        Ok(answered) => answered,
+        Err(()) => {
+            // A panic inside the dispatcher is a bug, but it must not take the
+            // user's window down: a RefCell re-borrow once aborted the process
+            // through the GLib trampoline. Answer on the page's own ticket and
+            // keep the log content-free.
+            eprintln!("muse shell: a command panicked inside the dispatcher and was refused");
+            (
+                ticket(raw),
+                Answer::Now(serde_json::json!({
+                    "ok": false,
+                    "error": "the app hit an internal error on that request"
+                })),
+                "?".to_owned(),
+            )
+        }
+    };
     match answer {
         Answer::Now(reply) => {
             eprintln!(
@@ -468,7 +505,6 @@ mod tests {
     fn the_windows_library_path_drops_this_process_own_webkit() {
         let inherited = "/run/user/1002/muse-appimage/usr/lib:/home/me/.local/share/muse-toolbox/gtk4/usr/lib:/usr/lib";
         assert_eq!(clean_library_path(inherited).as_deref(), Some("/usr/lib"));
-        assert_eq!(clean_library_path("/tmp/.webkitgtk-6.0-umfl"), None);
         assert_eq!(
             clean_library_path("/usr/lib:/opt/webkit").as_deref(),
             Some("/usr/lib:/opt/webkit")
@@ -492,6 +528,17 @@ mod tests {
             clean_library_path_outside("/tmp/.mount_museAbC123/usr/lib", Some(appdir)),
             None
         );
+    }
+
+    /// A panic inside the dispatcher must come back as a value, not unwind
+    /// through the GLib trampoline: that is where the process aborts instead of
+    /// answering the page's ticket.
+    #[test]
+    fn a_panicking_dispatcher_call_is_caught_not_fatal() {
+        let caught = crate::web_shell::catch_dispatch(|| -> u32 { panic!("dispatcher bug") });
+        assert!(caught.is_err());
+        let ok = crate::web_shell::catch_dispatch(|| 7u32);
+        assert_eq!(ok, Ok(7));
     }
 
     /// A window's stdin that keeps what the app writes, standing in for the

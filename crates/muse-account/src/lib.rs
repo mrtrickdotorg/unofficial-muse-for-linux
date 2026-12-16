@@ -1195,6 +1195,140 @@ pub struct PeersStatus {
     pub invite_decline: bool,
 }
 
+/// The account's Shared Agents catalog (`shared_agents.capabilities` then
+/// `shared_agents.list`). `supported` false means the service has no Shared
+/// Agents surface for this account, which the page prints in words rather
+/// than as an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgents {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<SharedAgent>,
+}
+
+/// One shared agent (`shared_agents.list`). The service's chat session id and
+/// revision counters never cross the bridge, so they are not carried here:
+/// this client reads the catalog and creates nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgent {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub accent: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+/// One item in a shared agent's scope (`shared_agents.definition`): what kind
+/// of thing it is, whether the agent gets a snapshot or live access, and the
+/// name the definition gives it. `resource_id` stays on the service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentScopeItem {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// One share of a shared agent (`shared_agents.shares.list`): the service's
+/// own handle, its state word, and when it was created.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentShare {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+/// One shared agent's shares, read-only. `definition_locked` is the service
+/// saying the definition cannot change while shares exist; `has_more` says
+/// the listing was cut at the bridge's cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentShares {
+    #[serde(default)]
+    pub shared_agent_id: String,
+    #[serde(default)]
+    pub definition_locked: bool,
+    #[serde(default)]
+    pub can_create_share: Option<bool>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub shares: Vec<SharedAgentShare>,
+}
+
+/// One shared agent's definition: its durable instructions and the exact scope
+/// it can reach. Read-only here; the create, edit and share writes stay on
+/// the service until this client can show the scope a share would grant.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAgentDefinition {
+    #[serde(default)]
+    pub shared_agent_id: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub scope: Vec<SharedAgentScopeItem>,
+    #[serde(default)]
+    pub capability_count: i64,
+}
+
+/// One line of a meeting transcript (`meetings.transcript`). `text` is the
+/// speech itself; `at_s` is the recording offset when the service sent one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingLine {
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub speaker: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at_s: Option<f64>,
+}
+
+/// One conversation's meeting transcript, as the service returned it: lines
+/// (bounded by the bridge), the cursor the next read would use, and the
+/// service's own status word.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingTranscript {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub next_cursor: i64,
+    #[serde(default)]
+    pub lines: Vec<MeetingLine>,
+}
+
+/// The games host's availability (`muse_games.host_status`). No host token
+/// crosses the bridge: `ready` means the service has one, not that this client
+/// can use it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamesHostStatus {
+    #[serde(default)]
+    pub state: String,
+}
+
 /// What the service said about a space share repair it took.
 ///
 /// Acceptance only: the sentence or the refusal is the answer, and the
@@ -2156,6 +2290,73 @@ impl AccountClient {
     /// route answers 503, so the catalog is what a page can paint.
     pub fn peers_status(&self) -> Result<PeersStatus, AccountError> {
         self.request(serde_json::json!({ "op": "peers_status" }), true)
+    }
+
+    /// Read the Shared Agents catalog, once: the capability answer then the
+    /// bounded listing, both path-only GETs. Nothing is created, edited or
+    /// shared; a service without the surface answers `supported: false`.
+    pub fn shared_agents(&self) -> Result<SharedAgents, AccountError> {
+        self.request(serde_json::json!({ "op": "shared_agents" }), true)
+    }
+
+    /// Read one shared agent's definition, once: its instructions and the
+    /// exact scope it can reach. The id must be the listing row's own, and it
+    /// is validated here before it can name a path.
+    pub fn shared_agent_definition(&self, id: &str) -> Result<SharedAgentDefinition, AccountError> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+            })
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "shared_agent_definition", "shared_agent_id": id}),
+            true,
+        )
+    }
+
+    /// Read one conversation's meeting transcript, once. The id must be a
+    /// conversation the listing named; it is validated here before it names a
+    /// path.
+    pub fn meeting_transcript(&self, chat_id: &str) -> Result<MeetingTranscript, AccountError> {
+        if chat_id.is_empty()
+            || chat_id.len() > 128
+            || !chat_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "meeting_transcript", "chat_id": chat_id}),
+            true,
+        )
+    }
+
+    /// Read the games host's availability, once (path-only GET). A service
+    /// without the route answers `unavailable`, never an error.
+    pub fn games_host_status(&self) -> Result<GamesHostStatus, AccountError> {
+        self.request(serde_json::json!({ "op": "games_host_status" }), true)
+    }
+
+    /// Read one shared agent's shares, once. Read-only: creating and revoking
+    /// shares stay on the service until this client can show the scope a
+    /// share would grant.
+    pub fn shared_agent_shares(&self, id: &str) -> Result<SharedAgentShares, AccountError> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(AccountError::new(ErrorCode::InvalidRequest, false));
+        }
+        self.request(
+            serde_json::json!({"op": "shared_agent_shares", "shared_agent_id": id}),
+            true,
+        )
     }
 
     /// Read the product-improvement preference, once (path-only GET).
