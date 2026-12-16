@@ -127,7 +127,7 @@ class FakeBridge:
 
 
 class HostTests(unittest.TestCase):
-    def host(self):
+    def host(self, warm_reads=False):
         tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or pathlib.Path.home())
         self.addCleanup(tmp.cleanup)
         root = pathlib.Path(tmp.name)
@@ -135,7 +135,7 @@ class HostTests(unittest.TestCase):
         jar.write_bytes(b"first")
         fake = FakeBridge([{"message_id": "m1", "seq": 1, "role": "user", "text": "hi"}], str(jar))
         module = load("account_host_under_test", "muse_account_host.py")
-        host = module.Host(str(root), bridge=fake)
+        host = module.Host(str(root), bridge=fake, warm_reads=warm_reads)
         self.addCleanup(host.close)
         return module, host, fake, jar, root
 
@@ -409,6 +409,80 @@ class HostTests(unittest.TestCase):
         client.close()
         stop.set()
         thread.join(10)
+
+    def test_independent_page_reads_run_together_on_the_read_pool(self):
+        # The signed-in shell asks for connectors, connections, shared agents,
+        # games and activity at once. Each held connection has one frame
+        # consumer, so these must land on distinct held connections to overlap
+        # instead of serialising behind one another on control.
+        module, host, fake, _jar, root = self.host()
+        active = 0
+        peak = 0
+        enough = threading.Event()
+        lock = threading.Lock()
+
+        class BarrierAdapter:
+            def __init__(self, client, config):
+                pass
+
+            def dispatch(self, request):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                    if active == 5:
+                        enough.set()
+                enough.wait(5)
+                with lock:
+                    active -= 1
+                return {"ok": True}
+
+        fake.Adapter = BarrierAdapter
+        ops = ["connectors", "peers_status", "shared_agents",
+               "games_host_status", "activity_log"]
+        replies = {}
+
+        def run(op):
+            replies[op] = host.handle_line(json.dumps({"op": op}).encode())
+
+        threads = [threading.Thread(target=run, args=(op,)) for op in ops]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(enough.wait(5), "independent reads never overlapped")
+        for thread in threads:
+            thread.join(5)
+        for op in ops:
+            self.assertTrue(replies[op]["ok"], replies[op])
+        self.assertEqual(peak, 5)
+        self.assertIs(host.connection("activity_log"), host.control)
+        self.assertIsNot(host.connection("connectors"), host.control)
+        self.assertIsNot(host.connection("connectors"), host.background)
+        log = (root / "op-timing.log").read_text()
+        read_connections = set()
+        for line in log.splitlines():
+            if "host op=" in line and " conn=read" in line:
+                read_connections.add(line.split(" conn=")[1].split()[0])
+        self.assertEqual(len(read_connections), module.READ_POOL_SIZE)
+        self.assertIn("host op=activity_log conn=control", log)
+
+    def test_host_can_warm_the_read_pool_before_the_first_read(self):
+        module, host, fake, _jar, _root = self.host(warm_reads=True)
+        deadline = time.monotonic() + 5
+        while fake.clients < module.READ_POOL_SIZE and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(fake.clients, module.READ_POOL_SIZE)
+
+        class OkAdapter:
+            def __init__(self, client, config):
+                pass
+
+            def dispatch(self, request):
+                return {"ok": True}
+
+        fake.Adapter = OkAdapter
+        reply = host.handle_line(b'{"op":"connectors"}')
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(fake.clients, module.READ_POOL_SIZE)
 
     def test_a_user_request_jumps_a_queued_background_poll(self):
         # The Nov 12 click-latency shape: an activity poll holds the

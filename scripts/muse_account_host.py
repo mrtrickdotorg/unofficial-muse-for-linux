@@ -42,6 +42,31 @@ STREAM_OPS = frozenset({"subscribe", "stream_probe"})
 # send, and the session check a send preflights with. These jump the queued
 # panel fills (tasks, policy, approvals, model) instead of waiting behind them.
 REALTIME_OPS = frozenset({"history", "send", "identity", "connect"})
+# Independent, read-only panel fills. A page opening beside the chat (or the
+# shell probe's signed-in pass) asks for these at the same time, and none of
+# them changes account state. Each held gateway connection still consumes one
+# frame consumer, so spreading these across a small pool of dedicated
+# connections is what lets the fills run together instead of queueing on
+# control behind one another.
+INDEPENDENT_READ_OPS = frozenset({
+    "approval_history", "approvals", "artifacts",
+    "billing", "channels_status", "chat_themes", "chat_unread",
+    "connector_detail", "connectors", "connectors_get", "connectors_list",
+    "credentials_catalog", "credentials_list", "feed", "feed_search",
+    "feed_unit", "games_host_status", "goal_get", "goals", "goals_tracking",
+    "grants", "idea_detail", "ideas", "invite_badge", "meeting_transcript",
+    "memory_get", "memory_search", "model_get", "onboarding_identity",
+    "onboarding_questions", "onboarding_state", "onboarding_tasks",
+    "onboarding_variants", "peers_status", "permissions", "policy_settings",
+    "product_improvements", "scoped_permissions", "search",
+    "shared_agent_definition", "shared_agent_shares", "shared_agents",
+    "space_share_status", "system_read", "tasks", "voices",
+})
+# One connection per independent read that a single first-paint pass fires at
+# once (connectors, connections, shared agents, games, plus the held snapshot
+# or activity read). Four extra connections cover the parallel panel fills;
+# activity_log keeps the control connection so all five can run at once.
+READ_POOL_SIZE = 4
 
 
 def lane_for(op):
@@ -188,6 +213,12 @@ class PriorityGate:
             self._held = False
             self._condition.notify_all()
 
+    def load(self):
+        """How many requests are using or queued for this connection."""
+        with self._condition:
+            return (int(self._held) + self.realtime_waiting
+                    + self.user_waiting + self.background_waiting)
+
 
 class Connection:
     """One held gateway connection; exactly one request uses it at a time.
@@ -216,6 +247,25 @@ class Connection:
                 stack.close()
             except Exception:
                 pass
+
+    def warm(self):
+        """Open this connection before the first independent read asks for it.
+
+        Called on a background thread when the host starts, in the background
+        lane so a real request waiting on the gate goes first. A missing or
+        unreadable cookie jar is left for the request to report as before.
+        """
+        self.gate.acquire("background")
+        try:
+            with self.bridge.secure_config(self.config_dir) as config:
+                digest = cookie_digest(config.get("cookies_file"))
+                if self.client is None or digest != self.digest:
+                    self.close()
+                    self._open(config, digest)
+        except Exception:
+            self.close()
+        finally:
+            self.gate.release()
 
     def dispatch(self, request):
         self.gate.acquire(lane_for(request.get("op")))
@@ -302,14 +352,25 @@ class Connection:
 
 
 class Host:
-    def __init__(self, config_dir, bridge=None):
+    def __init__(self, config_dir, bridge=None, warm_reads=False):
         self.bridge = bridge or bridge_module()
         self.config_dir = config_dir
         self.background = Connection(self.bridge, config_dir)
         self.control = Connection(self.bridge, config_dir)
         self.waiting = Connection(self.bridge, config_dir)
         self.stream = Connection(self.bridge, config_dir)
+        self.reads = tuple(
+            Connection(self.bridge, config_dir) for _ in range(READ_POOL_SIZE)
+        )
+        self._reads_lock = threading.Lock()
+        self._reads_turn = 0
         self.touched = time.monotonic()
+        if warm_reads:
+            # Opening these together with the control connection means the
+            # first panel fills do not pay a handshake each when the pages
+            # mount after sign-in.
+            for connection in self.reads:
+                threading.Thread(target=connection.warm, daemon=True).start()
 
     def touch(self):
         self.touched = time.monotonic()
@@ -339,7 +400,25 @@ class Host:
             return self.stream
         if op in BACKGROUND_OPS:
             return self.background
+        if op in INDEPENDENT_READ_OPS:
+            return self._read_connection()
         return self.control
+
+    def _read_connection(self):
+        """Pick the least-loaded pool connection, rotating ties."""
+        with self._reads_lock:
+            start = self._reads_turn % len(self.reads)
+            best = None
+            best_load = None
+            best_index = start
+            for offset in range(len(self.reads)):
+                index = (start + offset) % len(self.reads)
+                candidate = self.reads[index]
+                load = candidate.gate.load()
+                if best is None or load < best_load:
+                    best, best_load, best_index = candidate, load, index
+            self._reads_turn = (best_index + 1) % len(self.reads)
+            return best
 
     def connection_name(self, connection):
         if connection is self.waiting:
@@ -348,6 +427,9 @@ class Host:
             return "stream"
         if connection is self.background:
             return "background"
+        for index, held in enumerate(self.reads):
+            if connection is held:
+                return "read{}".format(index)
         return "control"
 
     def handle_line(self, line):
@@ -393,6 +475,8 @@ class Host:
         self.waiting.close()
         self.background.close()
         self.stream.close()
+        for connection in self.reads:
+            connection.close()
 
 
 def encode(reply):
@@ -525,7 +609,7 @@ def main(argv=None):
     # like an immediate EOF. The parent-death signal and this ppid check are the
     # lifetime contract; the idle timeout is the backstop.
     threading.Thread(target=watch_parent, daemon=True).start()
-    host = Host(config_dir)
+    host = Host(config_dir, warm_reads=True)
     try:
         serve(host, path, stop, idle_seconds=args.idle_seconds or None)
     finally:

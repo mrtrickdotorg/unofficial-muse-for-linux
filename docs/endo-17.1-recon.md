@@ -147,6 +147,17 @@ roughly one after another, so independent worker reads queue. Starting the indep
 together (or answering from the previous snapshot while one worker refreshes) shortens first paint
 after sign-in by about the same factor.
 
+**D addressed (Dec 16, 2026).** `muse_account_host.py` now spreads read-only panel fills over a
+pool of four held connections (`READ_POOL_SIZE`), choosing the least-loaded one under a rotating
+tie-break; `activity_log` stays on `control`, so the five independent first-pass reads occupy five
+connections at once. The production host starts the pool with `warm_reads=True`, opening its
+connections in background threads alongside the first `connect` rather than on the first page
+open. Live signed-in `scripts/shell-probe.py` run: `connectors` 1,403 ms, `shared_agents` 58 ms,
+`games_host_status` 60 ms, `peers_status` 124 ms and `activity_log` 404 ms all began within 2 ms
+of each other on `read0`–`read3` and `control`; that five-read pass took the slowest read's
+1,403 ms instead of their 2,049 ms sum. Two new host tests assert the five overlap on distinct
+connections and that a warmed pool serves a read without opening another connection.
+
 **E. Already good, keep.** Embedded page 314 KB vs Mac 46.9 MB; cold-start shell launch
 0.5–1.3 ms; snapshots 12–500 µs; local-only artifacts need no network.
 
