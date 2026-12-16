@@ -128,9 +128,13 @@ def import_detail(exc, paths=None):
 
 def checked(value, expected):
     if isinstance(value, dict) and value.get("ok") is False:
-        code = str(value.get("error", {}).get("code", "")).lower()
+        error = value.get("error", {}) if isinstance(value.get("error"), dict) else {}
+        code = str(error.get("code", "")).lower()
         code = {"invalid_argument": "invalid_request", "invalid_thread": "invalid_request",
                 "gateway_error": "bridge_failure"}.get(code, code)
+        status = error.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+            raise BridgeFailure(code, detail="HTTP {}".format(status))
         raise BridgeFailure(code)
     if not isinstance(value, expected):
         raise BridgeFailure("protocol_error")
@@ -147,6 +151,14 @@ def classify_exception(exc, uncertain=False):
         return BridgeFailure("auth_required", uncertain)
     if type(exc).__name__ == "VMUnavailableError":
         return BridgeFailure("vm_unavailable", uncertain)
+    # The pinned client's GatewayError carries the HTTP status. A route the pin
+    # does not know and a service refusal both land here, and without the status
+    # they read identically ("gateway request failed"), which once hid a stale
+    # adapter for hours. The status is a number this bridge authored: no service
+    # text, no headers, nothing a credential could ride in.
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        return BridgeFailure("bridge_failure", uncertain, detail="HTTP {}".format(status))
     return BridgeFailure("bridge_failure", uncertain)
 
 

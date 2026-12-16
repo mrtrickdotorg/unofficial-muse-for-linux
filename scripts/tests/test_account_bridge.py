@@ -6579,3 +6579,39 @@ class AttachProbeBinaryTests(unittest.TestCase):
                     {"op": "link_preview", "url": ""}):
             with self.assertRaises(bridge.BridgeFailure):
                 bridge.validate_request(dict(bad))
+
+
+class GatewayStatusDetailTests(unittest.TestCase):
+    """A failed gateway call says which status failed.
+
+    Without it, "the gateway request failed" reads the same whether the route
+    is unknown to a stale pin or the service refused -- which hid exactly that
+    for hours. The detail is a number this bridge authored.
+    """
+
+    def test_the_clients_gateway_status_rides_into_the_detail(self):
+        bridge = load_bridge()
+
+        class FakeGatewayError(Exception):
+            status = 404
+
+        failure = bridge.classify_exception(FakeGatewayError())
+        self.assertEqual(failure.code, "bridge_failure")
+        self.assertEqual(failure.detail, "HTTP 404")
+
+    def test_a_non_numeric_status_is_not_carried(self):
+        bridge = load_bridge()
+
+        class Weird(Exception):
+            status = "nope"
+
+        failure = bridge.classify_exception(Weird())
+        self.assertIsNone(failure.detail)
+
+    def test_a_refused_body_reports_its_status(self):
+        bridge = load_bridge()
+        with self.assertRaises(bridge.BridgeFailure) as caught:
+            bridge.checked({"ok": False, "error": {"code": "gateway_error", "status": 409}},
+                           dict)
+        self.assertEqual(caught.exception.code, "bridge_failure")
+        self.assertEqual(caught.exception.detail, "HTTP 409")

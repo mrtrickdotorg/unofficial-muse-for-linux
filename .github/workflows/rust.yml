@@ -40,6 +40,10 @@ jobs:
       run: cargo fmt --all -- --check
     - name: Install pinned test-only community runtime
       run: ./scripts/setup-account-bridge.sh --prefix "$HOME/.local/share/muse-ci-account-bridge"
+    - name: Check the installed adapter is the pinned commit
+      # A stale install fails a not-yet-known route exactly like a service
+      # refusal ("the gateway request failed"); this gate names the drift.
+      run: ./scripts/adapter-pin-check.py --installed "$HOME/.local/share/muse-ci-account-bridge"
     - name: Check scripts and run all offline account/host tests (no skips)
       run: MUSE_ACCOUNT_TEST_PYTHON="$HOME/.local/share/muse-ci-account-bridge/.venv/bin/python" ./scripts/test-account.sh
     - name: Build

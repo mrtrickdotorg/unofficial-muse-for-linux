@@ -121,3 +121,19 @@ Tests: **320** in the `muse` bin, ~300 across the crates, **319** web, **275** P
 4. Split `webui.rs` (S2.3) and move its tests out (S3.12).
 5. Delete `session.rs`'s dead helpers and drop the module-level allow (S2.5).
 6. Docs rewrite (S2.7), duplicate crates (S3.8), preview isolation (S3.9).
+
+## Addressed since this evaluation
+
+- **S1.2 (pin drift).** `scripts/adapter-pin-check.py` compares the installer's pin with an
+  installed adapter, prints the route count and integrity manifest, and exits 1 on drift; CI runs
+  it right after provisioning. It prints exactly the four lines that would have named this seat's
+  stale 259-route install.
+- **S2.4 (error flattening).** The bridge now carries the pinned client's HTTP status into
+  `detail` (`HTTP 404`), for both raised gateway errors and refused bodies; the app already
+  appends a detail to its fixed sentence, so the message reads "…failed. (HTTP 404)" instead of
+  the same sentence for every cause. Tests cover the status, the non-numeric case, and the
+  refused-body path.
+- **S2.5 (dead code), partly.** `chat.rs`'s renderer-era pipeline and its three tests are gone
+  (611 → 305 lines). `session.rs`'s six unused helpers and its module-level `allow(dead_code)`
+  remain the next cleanup.
+
