@@ -118,10 +118,28 @@ themselves are unchanged.)
 and `muse-window` 3.9 MB (of 11.1 MB); no `.debug_*` sections, so a plain `strip = true` in the
 release profile removes all of it without losing debug info that is not there.
 
+**B addressed (Dec 16, 2026).** The root workspace and `apps/muse-window` release
+profiles now set `strip = true`. On the rebuilt AppImage the three installed binaries
+fall from 14,680,896 → 11,478,880 B (`muse`), 632,848 → 480,640 B
+(`muse-reminder-runner`) and 11,648,496 → 7,579,896 B (`muse-window`), a total
+**7,422,824 B** of binary weight removed; `readelf -S` confirms no `.symtab`, `.strtab`
+or `.debug_*` sections remain. The packaged AppImage is **85,400,056 B** against the
+`1a8697f` build's **86,206,968 B** — **-806,912 B (-0.94%)**: the symbol strings
+compressed well in the image, so the artifact delta is smaller than the raw binary delta
+even though the shipped binaries lost 7.4 MB. Under `xvfb-run` the new bundle reached
+"window built at 120ms" and "shell window signaled ready" with a throwaway config.
+
 **C. No dependency metadata for audits.** Both binaries lack `.dep-v0` (REA above), so the
 supply-chain question "what crates are in this AppImage" cannot be answered from the artifact.
 `cargo auditable build` (or the `cargo-auditable` wrapper) in the release job fixes that and
 makes `inspect_rust_binary` list crates.
+
+**C addressed (Dec 16, 2026).** The builder image pins `cargo-auditable` 0.7.8, and both
+`scripts/build-appimage.sh` and `scripts/repack-appimage.sh` build the three release
+binaries with `cargo auditable build`. The rebuilt AppImage's binaries each carry a
+`.dep-v0` section (2,464 B in `muse`, 750 B in `muse-reminder-runner`, 4,235 B in
+`muse-window`) that decompresses to the expected 165, 45 and 285 crate records; the
+dependency payload costs about 7.4 KB in total and survives the strip step.
 
 **D. Account reads are serialised.** Signed-in log from the 16.0 run: connectors 501 ms,
 games 700 ms, shared_agents 1302 ms, connections 1803 ms, activity 2304 ms — answers arrive

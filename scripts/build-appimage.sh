@@ -6,6 +6,10 @@ if [[ "$(uname -m)" != "x86_64" ]]; then
     printf 'This build script currently targets x86_64 (found %s).\n' "$(uname -m)" >&2
     exit 2
 fi
+if ! command -v cargo-auditable >/dev/null 2>&1; then
+    printf 'cargo-auditable is required for release builds (cargo install --locked cargo-auditable --version 0.7.8).\n' >&2
+    exit 2
+fi
 
 LINUXDEPLOY_VERSION="1-alpha-20251107-1"
 GTK_PLUGIN_COMMIT="7a3fbc31a9e5075073ff8790f26effbac5f84453"
@@ -67,11 +71,11 @@ else
 fi
 python3 -B -m unittest discover -s scripts/tests -p test_webkit_packaging.py
 cargo test --workspace --locked
-cargo build --release --locked -p muse
-cargo build --release --locked -p muse-reminder-runner
+cargo auditable build --release --locked -p muse
+cargo auditable build --release --locked -p muse-reminder-runner
 # The shell window is its own project on purpose (GTK 3 must not join
 # this workspace's lock, build or tests), so it builds by manifest.
-cargo build --release --locked --manifest-path "$ROOT/apps/muse-window/Cargo.toml"
+cargo auditable build --release --locked --manifest-path "$ROOT/apps/muse-window/Cargo.toml"
 
 rm -rf -- "$APPDIR"
 ACCOUNT_DIR="$APPDIR/usr/share/unofficial-muse-for-linux/account"

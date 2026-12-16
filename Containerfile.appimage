@@ -56,6 +56,10 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && /usr/local/cargo/bin/rustup component add rustfmt clippy
 ENV PATH=/usr/local/cargo/bin:$PATH
 
+# Release builds use `cargo auditable build` so shipped binaries carry their
+# dependency metadata for offline audits. Pinned like the other build tools.
+RUN cargo install --locked cargo-auditable --version 0.7.8
+
 # Test-only pinned community runtime: real protobuf contracts, fake network IO.
 # This builder dependency is never copied into the distributable AppImage.
 COPY scripts/setup-account-bridge.sh /usr/local/libexec/setup-muse-test-bridge.sh

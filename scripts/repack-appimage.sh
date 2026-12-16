@@ -21,6 +21,10 @@ if [[ "$(uname -m)" != "x86_64" ]]; then
     printf 'This script currently targets x86_64 (found %s).\n' "$(uname -m)" >&2
     exit 2
 fi
+if ! command -v cargo-auditable >/dev/null 2>&1; then
+    printf 'cargo-auditable is required for release builds (cargo install --locked cargo-auditable --version 0.7.8).\n' >&2
+    exit 2
+fi
 
 APPIMAGETOOL_SHA256="e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
 APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
@@ -62,9 +66,9 @@ fi
 export UMFL_BUILD_EPOCH="${UMFL_BUILD_EPOCH:-$(date -u +%s)}"
 printf 'Stamped build epoch %s\n' "$UMFL_BUILD_EPOCH"
 cargo test --workspace --locked
-cargo build --release --locked -p muse
-cargo build --release --locked -p muse-reminder-runner
-cargo build --release --locked --manifest-path apps/muse-window/Cargo.toml
+cargo auditable build --release --locked -p muse
+cargo auditable build --release --locked -p muse-reminder-runner
+cargo auditable build --release --locked --manifest-path apps/muse-window/Cargo.toml
 
 rm -rf -- "$APPDIR"
 cp -a "$BASELINE" "$APPDIR"

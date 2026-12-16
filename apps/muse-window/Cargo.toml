@@ -21,3 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.12", features = ["devtools"] }
 http = "1"
 serde_json = "1"
+
+# The release window binary carries no .debug_* sections; its symbol table is
+# pure weight, so strip it like the root workspace's release binaries.
+[profile.release]
+strip = true

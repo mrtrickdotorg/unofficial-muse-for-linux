@@ -205,7 +205,7 @@ Choose the printed absolute `.venv/bin/python` in the app. Setup pins the commun
 
 ## Pinned x86_64 AppImage build
 
-The container uses Rust 1.99 on Ubuntu 24.04 (the base is that release on purpose: the bundle carries its GTK 3, and the AppImage's glibc floor is 2.39) with GTK 3 / WebKitGTK 4.1 packaging dependencies, Python and a pinned test-only community runtime for the offline account/host gate. The state layer links no GTK or WebKit; the shell window is GTK 3 + WebKitGTK 4.1 and it is the only engine packaged. The test runtime is installed as an unprivileged build user under `/opt/muse-test` and is **not copied into the AppImage**. The linuxdeploy builder and GTK plugin use pinned version/commit downloads checked by SHA-256 before execution. The base image tag and apt packages are not digest/package-version locked; this is not a bit-for-bit reproducibility claim.
+The container uses Rust 1.99 on Ubuntu 24.04 (the base is that release on purpose: the bundle carries its GTK 3, and the AppImage's glibc floor is 2.39) with GTK 3 / WebKitGTK 4.1 packaging dependencies, Python and a pinned test-only community runtime for the offline account/host gate. The state layer links no GTK or WebKit; the shell window is GTK 3 + WebKitGTK 4.1 and it is the only engine packaged. The test runtime is installed as an unprivileged build user under `/opt/muse-test` and is **not copied into the AppImage**. The linuxdeploy builder and GTK plugin use pinned version/commit downloads checked by SHA-256 before execution; release builds use pinned `cargo-auditable` 0.7.8 (`cargo auditable build`) so the binaries carry their crate inventory in `.dep-v0`, and the release profiles strip symbol tables. The base image tag and apt packages are not digest/package-version locked; this is not a bit-for-bit reproducibility claim.
 
 ```sh
 podman build -f Containerfile.appimage -t muse-linux-appimage-builder .
@@ -227,7 +227,7 @@ It bundles GTK/runtime support through linuxdeploy and **only our** `muse_accoun
 
 ## Building the AppImage on a workstation
 
-Without the container, the same script builds on a host that has both GTK generations' development packages, both WebKit helper trees (WebKitGTK 6.0's is packaged but unused by the state layer), `patchelf`, Python 3 and network access for the pinned linuxdeploy/appimagetool downloads:
+Without the container, the same script builds on a host that has the GTK 3 / WebKitGTK 4.1 development packages and helper tree, `patchelf`, Python 3, `cargo-auditable` 0.7.8 (`cargo install --locked cargo-auditable --version 0.7.8`) and network access for the pinned linuxdeploy/appimagetool downloads:
 
 ```sh
 scripts/render-icons.py resources/unofficial-muse-for-linux.svg /tmp/muse-icons 16 32 48 64 128 256 512

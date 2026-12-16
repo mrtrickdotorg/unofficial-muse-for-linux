@@ -4,3 +4,9 @@ resolver = "2"
 # must not drag a second WebKit into the app's workspace lock, build or test run.
 exclude = ["apps/muse-window"]
 members = ["crates/muse-linux-core", "crates/muse-meta-api", "crates/muse-agent-runtime", "crates/muse-account", "crates/muse-local-tools", "crates/muse-local-link", "crates/muse-calendar", "crates/muse-mail", "crates/muse-contacts", "crates/muse-notes", "crates/muse-desktop", "crates/muse-tasks", "crates/muse-browser", "crates/muse-reminder-runner", "apps/muse"]
+
+# Release builds ship without symbol tables. The shipped binaries carry no
+# .debug_* sections, so stripping loses no debugging context; dependency
+# metadata is embedded by cargo auditable (see scripts/build-appimage.sh).
+[profile.release]
+strip = true
