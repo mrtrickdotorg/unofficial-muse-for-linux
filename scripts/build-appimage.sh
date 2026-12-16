@@ -82,31 +82,15 @@ install -m 755 "$ROOT/target/release/muse" "$APPDIR/usr/bin/muse"
 # image itself cannot register a systemd unit.
 install -m 755 "$ROOT/target/release/muse-reminder-runner" "$APPDIR/usr/bin/muse-reminder-runner"
 # The shell window rides beside the app binary. linuxdeploy deploys its
-# GTK 3 / WebKitGTK 4.1 closure; 6.0 ships for the existing helper probe.
+# GTK 3 / WebKitGTK 4.1 closure; the state layer links no GTK or WebKit.
 install -m 755 "$ROOT/apps/muse-window/target/release/muse-window" "$APPDIR/usr/bin/muse-window"
 
 # WebKit's helper processes are not part of the binary's library
 # closure, so linuxdeploy cannot find them on its own — copy the
-# directory into the AppDir explicitly, and fail the build rather
-# than ship frames that can never render. patch-webkit-path.py makes
-# the bundled engine resolve its helpers relative to its own usr/lib.
-webkit_helpers=""
-for candidate in /usr/lib/*/webkitgtk-6.0; do
-    if [[ -d "$candidate" ]]; then
-        webkit_helpers="$candidate"
-        break
-    fi
-done
-if [[ -z "$webkit_helpers" ]]; then
-    printf 'WebKit helper processes not found (is libwebkitgtk-6.0-dev installed?).\n' >&2
-    exit 1
-fi
-mkdir -p "$APPDIR/usr/lib"
-cp -r "$webkit_helpers" "$APPDIR/usr/lib/"
-
-# The shell window's helpers are the same story for the other WebKit
-# generation: copy the directory in explicitly, and fail the build
-# rather than ship a window whose first page can never render.
+# directory the shell window's WebKitGTK 4.1 launches into the AppDir
+# explicitly, and fail the build rather than ship a window whose first
+# page can never render. patch-webkit-path.py makes the bundled engine
+# resolve its helpers relative to its own usr/lib.
 webkit41_helpers=""
 for candidate in /usr/lib/*/webkit2gtk-4.1; do
     if [[ -d "$candidate" ]]; then
@@ -118,6 +102,7 @@ if [[ -z "$webkit41_helpers" ]]; then
     printf 'WebKit 4.1 helper processes not found (is libwebkit2gtk-4.1-dev installed?).\n' >&2
     exit 1
 fi
+mkdir -p "$APPDIR/usr/lib"
 cp -r "$webkit41_helpers" "$APPDIR/usr/lib/"
 install -m 644 "$ROOT/resources/unofficial-muse-for-linux.appdata.xml" "$APPDIR/usr/share/metainfo/unofficial-muse-for-linux.appdata.xml"
 # The icon set the bundle carries: a hicolor tree at every size a desktop asks
@@ -140,7 +125,7 @@ for previous in "$ROOT"/target/*.AppImage; do
 done
 cd "$ROOT/target"
 export APPIMAGE_EXTRACT_AND_RUN=1
-export DEPLOY_GTK_VERSION=4
+export DEPLOY_GTK_VERSION=3
 export LINUXDEPLOY
 export PATH="$CACHE_DIR:$PATH"
 # Deploy only, for now: the WebKit library must be patched before
@@ -183,23 +168,10 @@ fi
 
 # Helpers must also load without the launcher's environment (the existing
 # load probe clears it), so give them their own RUNPATH:
-# $ORIGIN/.. from usr/lib/webkitgtk-6.0 (and ../.. for the
+# $ORIGIN/.. from usr/lib/webkit2gtk-4.1 (and ../.. for the
 # injected bundle). Without this the helpers die on launch with
-# "libwebkitgtk-6.0.so.4: cannot open shared object file" and the
-# first WebView traps the app.
-for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
-    helper_path="$APPDIR/usr/lib/webkitgtk-6.0/$helper"
-    if [[ ! -f "$helper_path" ]]; then
-        printf 'WebKit helper missing from the AppDir: %s\n' "$helper" >&2
-        exit 1
-    fi
-    patchelf --set-rpath '$ORIGIN/..' "$helper_path"
-done
-patchelf --set-rpath '$ORIGIN/../..' \
-    "$APPDIR/usr/lib/webkitgtk-6.0/injected-bundle/libwebkitgtkinjectedbundle.so"
-
-# The shell window's helpers need the same RUNPATH treatment: its
-# WebKit launches them with the same scrubbed environment.
+# "libwebkit2gtk-4.1.so.0: cannot open shared object file" and the
+# first WebView traps the window.
 for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
     helper_path="$APPDIR/usr/lib/webkit2gtk-4.1/$helper"
     if [[ ! -f "$helper_path" ]]; then

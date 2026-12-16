@@ -164,7 +164,7 @@ fn helpers_state() -> Option<bool> {
     let Some(lib) = crate::bundled_webkit::LIB.get() else {
         return Some(true);
     };
-    PROBE.state(true, &lib.join(crate::bundled_webkit::GTK6))
+    PROBE.state(true, &lib.join(crate::bundled_webkit::GTK41))
 }
 
 /// Start the probe now rather than on the first feed read's ask, so its answer

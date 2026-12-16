@@ -99,6 +99,21 @@ Fetched from the release feed (131,152,376 B), extracted: 405 MB, `usr/lib` 375 
   time; `scripts/test_webkit_packaging.py` guards it. Retiring the 6.0 half (script + staging
   list + test) is the single biggest size win available.
 
+
+**A addressed (Dec 16, 2026).** The WebKit 6.0 half is retired: `bundled_webkit.rs`
+validates only the window's 4.1 tree, the worker probe watches `GTK41`, and
+`build-appimage.sh` stages only `webkit2gtk-4.1` with `DEPLOY_GTK_VERSION=3`;
+`patch-webkit-path.py`, its test, the CI/container apt lists and the docs follow.
+A local dev-box build of this tree (Ubuntu 24.04, same builder family as CI)
+produced an **86,206,968 B** AppImage against the shipped `679e58a` release's
+**131,152,376 B** — **-44,945,408 B (-34.3%)**. The AppDir's `usr/lib` holds no
+`webkitgtk-6.0`, `javascriptcoregtk-6.0` or `libgtk-4` library and its lib
+bytes are 237.1 MB against 369.8 MB. Under `xvfb-run` the bundle reached
+"window built at 124ms" and "shell window signaled ready" with no helper-probe
+failure. (appimagetool was run with `-n` locally because this dev box has
+`appstreamcli`, which CI's builder image does not install; the AppStream files
+themselves are unchanged.)
+
 **B. 7.0 MB of symbol tables shipped.** `muse` carries 3.1 MB `.symtab`+`.strtab` (of 14.0 MB)
 and `muse-window` 3.9 MB (of 11.1 MB); no `.debug_*` sections, so a plain `strip = true` in the
 release profile removes all of it without losing debug info that is not there.

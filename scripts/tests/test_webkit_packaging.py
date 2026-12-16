@@ -7,7 +7,6 @@ from pathlib import Path
 
 PATCHER = Path(__file__).resolve().parents[1] / "patch-webkit-path.py"
 ENGINES = {
-    "webkitgtk-6.0": "libwebkitgtk-6.0.so.4",
     "webkit2gtk-4.1": "libwebkit2gtk-4.1.so.0",
 }
 
@@ -49,27 +48,25 @@ class WebKitPackagingTest(unittest.TestCase):
             self.assertNotIn(b"/tmp/", data)
         self.assertEqual(self.patch().returncode, 0, "repacking should be idempotent")
 
-    def test_both_engines_use_relative_lookup(self):
+    def test_bundled_engine_uses_relative_lookup(self):
         self.assert_relative_lookup("package")
 
     def test_repack_replaces_old_shared_paths(self):
         self.assert_relative_lookup("legacy")
 
-    def test_unrecognized_second_engine_refuses_to_package(self):
-        file, original = self.library("webkitgtk-6.0", "package")
-        (self.lib / ENGINES["webkit2gtk-4.1"]).write_bytes(b"unknown")
+    def test_unrecognized_library_refuses_to_package(self):
+        file, original = self.library("webkit2gtk-4.1", "package")
+        file.write_bytes(b"unknown")
         self.assertNotEqual(self.patch().returncode, 0)
-        self.assertEqual(file.read_bytes(), original)
+        self.assertEqual(file.read_bytes(), b"unknown")
 
     def test_unexpected_path_suffix_refuses_to_package(self):
-        file, original = self.library("webkitgtk-6.0", "package")
-        file.write_bytes(original + b"/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/unknown\0")
-        self.library("webkit2gtk-4.1", "package")
+        file, original = self.library("webkit2gtk-4.1", "package")
+        file.write_bytes(original + b"/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/unknown\0")
         self.assertNotEqual(self.patch().returncode, 0)
 
     def test_soname_symlink_cannot_point_outside_bundle(self):
-        file, original = self.library("webkitgtk-6.0", "package")
-        self.library("webkit2gtk-4.1", "package")
+        file, original = self.library("webkit2gtk-4.1", "package")
         with tempfile.TemporaryDirectory() as outside:
             target = Path(outside) / file.name
             file.rename(target)

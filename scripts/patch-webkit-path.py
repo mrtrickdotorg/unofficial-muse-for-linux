@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Make the two AppImage WebKit libraries resolve helpers from usr/lib.
+"""Make the AppImage WebKitGTK 4.1 library resolve helpers from usr/lib.
 
 Packaged WebKit builds do not honor WEBKIT_EXEC_PATH (developer mode only).
 The bundled window starts in its own usr/lib, which WebKit's bubblewrap
 launcher binds read-only via LD_LIBRARY_PATH. No host staging path is used.
-Only known NUL-terminated strings in the two engine DSOs are changed; keep
-ELF offsets and reject unexpected layouts rather than guessing.
+Only known NUL-terminated strings in the library DSO are changed; keep ELF
+offsets and reject unexpected layouts rather than guessing.
 """
 import sys
 from pathlib import Path
 
 ENGINES = {
-    "webkitgtk-6.0": "libwebkitgtk-6.0.so.4",
     "webkit2gtk-4.1": "libwebkit2gtk-4.1.so.0",
 }
 SUFFIXES = (b"", b"/injected-bundle/")

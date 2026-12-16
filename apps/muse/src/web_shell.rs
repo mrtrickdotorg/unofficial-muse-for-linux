@@ -2,16 +2,9 @@
 //! answered from this process over the parent's pipes.
 //!
 //! The port's end state is a React document in a Tauri window with this process
-//! behind it as the state layer. They cannot share a process: this app is
-//! GTK 4 + WebKitGTK 6.0 and the window is GTK 3 + WebKitGTK 4.1, and GTK
-//! aborts a process that has both --
-//!
-//! ```text
-//! Gtk-ERROR **: GTK 2/3 symbols detected. Using GTK 2/3 and GTK 4 in the same
-//! process is not supported
-//! ```
-//!
-//! -- so the window is a child process and the bridge is its own stdio. The
+//! behind it as the state layer. The window is GTK 3 + WebKitGTK 4.1; this
+//! process links no GTK or WebKit (GLib only), so the window is a child
+//! process and the bridge is its own stdio. The
 //! window writes one `{"id","cmd"}` line per page command to its stdout; this
 //! process answers with one `{"id","reply"}` line on the child's stdin, through
 //! [`crate::webui::handle_command_with`], against the state the app holds. The
@@ -152,8 +145,7 @@ pub(crate) fn launch(quit: Rc<dyn Fn()>) -> bool {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     // The seat's display and session are the window's too. Do not carry over
-    // the other engine's settings. GTK 3 and GTK 4 are distinct ELF SONAMEs;
-    // only the window's own dependency closure is loaded in this child.
+    // settings that would alter the window's GTK 3 / WebKitGTK 4.1 stack.
     command.env_remove("GTK_THEME");
     command.env_remove("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
     if let Some(lib) = crate::bundled_webkit::LIB.get() {
@@ -430,9 +422,9 @@ fn window_gone() {
     });
 }
 
-/// The seat's library path without the entries that belong to this process's
-/// own WebKit: the window loads the system GTK 3 / WebKitGTK 4.1, and an entry
-/// naming a 6.0 bundle would give it the other generation.
+/// The seat's library path without the entries that belong to the bundle or
+/// to the retired WebKitGTK 6.0 generation: the window loads the system GTK 3 /
+/// WebKitGTK 4.1, and an entry naming a 6.0 stack would give it the other one.
 fn clean_library_path(path: &str) -> Option<String> {
     let appdir = std::env::var_os("APPDIR")
         .filter(|dir| !dir.is_empty())
@@ -442,10 +434,9 @@ fn clean_library_path(path: &str) -> Option<String> {
 
 /// The filter itself, with the bundle's root named: inside a packaged app the
 /// launcher points `LD_LIBRARY_PATH` at the bundle's own libraries, and the
-/// window must not inherit them. Those are GTK 4 and WebKitGTK 6.0 for the
-/// state layer; the window is GTK 3 and WebKitGTK 4.1, and GTK aborts a
-/// process that meets both. The paths that are *not* the bundle (the seat's
-/// own `/usr/lib`, a user's prefix) are kept.
+/// window must not inherit them. A stale 6.0 entry is filtered for the same
+/// reason: GTK aborts a process that meets two generations. The paths that
+/// are *not* the bundle (the seat's own `/usr/lib`, a user's prefix) are kept.
 fn clean_library_path_outside(path: &str, appdir: Option<&std::path::Path>) -> Option<String> {
     let kept: Vec<&str> = path
         .split(':')

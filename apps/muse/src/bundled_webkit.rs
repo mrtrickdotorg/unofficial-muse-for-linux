@@ -6,7 +6,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub(crate) const GTK6: &str = "webkitgtk-6.0";
 pub(crate) const GTK41: &str = "webkit2gtk-4.1";
 pub(crate) const HELPERS: [&str; 3] = [
     "WebKitWebProcess",
@@ -38,38 +37,32 @@ pub(crate) fn validate(exe: &Path, appdir: &Path) -> Result<PathBuf, String> {
     }
     check_file(&lib.join(MARKER), false)?;
     check_file(&root.join("usr/bin/muse-window"), true)?;
-    for (engine, soname, injected) in [
-        (
-            GTK6,
-            "libwebkitgtk-6.0.so.4",
-            "libwebkitgtkinjectedbundle.so",
-        ),
-        (
-            GTK41,
-            "libwebkit2gtk-4.1.so.0",
-            "libwebkit2gtkinjectedbundle.so",
-        ),
-    ] {
-        let helpers = lib.join(engine);
-        check_dir(&helpers)?;
-        check_dir(&helpers.join("injected-bundle"))?;
-        for helper in HELPERS {
-            check_file(&helpers.join(helper), true)?;
-        }
-        check_file(&helpers.join("injected-bundle").join(injected), false)?;
-        let library = lib.join(soname);
-        // linuxdeploy may make the SONAME a symlink to a versioned DSO.
-        let target = library
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", library.display()))?;
-        if target.parent() != Some(lib.as_path()) {
-            return Err(format!(
-                "{} resolves outside the bundle library directory",
-                library.display()
-            ));
-        }
-        check_file(&target, false)?;
+    // Only the shell window's engine (GTK 3 + WebKitGTK 4.1) is shipped; the
+    // state layer links no GTK or WebKit at all.
+    let helpers = lib.join(GTK41);
+    check_dir(&helpers)?;
+    check_dir(&helpers.join("injected-bundle"))?;
+    for helper in HELPERS {
+        check_file(&helpers.join(helper), true)?;
     }
+    check_file(
+        &helpers
+            .join("injected-bundle")
+            .join("libwebkit2gtkinjectedbundle.so"),
+        false,
+    )?;
+    let library = lib.join("libwebkit2gtk-4.1.so.0");
+    // linuxdeploy may make the SONAME a symlink to a versioned DSO.
+    let target = library
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", library.display()))?;
+    if target.parent() != Some(lib.as_path()) {
+        return Err(format!(
+            "{} resolves outside the bundle library directory",
+            library.display()
+        ));
+    }
+    check_file(&target, false)?;
     Ok(lib)
 }
 
@@ -137,18 +130,14 @@ mod tests {
             for file in [
                 "usr/bin/muse",
                 "usr/bin/muse-window",
-                "usr/lib/libwebkitgtk-6.0.so.4",
                 "usr/lib/libwebkit2gtk-4.1.so.0",
-                "usr/lib/webkitgtk-6.0/injected-bundle/libwebkitgtkinjectedbundle.so",
                 "usr/lib/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so",
             ] {
                 fixture.file(&fixture.0.join(file));
             }
             fixture.file(&fixture.lib().join(MARKER));
-            for engine in [GTK6, GTK41] {
-                for helper in HELPERS {
-                    fixture.file(&fixture.lib().join(engine).join(helper));
-                }
+            for helper in HELPERS {
+                fixture.file(&fixture.lib().join(GTK41).join(helper));
             }
             fixture
         }
@@ -175,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn both_engines_pass_layout_validation() {
+    fn the_bundled_engine_passes_layout_validation() {
         let fixture = Fixture::new();
         assert_eq!(fixture.validate().unwrap(), fixture.lib());
         assert_eq!(
@@ -185,15 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn every_helper_is_required_in_both_engines() {
+    fn every_helper_is_required_in_the_engine() {
         let fixture = Fixture::new();
-        for engine in [GTK6, GTK41] {
-            for helper in HELPERS {
-                let path = fixture.lib().join(engine).join(helper);
-                fs::remove_file(&path).unwrap();
-                assert!(fixture.validate().unwrap_err().contains(helper));
-                fixture.file(&path);
-            }
+        for helper in HELPERS {
+            let path = fixture.lib().join(GTK41).join(helper);
+            fs::remove_file(&path).unwrap();
+            assert!(fixture.validate().unwrap_err().contains(helper));
+            fixture.file(&path);
         }
     }
 
@@ -204,7 +191,7 @@ mod tests {
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(fixture.validate().unwrap_err().contains(HELPERS[0]));
         fs::remove_file(&helper).unwrap();
-        symlink(fixture.lib().join(GTK6).join(HELPERS[0]), &helper).unwrap();
+        symlink(fixture.lib().join(GTK41).join(HELPERS[1]), &helper).unwrap();
         assert!(fixture.validate().unwrap_err().contains(HELPERS[0]));
     }
 

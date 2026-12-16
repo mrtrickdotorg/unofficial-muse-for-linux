@@ -19,7 +19,7 @@ chmod +x unofficial-muse-for-linux-x86_64.AppImage
 
 That one file is the whole app: the state layer, its shell window, the icon set at every desktop size, the desktop entry and the app metadata. Once you're running from the AppImage, updates arrive in the app itself: it checks, verifies the download's size and checksum, swaps the file it was launched from in place, and relaunches. Your session is never touched.
 
-The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1. The AppImage keeps both WebKit helper trees inside the bundle and checks them before starting the window. It does not create shared helper links in `/tmp` or disable the renderer sandbox. If the bundle layout is invalid or the shell window cannot start, the app reports the failure and exits.
+The shell window is a second process, linked against GTK 3 and WebKitGTK 4.1. The AppImage keeps that engine's helper tree inside the bundle and checks it before starting the window. It does not create shared helper links in `/tmp` or disable the renderer sandbox. If the bundle layout is invalid or the shell window cannot start, the app reports the failure and exits.
 
 ## What it's like inside
 
@@ -101,8 +101,9 @@ is spawned by the app and has nothing to show alone, which is why its desktop en
 `NoDisplay=true` and the installable app is the AppImage.
 
 The app's window is `apps/muse-window`: a Tauri 2 window over the React pages in `apps/muse/ui`,
-which the app spawns as a child process and answers over its own pipes -- the two cannot share a
-process, because the app is GTK 4 + WebKitGTK 6.0 and the window is GTK 3 + 4.1. See [GTK renderer retirement](docs/gtk-retirement.md) for the remaining work in the state layer.
+which the app spawns as a child process and answers over its own pipes. The window is GTK 3 +
+WebKitGTK 4.1; the app itself links no GTK or WebKit (GLib only). See
+[GTK renderer retirement](docs/gtk-retirement.md) for the history of that split.
 
 The workspace separates filesystem policy (`muse-linux-core`), the account subprocess adapter
 (`muse-account`), experimental developer-API/runtime crates (experiments, not account sign-in), and

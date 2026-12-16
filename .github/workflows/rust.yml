@@ -31,7 +31,7 @@ jobs:
     - name: Install native GTK dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install --yes libgtk-4-dev libwebkitgtk-6.0-dev pkg-config python3 python3-venv xauth xvfb \
+        sudo apt-get install --yes pkg-config python3 python3-venv xauth xvfb \
           python3-gi gir1.2-atspi-2.0 at-spi2-core dbus-x11 \
           libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev x11-utils
     - name: Install formatting and lint tools
@@ -82,12 +82,9 @@ jobs:
     # Open, then Back / Forward / Reload, with screenshots.
     #
     # The window is Tauri 2 on wry, and wry's Linux backend is GTK 3 +
-    # WebKitGTK 4.1: that is the bundle's engine on every host, not only on a
-    # seat without GTK 4. `apps/muse-window/Cargo.toml` records why GTK 4 is
-    # absent on purpose (GTK aborts a process that loads both), so a job that
-    # built this window against GTK 4 + WebKitGTK 6.0 cannot exist until the
-    # window is ported off wry -- the app's state layer is the GTK 4 + 6.0
-    # surface. This job proves the harness here, on the engine it drives.
+    # WebKitGTK 4.1: that is the bundle's engine on every host. The state
+    # layer links no GTK or WebKit at all. This job proves the harness here,
+    # on the engine the window ships with.
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
