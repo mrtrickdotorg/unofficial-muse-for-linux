@@ -158,6 +158,16 @@ of each other on `read0`–`read3` and `control`; that five-read pass took the s
 1,403 ms instead of their 2,049 ms sum. Two new host tests assert the five overlap on distinct
 connections and that a warmed pool serves a read without opening another connection.
 
+**D measured (Dec 17, 2026).** Added opt-in `--no-warm-reads` to the host CLI for the
+comparison (the default stays `warm_reads=True`). Two alternating fresh-host runs with
+`shell-probe.py` as the window gave the exact same five first reads starting within 3 ms:
+warm walls 749 ms and 768 ms, cold walls 1,741 ms and 1,725 ms; serial sums 1,383/1,197 ms
+warm versus 3,151/3,284 ms cold. On cold starts one or two reads that landed on a freshly
+opened pool lane paid a roughly 1.0-1.4 s connection setup (`connectors` 1,740/1,725 ms,
+`peers_status` 1,081 ms, `shared_agents` 1,229 ms); warmed lanes kept the side panels at
+56-126 ms. The warmed read pool cuts this first-paint panel wall by about 1.0 s (57-58%)
+on this connection sample.
+
 **E. Already good, keep.** Embedded page 314 KB vs Mac 46.9 MB; cold-start shell launch
 0.5–1.3 ms; snapshots 12–500 µs; local-only artifacts need no network.
 

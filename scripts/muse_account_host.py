@@ -572,11 +572,22 @@ def already_served(path):
         probe.close()
 
 
-def main(argv=None):
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description="Serve Muse account reads over a private socket.")
     parser.add_argument("--config-dir", required=True)
     parser.add_argument("--idle-seconds", type=float, default=MAX_IDLE)
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--no-warm-reads",
+        dest="warm_reads",
+        action="store_false",
+        default=True,
+        help="open read-pool connections on first use instead of at startup",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_arguments(argv)
     # Dependency output never reaches a protocol path, and there is no log to
     # leak credentials into: the socket envelope is the only reporting channel.
     quiet = os.open(os.devnull, os.O_WRONLY)
@@ -609,7 +620,7 @@ def main(argv=None):
     # like an immediate EOF. The parent-death signal and this ppid check are the
     # lifetime contract; the idle timeout is the backstop.
     threading.Thread(target=watch_parent, daemon=True).start()
-    host = Host(config_dir, warm_reads=True)
+    host = Host(config_dir, warm_reads=args.warm_reads)
     try:
         serve(host, path, stop, idle_seconds=args.idle_seconds or None)
     finally:

@@ -465,6 +465,13 @@ class HostTests(unittest.TestCase):
         self.assertEqual(len(read_connections), module.READ_POOL_SIZE)
         self.assertIn("host op=activity_log conn=control", log)
 
+    def test_the_host_can_be_started_without_warming_the_read_pool(self):
+        module = load("account_host_cli", "muse_account_host.py")
+        default = module.parse_arguments(["--config-dir", "/tmp/account"])
+        cold = module.parse_arguments(["--config-dir", "/tmp/account", "--no-warm-reads"])
+        self.assertTrue(default.warm_reads)
+        self.assertFalse(cold.warm_reads)
+
     def test_host_can_warm_the_read_pool_before_the_first_read(self):
         module, host, fake, _jar, _root = self.host(warm_reads=True)
         deadline = time.monotonic() + 5
