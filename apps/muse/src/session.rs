@@ -2,10 +2,6 @@
 //! same file contract as the shipped client, plus a single-flight ticket
 //! discipline for service reads. Transport itself stays in `muse-account`;
 //! this module owns sequencing, never protocol shapes.
-//!
-//! Milestone 3 wires this into the chat surface; until then the live app
-//! does not reference it yet.
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -20,21 +16,11 @@ pub type HistoryFingerprint = (usize, Option<String>, u64, u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Connect,
-    Identity,
     History,
     Send,
     /// Panel writes beside the chat (approvals, policy, schedules):
     /// one shared slot so presses serialize instead of stacking.
     Panel,
-    /// One slot per data page: fills run beside each other, so a slow
-    /// goals read never starves ideas and switching pages never
-    /// cancels anything. Only a second fill of the SAME page waits.
-    Tasks,
-    Library,
-    Ideas,
-    Goals,
-    Feed,
-    Search,
     /// The model picker read and write. One slot: a set never races
     /// a listing.
     Model,
@@ -123,18 +109,6 @@ pub fn load_saved_connection_in(dir: &Path) -> Option<SavedConnection> {
 fn libc_geteuid() -> u32 {
     // SAFETY: geteuid has no preconditions; it only reads the credential.
     unsafe { libc::geteuid() }
-}
-
-/// True when `path` passes the bridge's own privacy rule for a session
-/// folder: every component owned by this user (or root) and not group/other
-/// writable, no symlinks, and the final folder owner-only (0700 or tighter).
-/// The bridge refuses anything else with `insecure_config`, so the app asks the
-/// same question before it saves a link: a folder the app accepts is one the
-/// bridge will read, and one the bridge would refuse is refused here with the
-/// sentence that says what to fix rather than a link that loads nothing.
-#[cfg(unix)]
-pub fn folder_is_private(path: &Path) -> bool {
-    unsafe_folder_part(path).is_none()
 }
 
 /// The first part of `path` the bridge's folder rule refuses, with the
@@ -274,13 +248,6 @@ pub fn cookie_jar_is_private(dir: &Path) -> bool {
         return true;
     };
     metadata.is_file() && metadata.uid() == libc_geteuid() && metadata.mode() & 0o077 == 0
-}
-
-/// A non-Unix host has no owner or mode bits to check; the account bridge
-/// runs on Linux only, so a saved folder is accepted here.
-#[cfg(not(unix))]
-pub fn folder_is_private(_path: &Path) -> bool {
-    true
 }
 
 #[cfg(not(unix))]
@@ -451,8 +418,6 @@ pub fn save_saved_connection_in(dir: &Path, connection: &SavedConnection) -> Res
 /// while an unrelated stream (the chat pump beside a page fill)
 /// proceeds on its own ticket.
 pub struct Session {
-    client: Option<muse_account::AccountClient>,
-    config: Option<muse_account::BridgeConfig>,
     held: std::collections::HashMap<Op, (Ticket, std::time::Instant)>,
     serial: u64,
     pub account: Option<muse_account::AccountSnapshot>,
@@ -495,8 +460,6 @@ pub struct Session {
 impl Session {
     pub fn new() -> Self {
         Self {
-            client: None,
-            config: None,
             held: std::collections::HashMap::new(),
             serial: 0,
             account: None,
@@ -576,17 +539,6 @@ impl Session {
         }
     }
 
-    /// Attach a linked client. Called once the bridge proves the saved
-    /// session belongs to the expected account.
-    pub fn attach(
-        &mut self,
-        client: muse_account::AccountClient,
-        config: muse_account::BridgeConfig,
-    ) {
-        self.client = Some(client);
-        self.config = Some(config);
-    }
-
     /// Record a finished connect: the account lands only on success.
     pub fn finish_connect(
         &mut self,
@@ -607,26 +559,6 @@ impl Session {
                 false
             }
         }
-    }
-
-    /// Prepend an older window ahead of the loaded rows, dropping rows
-    /// already held. Used by Load-older; the ticket discipline is the
-    /// caller's (the window read holds the History slot).
-    pub fn prepend_history(&mut self, rows: Vec<muse_account::HistoryMessage>) {
-        use std::collections::HashSet;
-        let known: HashSet<&str> = self
-            .history
-            .iter()
-            .map(|row| row.message_id.as_str())
-            .collect();
-        let fresh: Vec<_> = rows
-            .into_iter()
-            .filter(|row| !known.contains(row.message_id.as_str()))
-            .collect();
-        let mut combined = Vec::with_capacity(fresh.len() + self.history.len());
-        combined.extend(fresh);
-        combined.append(&mut self.history);
-        self.history = combined;
     }
 
     /// Remember the service's usage-limit sentence verbatim. Only the
@@ -743,11 +675,6 @@ pub fn first_run_marker() -> Option<std::path::PathBuf> {
     config_base().map(|base| base.join("unofficial-muse-for-linux/first-run-done"))
 }
 
-/// The marker path under an explicit config root, for tests.
-fn first_run_marker_in(config_base: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
-    config_base.map(|base| base.join("unofficial-muse-for-linux/first-run-done"))
-}
-
 /// The one-time work a fresh install pays: the config folder sign-in
 /// needs, plus a warm interpreter probe so linking doesn't pay the
 /// first scan. Idempotent -- a completed setup re-runs silently.
@@ -848,26 +775,6 @@ thread_local! {
 
 fn note_unsafe_saved_link(part: Option<UnsafeSavedLink>) {
     UNSAFE_SAVED_LINK.with(|slot| *slot.borrow_mut() = part);
-}
-
-/// The path of the saved link's folder the launch refused -- the session
-/// folder itself or a folder above it. None when the launch skipped the
-/// link over its cookie jar instead.
-pub fn unsafe_saved_folder() -> Option<PathBuf> {
-    UNSAFE_SAVED_LINK.with(|slot| match slot.borrow().as_ref() {
-        Some(UnsafeSavedLink::Folder(part)) => Some(part.path.clone()),
-        _ => None,
-    })
-}
-
-/// The cookie jar of the saved link the launch skipped because it is not
-/// private, named the way the bridge names the file it refused to read. None
-/// when the launch skipped the link over its folder instead.
-pub fn unsafe_saved_jar() -> Option<PathBuf> {
-    UNSAFE_SAVED_LINK.with(|slot| match slot.borrow().as_ref() {
-        Some(UnsafeSavedLink::CookieJar(jar)) => Some(jar.clone()),
-        _ => None,
-    })
 }
 
 /// Forget a skipped link: after sign-out, or after a link is saved, there is
@@ -1025,31 +932,12 @@ fn read_held(dir: &Path) -> Option<HeldTranscript> {
     Some(held)
 }
 
-/// The rows a launch would paint, for a directory: the store is testable
-/// without the process environment.
-pub(crate) fn held_launch_rows_in(
-    dir: &Path,
-) -> Option<(String, Vec<muse_account::HistoryMessage>)> {
-    let held = read_held(dir)?;
-    if held.thread != held.master {
-        return None;
-    }
-    Some((held.thread, held.rows))
-}
-
 /// The held rows one thread keeps, for a directory.
 pub(crate) fn held_rows_in(dir: &Path, thread: &str) -> Vec<muse_account::HistoryMessage> {
     match read_held(dir) {
         Some(held) if held.thread == thread => held.rows,
         _ => Vec::new(),
     }
-}
-
-/// What the window paints before its first read: the rows the reader left,
-/// when the thread they belong to is the launch's own primary chat. A side
-/// chat is never restored over the master chat the launch opens.
-pub fn held_launch_rows() -> Option<(String, Vec<muse_account::HistoryMessage>)> {
-    held_launch_rows_in(&account_dir()?)
 }
 
 /// The held rows for one thread, when the held file names it.
@@ -1287,10 +1175,6 @@ mod tests {
         first_run_setup_in(&base);
         first_run_setup_in(&base);
         assert!(base.join("unofficial-muse-for-linux").is_dir());
-        assert_eq!(
-            first_run_marker_in(Some(base)),
-            Some(root.join("config/unofficial-muse-for-linux/first-run-done"))
-        );
         assert_eq!(config_base_in(None, None), None);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1451,11 +1335,6 @@ mod tests {
             launch_saved_link_in(&root).is_none(),
             "the launch refuses it"
         );
-        assert_eq!(
-            unsafe_saved_folder(),
-            Some(above.clone()),
-            "the folder above is the one named"
-        );
         let sentence = unsafe_saved_sentence().expect("the launch names it");
         assert!(
             sentence.contains(&above.display().to_string()),
@@ -1541,7 +1420,6 @@ mod tests {
             launch_saved_link_in(&root).is_none(),
             "the launch refuses it"
         );
-        assert_eq!(unsafe_saved_folder(), Some(custom.clone()));
         assert!(
             unsafe_saved_sentence()
                 .expect("the launch names the folder")
@@ -1576,12 +1454,6 @@ mod tests {
             launch_saved_link_in(&root).is_none(),
             "the launch refuses the link"
         );
-        assert_eq!(unsafe_saved_jar(), Some(jar.clone()));
-        assert_eq!(
-            unsafe_saved_folder(),
-            None,
-            "the folder itself is private, so the jar is the part to name"
-        );
         assert!(
             unsafe_saved_sentence()
                 .expect("the launch names the jar")
@@ -1610,10 +1482,9 @@ mod tests {
         };
         save_saved_connection_in(&root, &link).expect("save");
         assert!(load_saved_link_in(&root).is_some());
-        assert_eq!(unsafe_saved_folder(), None);
+        assert_eq!(unsafe_saved_sentence(), None);
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("mode");
         assert!(load_saved_link_in(&root).is_none());
-        assert_eq!(unsafe_saved_folder(), Some(folder.clone()));
         assert!(
             unsafe_saved_sentence()
                 .expect("the launch names the folder")
@@ -1622,7 +1493,7 @@ mod tests {
         );
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
         assert!(load_saved_link_in(&root).is_some());
-        assert_eq!(unsafe_saved_folder(), None);
+        assert_eq!(unsafe_saved_sentence(), None);
         clear_unsafe_saved_link();
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1638,7 +1509,7 @@ mod tests {
     }
 
     #[test]
-    fn the_held_transcript_round_trips_and_only_paints_the_master_chat() {
+    fn the_held_transcript_round_trips_and_keeps_rows_by_thread() {
         let root = unique_root("held");
         std::fs::create_dir_all(&root).expect("dir");
         let rows = vec![history_row("kept-words", 1)];
@@ -1654,10 +1525,10 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        // A side chat is never restored over the master chat.
+        // A side chat is held under its own thread, not returned for the
+        // master chat the launch opens.
         remember_transcript_in(&root, "side-2", "master-1", &rows);
-        assert_eq!(held_launch_rows_in(&root), None);
-        // The rows are still there for the switch back to that thread.
+        assert!(held_rows_in(&root, "master-1").is_empty());
         assert_eq!(held_rows_in(&root, "side-2").len(), 1);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1709,19 +1580,6 @@ mod tests {
             reply_to_message_id: None,
             reply_to_text: None,
         }
-    }
-
-    #[test]
-    fn older_windows_prepend_without_duplicating_held_rows() {
-        let mut session = Session::new();
-        session.history = vec![history_row("b", 2), history_row("c", 3)];
-        session.prepend_history(vec![history_row("a", 1), history_row("b", 2)]);
-        let ids: Vec<&str> = session
-            .history
-            .iter()
-            .map(|row| row.message_id.as_str())
-            .collect();
-        assert_eq!(ids, vec!["a", "b", "c"]);
     }
 
     #[test]
@@ -1789,7 +1647,7 @@ mod tests {
         session.history = vec![history_row("b", 2), history_row("c", 3)];
         let loaded = session.history_fingerprint();
         assert_ne!(empty, loaded);
-        session.prepend_history(vec![history_row("a", 1)]);
+        session.history.insert(0, history_row("a", 1));
         let older = session.history_fingerprint();
         assert_ne!(loaded, older);
         assert_eq!(older.0, 3);
@@ -1824,16 +1682,22 @@ mod tests {
         let root = unique_root("private-folder");
         std::fs::create_dir_all(&root).expect("dir");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        assert!(!folder_is_private(&root), "a readable folder is refused");
+        assert!(
+            unsafe_folder_part(&root).is_some(),
+            "a readable folder is refused"
+        );
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750)).expect("mode");
-        assert!(!folder_is_private(&root), "group access is refused");
+        assert!(
+            unsafe_folder_part(&root).is_some(),
+            "group access is refused"
+        );
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
-        assert!(folder_is_private(&root));
-        assert!(!folder_is_private(&root.join("missing")));
+        assert!(unsafe_folder_part(&root).is_none());
+        assert!(unsafe_folder_part(&root.join("missing")).is_some());
         // A symlinked folder is not private, even when its target is.
         let link = root.join("link");
         std::os::unix::fs::symlink(&root, &link).expect("symlink");
-        assert!(!folder_is_private(&link));
+        assert!(unsafe_folder_part(&link).is_some());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1857,7 +1721,7 @@ mod tests {
             "the folder above the account is private too"
         );
         assert!(
-            folder_is_private(&dir),
+            unsafe_folder_part(&dir).is_none(),
             "the app's own folder passes the rule"
         );
         std::fs::remove_dir_all(&root).ok();
@@ -1873,13 +1737,13 @@ mod tests {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).expect("mode");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
         assert!(
-            !folder_is_private(&dir),
+            unsafe_folder_part(&dir).is_some(),
             "a group-writable folder above the account is refused"
         );
         repair_account_parent(&parent);
         assert_eq!(mode(&parent), 0o700);
         assert!(
-            folder_is_private(&dir),
+            unsafe_folder_part(&dir).is_none(),
             "the app's own folder passes the rule after the repair"
         );
         // A folder that is already private is left alone, and so is the one
@@ -1982,40 +1846,19 @@ mod tests {
 
     #[test]
     fn unrelated_streams_hold_independent_slots() {
-        // The chat pump must never starve a page fill: a held History
-        // slot leaves Page dispatchable, and each completion releases
+        // The chat pump must never starve a panel write: a held History
+        // slot leaves Panel dispatchable, and each completion releases
         // only its own stream.
         let mut session = Session::new();
         let history = session.try_begin(Op::History).expect("history slot");
-        let page = session
-            .try_begin(Op::Goals)
-            .expect("page slot beside history");
+        let panel = session
+            .try_begin(Op::Panel)
+            .expect("panel slot beside history");
         assert!(session.accept(&history));
         assert!(session.try_begin(Op::History).is_some());
         assert!(!session.accept(&history));
-        assert!(session.accept(&page));
-        assert!(session.try_begin(Op::Goals).is_some());
-    }
-
-    #[test]
-    fn page_fills_run_beside_each_other_but_not_over_themselves() {
-        // Switching pages never stalls: a goals fill in flight leaves
-        // ideas dispatchable (each paints on its own ticket, so the
-        // late answer owns only its own page). A second fill of the
-        // same page still waits instead of stacking.
-        let mut session = Session::new();
-        let history = session.try_begin(Op::History).expect("history slot");
-        let goals = session
-            .try_begin(Op::Goals)
-            .expect("goals fill beside the pump");
-        let ideas = session
-            .try_begin(Op::Ideas)
-            .expect("ideas fill beside goals");
-        assert!(session.try_begin(Op::Goals).is_none());
-        assert!(session.accept(&history));
-        assert!(session.accept(&goals));
-        assert!(session.accept(&ideas));
-        assert!(session.try_begin(Op::Goals).is_some());
+        assert!(session.accept(&panel));
+        assert!(session.try_begin(Op::Panel).is_some());
     }
 
     #[test]
