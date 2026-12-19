@@ -1,18 +1,18 @@
-//! The web UI slice of the port.
+//! The React page command layer for the shell window.
 //!
-//! Pages render the way the migration will render every page: a WebKitGTK
-//! view (the engine the feed widgets and the space preview already use
-//! in-window), a React app from `apps/muse/ui` built to a single inlined HTML
-//! file, and the Rust core as the only source of data. Library is the
-//! reference page; Goals is the second, on the same contract.
+//! The shell window (`apps/muse-window`) serves the React app from
+//! `apps/muse/ui` built to a single inlined HTML file. The app is the only
+//! source of data: the window owns no state and forwards `{"id","cmd"}` lines
+//! over its stdout pipe, and this module answers them over the pipe with
+//! `window.museReply(id, reply)`.
 //!
 //! Two halves meet here:
 //!
 //! - **Data in.** The boot payload is inlined into the document so the page
-//!   paints immediately from what the native page last read. It names its
-//!   page, so one bundle serves every window.
-//! - **Commands out.** A `UserContentManager` script-message handler named
-//!   `muse` receives `{"id","cmd"}` from the page and answers through
+//!   paints immediately from what the app last read. It names its page, so one
+//!   bundle serves every page.
+//! - **Commands out.** `handle_command_with` receives `{"id","cmd"}` from the
+//!   page (through `apps/muse/src/web_shell.rs`) and answers through
 //!   `window.museReply(id, reply)`.
 //!
 //! Commands say what they do. `<page>.snapshot` answers from the held rows, so
@@ -4480,7 +4480,7 @@ mod tests {
         assert!(doc.contains("<\\/script><b>"));
     }
 
-    /// One bundle serves every window: the boot payload names its page, and
+    /// One bundle serves every page: the boot payload names its page, and
     /// the goals window carries the roster, the Tracking rows and the
     /// Tracking failure beside it.
     #[test]

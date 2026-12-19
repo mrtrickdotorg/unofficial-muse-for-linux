@@ -3,15 +3,15 @@
 # "window=<id> pid=<pid> display=<d> state=<s> mode=shell".
 #
 # The window this returns is always the shell window (Tauri/React). There is no
-# flag that asks for the native GTK window: the campaign this harness serves is
-# the shell port, and a launcher that could hand back the native widget tree was
-# how the composer's model picker stayed missing from the React page while a
-# "verified" line sat in the parity ledger. A turn that needs to look at the
-# port therefore has exactly one window to look at.
+# flag that asks for the retired native GTK window: the campaign this harness
+# serves is the shell port, and a launcher that could hand back the native widget
+# tree was how the composer's model picker stayed missing from the React page
+# while a "verified" line sat in the parity ledger. A turn that needs to look at
+# the port therefore has exactly one window to look at.
 #
 # MUSE_SHELL is unset rather than set: the app's own default is the shell
-# window, and clearing the variable means an inherited value cannot pull the
-# launch back to the native window.
+# window, and clearing the variable means an inherited value cannot ask for the
+# retired native GTK window.
 #
 # Why it exists: XGetImage (scripts/x11-shot.py) returns BadMatch on a window
 # that is not viewable, a click into a hidden window goes nowhere, and

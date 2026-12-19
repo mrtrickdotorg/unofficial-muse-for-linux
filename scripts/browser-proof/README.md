@@ -11,8 +11,8 @@ Screenshots and `run.log` go to `target/browser-proof/` (or
 ## Prerequisites
 
 - the window built with GTK 3 and WebKitGTK 4.1 -- wry's Linux backend, which
-  is the window's engine on every host (the app's state layer is GTK 4 +
-  WebKitGTK 6.0; the window is not, and cannot be, in the same process):
+  is the window's engine on every host (the app's state layer links no GTK or
+  WebKit; the shell window is a separate process):
   `cargo build --manifest-path apps/muse-window/Cargo.toml --locked`
 - `Xvfb`, `xwininfo` (x11-utils), `xkbcomp` (x11-xkb-utils), and `python3-gi` +
   `gir1.2-atspi-2.0`, `at-spi2-core`, `python-xlib` (and a session bus) for the

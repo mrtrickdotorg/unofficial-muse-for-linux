@@ -914,9 +914,8 @@ and restart, or sign in again to use the app's own folder.",
     )
 }
 
-/// One sentence for both sign-in surfaces, so the native form and the page
-/// cannot say different words: the part the launch skipped, and how to make
-/// it usable. None when the launch used the saved link.
+/// One sentence for the sign-in page: the part the launch skipped, and how to
+/// make it usable. None when the launch used the saved link.
 pub fn unsafe_saved_sentence() -> Option<String> {
     UNSAFE_SAVED_LINK.with(|slot| {
         slot.borrow().as_ref().map(|part| match part {

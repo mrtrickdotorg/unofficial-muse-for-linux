@@ -48,7 +48,7 @@ const APP_ID: &str = "org.kythos.MuseLinux";
 /// The GApplication id this process answers with.
 ///
 /// Inside a Flatpak sandbox, the a11y bus name and the portals only accept
-/// names derived from the sandbox's own application id, and this build's GTK id
+/// names derived from the sandbox's own application id, and this build's own id
 /// is not the id its bundle installs under. `FLATPAK_ID` is the sandbox's word
 /// for it; outside one, the bundled id stands.
 fn application_id(flatpak_id: Option<String>) -> String {
@@ -165,7 +165,7 @@ fn start(app: &gio::Application) {
     });
     // The updater's state is the launch's, held where the Settings page reads
     // it; the shell window's card is that page, so its presses reach the same
-    // check and the same staged file a native card would.
+    // check and the same staged file as the app's update path.
     let updates = Rc::new(RefCell::new(update::UpdateCheck::default()));
     pages::hold_updates(updates.clone());
     match linked {
@@ -314,8 +314,9 @@ fn note_signin_surface(surface: &str) {
     eprintln!("muse: sign-in surface: {surface}");
 }
 
-/// Validate both packaged engines before starting a probe or opening a window.
-/// The non-bundled app still uses the system's WebKit and working directory.
+/// Validate the packaged WebKitGTK 4.1 engine before starting a probe or
+/// opening a window. The non-bundled app still uses the system's WebKitGTK
+/// 4.1 and working directory.
 fn configure_bundled_webkit() -> Result<(), String> {
     use bundled_webkit::{LIB, appdir, validate};
 
@@ -330,8 +331,8 @@ fn configure_bundled_webkit() -> Result<(), String> {
     };
     // A staged takeover starts this binary from a wrapper placed in an AppDir:
     // the process is a checkout build, not the bundle's own payload, so the
-    // system WebKit is the correct engine and there is no bundle layout to
-    // validate. The AppImage's own payload always resolves to
+    // system WebKitGTK 4.1 is the correct engine and there is no bundle layout
+    // to validate. The AppImage's own payload always resolves to
     // `<APPDIR>/usr/bin/muse` and is validated strictly below.
     let payload = root
         .canonicalize()

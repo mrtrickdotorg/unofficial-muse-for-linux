@@ -1,9 +1,11 @@
 # Flatpak packaging
 
 `org.kythos.UnofficialMuseForLinux.json` packages the app for
-Flatpak against the GNOME 51 runtime (GTK 4 + WebKitGTK 6.0 come
-from the runtime, so none of the AppImage's WebKit helper staging
-or path patching applies). 51 is the first runtime whose pinned
+Flatpak against the GNOME 51 runtime. The state layer links only
+GLib, GIO and OpenSSL; the shell window (`apps/muse-window`)
+builds against the runtime's own GTK 3 and WebKitGTK 4.1, the same
+pairing the AppImage carries, so no WebKit helper staging or path
+patching applies. 51 is the first runtime whose pinned
 `rust-stable` extension (1.98) can compile this tree: 48's was
 1.89, where `atomic_try_update` is still unstable. Build with
 `scripts/build-flatpak.sh`
@@ -13,16 +15,15 @@ build is offline.
 
 Layout choices, all deliberate:
 
-- The installed id is `org.kythos.UnofficialMuseForLinux`. The app's own GTK
-  id is `org.kythos.MuseLinux`, and a sandbox only accepts a11y-bus and
-  portal names derived from its own id, so inside the bundle the app answers
+- The installed id is `org.kythos.UnofficialMuseForLinux`. The app's own
+  GApplication id is `org.kythos.MuseLinux`, and a sandbox only accepts a11y-bus
+  and portal names derived from its own id, so inside the bundle the app answers
   `FLATPAK_ID` instead (`application_id` in `apps/muse/src/main.rs`).
 - The bundle ships `muse`, `muse-reminder-runner` and `muse-window`. The
   window is built in the sandbox from `apps/muse-window` against the
   runtime's own GTK 3 and WebKitGTK 4.1 (the same pairing the AppImage
   carries), with its crates vendored separately because it is its own
-  workspace, so the Flatpak opens the shell window rather than the app's
-  GTK 4 fallback.
+  workspace, so the Flatpak opens the shell window.
 - The four account sidecar scripts install to
   `/app/usr/share/unofficial-muse-for-linux/account/` — the same
   `usr/share/...` shape the AppImage uses, because the app finds
@@ -32,7 +33,7 @@ Layout choices, all deliberate:
   app's per-user data directory.
 - No `GDK_BACKEND` pin: the AppImage pins X11 through its
   linuxdeploy GTK hook; the Flatpak asks for Wayland with an X11
-  fallback and lets GTK choose.
+  fallback and lets the shell window's GTK choose.
 - Finish args: `--socket=session-bus` because the Computer
   Control page connects to the session-bus socket path directly
   (the RemoteDesktop portal conversation rides it), and
@@ -45,8 +46,8 @@ Layout choices, all deliberate:
 Proven on this seat (Dec 6, 2026): the bundle builds against the
 GNOME 51 SDK (rust-stable 1.98), installs with
 `flatpak install --user`, and launches. The launch opens the shell
-window (`muse-window`, the React sign-in page) rather than the GTK 4
-fallback, and the log carries no portal refusal. The first launch
+window (`muse-window`, showing the React sign-in page), and the log
+carries no portal refusal. The first launch
 did abort — every WebKit web process was refused as
 `Invalid sandbox a11y own name` because the build answered GTK's
 own id, and GTK died on the broken a11y connection — which is what

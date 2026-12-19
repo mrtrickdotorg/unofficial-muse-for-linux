@@ -4,6 +4,11 @@ The acceptance contract is [the full-port goal](full-port-goal.md); the row-leve
 [the feature matrix](feature-parity.md). This page decides **ordering**: what to build next, why it
 comes before the rest, and what proves it done.
 
+Entries below are dated records; some older entries mention "both windows", a native GTK page or
+the GTK fallback. The GTK 4 renderer is retired and its code is gone. The app now ships one surface:
+the Tauri/React shell window (`apps/muse-window` + `apps/muse/ui`) over the headless `apps/muse`
+state layer (see [GTK retirement](gtk-retirement.md)).
+
 ## State of play — Nov 13, 2026
 
 **Dec 11, 2026 — 16.0 recon and the first Shared Agents read.** `Muse-16.0.dmg` (build
@@ -1034,8 +1039,8 @@ presses are in the live-proof group, and the P5 export probe is in the buildable
   with `--offline --locked`). A bundle was then built, installed and launched
   on a real seat (Dec 6, 2026), which surfaced and fixed the app-id mismatch
   that aborted every sandboxed launch; the bundle now also builds and ships
-  `apps/muse-window` inside the sandbox, so it opens the shell window rather
-  than the GTK fallback. Still unproven: pressing Connect
+  `apps/muse-window` inside the sandbox, so it opens the shell window. Still
+  unproven: pressing Connect
   in-sandbox, and portal grants inside the sandbox -- see `flatpak/README.md`
   for the layout choices.
   (The AT-SPI names pass shipped

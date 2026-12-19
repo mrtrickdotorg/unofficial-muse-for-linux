@@ -3,10 +3,11 @@
 The Linux client ships one surface: the React document in the Tauri shell window
 (`apps/muse-window`). The GTK4/libadwaita window is retired — it is never
 presented, `MUSE_SHELL=gtk` is refused by name, and a build with no window
-binary exits instead of opening it. What remains is deleting the code.
+binary exits instead of opening it. The renderer's code and its `gtk4`,
+`webkit6` and `libadwaita` dependencies are gone.
 
-This note records what is measured, what is done, and the exact seams the
-remaining port has to cross, so the next session starts from facts.
+This note records how the retirement was measured and carried out; the
+intermediate counts, seam plan and port order below are historical.
 
 ## Done
 
@@ -22,7 +23,7 @@ remaining port has to cross, so the next session starts from facts.
 
 The five `*_view` / `*_state` modules hold **~4,100 lines** of state and carry a
 test that fails if any of them names `gtk4::` or `adw::`
-(`the_state_modules_name_no_gtk_type` in `main.rs`).
+(today `the_crate_names_no_gtk_type` in `main.rs` scans the whole crate).
 
 `pages.rs` went from 17,574 to **9,653 lines of code** (plus a 3,900-line widget
 test module that goes with the renderer).

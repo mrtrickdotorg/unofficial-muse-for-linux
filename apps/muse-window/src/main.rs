@@ -1,17 +1,11 @@
 //! Muse's shell window: the app's own pages in a Tauri 2 window.
 //!
-//! This is the port's window -- rail, page list, History and one of the app's
-//! pages -- and it owns no state of its own. The app is the state layer and it
-//! spawns this process, because the two cannot share one: the app is GTK 4 +
-//! WebKitGTK 6.0 and this window is GTK 3 + WebKitGTK 4.1, and GTK aborts a
-//! process that has both --
-//!
-//! ```text
-//! Gtk-ERROR **: GTK 2/3 symbols detected. Using GTK 2/3 and GTK 4 in the same
-//! process is not supported
-//! ```
-//!
-//! The bridge is therefore the parent's pipes. This process's **stdout**
+//! This is the app's only window -- rail, page list, History and one of the
+//! app's pages -- and it owns no state of its own. The app is the headless
+//! state layer: it links only GLib, GIO and OpenSSL, with no GTK or WebKit.
+//! It spawns this process, which is its own Tauri 2 project linked against
+//! GTK 3 and WebKitGTK 4.1, and answers it over the parent's pipes. This
+//! process's **stdout**
 //! carries one `{"id","cmd"}` line per page command to the app; its **stdin**
 //! carries the app's `{"id","reply"}` answers -- handed to the page through
 //! `window.museReply(id, reply)`, so the page's ticket protocol is unchanged --

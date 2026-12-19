@@ -1,5 +1,7 @@
 # Porting the client to Rust + Tauri + React: analysis and staging plan
 
+**Historical note:** This page records the planning decision from November 2026. The Tauri 2 shell window is now the app's only window; the GTK 4 renderer and its code are gone, and the AppImage ships only GTK 3 + WebKitGTK 4.1. Statements below about a GTK 4 state layer, bundled WebKitGTK 6.0, or a GTK fallback describe the old plan. See [GTK retirement](gtk-retirement.md).
+
 **Status: S0 shipped, S1 gate met, S2 seven pages, S3 slices landed (Nov 21, 2026; its paste and
   decide presses were checked live the same evening), S4's window opens as the app's window and
   owns the account lifecycle -- a fresh clone signs in there, sign-out returns it to sign-in, and

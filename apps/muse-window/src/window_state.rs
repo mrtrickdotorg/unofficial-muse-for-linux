@@ -1,12 +1,11 @@
 //! This window's geometry, kept in the app's own config folder.
 //!
-//! The app and its window are two processes but one application, so there is
-//! one saved geometry: `$XDG_CONFIG_HOME/unofficial-muse-for-linux/
-//! window-state.json` (`$HOME/.config/...` when the variable is unset). The
-//! app's GTK fallback window reads and writes the same file, so whichever
-//! window a launch opens remembers the reader's size, position and maximized
-//! state -- and an XDG config home scopes it completely, so a test home never
-//! inherits the seat's geometry and nothing lands in a shared place.
+//! This window owns reading and writing its geometry:
+//! `$XDG_CONFIG_HOME/unofficial-muse-for-linux/window-state.json`
+//! (`$HOME/.config/...` when the variable is unset), so a launch remembers the
+//! reader's size, position and maximized state -- and an XDG config home scopes
+//! it completely, so a test home never inherits the seat's geometry and nothing
+//! lands in a shared place.
 //!
 //! A launch with nothing saved opens large and maximized: this is a whole app
 //! in one window, not a utility panel, so its first size covers the primary
@@ -16,10 +15,9 @@ use std::path::PathBuf;
 
 /// What a launch remembers.
 ///
-/// `x`/`y` are optional because only this window can place itself: a GTK 4
-/// fallback window may not choose its own position on Wayland, so its write
-/// keeps whatever position the file already had (see the app's own copy of
-/// this module) rather than inventing one.
+/// `x`/`y` are optional because a Wayland window may not choose its own
+/// position: its write keeps whatever position the file already had rather
+/// than inventing one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
     pub width: u32,
@@ -40,7 +38,7 @@ pub const MIN_HEIGHT: f64 = 600.0;
 pub const FIRST_WIDTH: f64 = 1400.0;
 pub const FIRST_HEIGHT: f64 = 900.0;
 
-/// The file this window and the app's fallback window share.
+/// The saved window geometry file.
 pub fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

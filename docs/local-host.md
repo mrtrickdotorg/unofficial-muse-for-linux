@@ -33,7 +33,7 @@ The host reuses the explicitly selected external community runtime and private a
 
 Protocol source was inspected at first-party gadget SDK revision `f60347aeb851a1fe9438cfc388721776aa24f275`. The source-derived control stream is headerless `POST /link-control`, daemon service 0, with little-endian u32-prefixed JSON. Successful results use wire `payload`, not the local API's `output`. Encoded control messages are capped at 256 KiB, including JSON escape expansion. These facts and fake-protobuf tests do **not** prove that a personal-account session has the required service entitlement.
 
-There is no automatic reconnect or result replay. Authentication failure, forbidden registration, protocol errors, unpair events, reset and EOF are explicit terminal states. The helper environment excludes provider secrets and Python/loader overrides. Stop is nonblocking to the GTK main thread; worker-owned process cleanup includes Linux parent-death protection.
+There is no automatic reconnect or result replay. Authentication failure, forbidden registration, protocol errors, unpair events, reset and EOF are explicit terminal states. The helper environment excludes provider secrets and Python/loader overrides. Stop is nonblocking to the GLib main loop; worker-owned process cleanup includes Linux parent-death protection.
 
 Chat/device attribution must use the actual registered Linux node ID as `device_id` while that host is registered. The existing account's saved CLI/Mac node identity must not be overwritten.
 
@@ -49,9 +49,9 @@ No real account authentication, live host registration or actual cloud-agent inv
 
 Required release checks:
 
-1. The packaged native UI obtains explicit host/folder consent and shows real connecting/registered/error states.
+1. The packaged shell window's Local host page obtains explicit host/folder consent and shows real connecting/registered/error states.
 2. A controlled transport invokes real broker reads/searches on scratch files and delivers the real results.
-3. A native approval card creates the exact new scratch file only after Allow once; Deny, expiry and revoke do not create it.
+3. An approval card in the shell window creates the exact new scratch file only after Allow once; Deny, expiry and revoke do not create it.
 4. Account disconnect, scope changes, host stop and window close stop authority and drop stale results/cards.
 5. Fresh account authentication and a real registration/read/create workflow are verified separately, or the precise blocking response is recorded without a success claim.
 6. The final AppImage contains the verified sidecars, no saved credentials, and no bundled community/Meta protocol assets. Native Wayland and XWayland evidence remain distinct.

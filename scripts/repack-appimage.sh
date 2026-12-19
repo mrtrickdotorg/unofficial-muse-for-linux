@@ -4,11 +4,11 @@ set -euo pipefail
 # Repack the AppImage on a host that cannot run the bundler's deploy step.
 #
 # scripts/build-appimage.sh is still the real recipe: inside the builder image
-# (Containerfile.appimage) linuxdeploy collects the GTK 4 / WebKitGTK 6.0
+# (Containerfile.appimage) linuxdeploy collects the GTK 3 / WebKitGTK 4.1
 # library closure out of the container's own packages, patch-webkit-path.py
 # makes WebKit resolve helpers from the bundle's usr/lib, and
 # patchelf gives the helpers their RUNPATH. A rootless workstation has no
-# system GTK 4 runtime to deploy and no container to build one in, so this
+# system GTK 3 / WebKitGTK 4.1 runtime to deploy and no container to build one in, so this
 # script takes the runtime tree from a released AppImage -- the same artifact
 # the developer environment already runs against -- and replaces exactly what
 # this checkout owns: both binaries, the project sidecars, the icons, the
@@ -93,8 +93,8 @@ for size in 16 32 48 64 128 256 512; do
 done
 
 # linuxdeploy's deploy step is what gives the app its `$ORIGIN/../lib` RUNPATH
-# in the container build; a plain cargo binary has none, and the bundle's GTK 4
-# and WebKitGTK libraries need not be on the host.
+# in the container build; a plain cargo binary has none, and the bundle's GTK 3
+# and WebKitGTK 4.1 libraries need not be on the host.
 for binary in muse muse-reminder-runner muse-window; do
     patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/$binary"
 done

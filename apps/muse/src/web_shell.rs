@@ -1,10 +1,10 @@
 //! The app's side of the shell window: the app's pages in a Tauri window,
 //! answered from this process over the parent's pipes.
 //!
-//! The port's end state is a React document in a Tauri window with this process
-//! behind it as the state layer. The window is GTK 3 + WebKitGTK 4.1; this
-//! process links no GTK or WebKit (GLib only), so the window is a child
-//! process and the bridge is its own stdio. The
+//! This process is the headless state layer: it links only GLib, GIO and
+//! OpenSSL, with no GTK or WebKit. The shell window is its own Tauri 2 project
+//! (`apps/muse-window`), linked against GTK 3 and WebKitGTK 4.1, and owns no
+//! state. The window is a child process and the bridge is its own stdio. The
 //! window writes one `{"id","cmd"}` line per page command to its stdout; this
 //! process answers with one `{"id","reply"}` line on the child's stdin, through
 //! [`crate::webui::handle_command_with`], against the state the app holds. The
@@ -44,8 +44,8 @@ static ANSWERED: AtomicBool = AtomicBool::new(false);
 /// Whether the drawer has been pushed the payload its first paint lacked.
 static PUSHED: AtomicBool = AtomicBool::new(false);
 
-/// What a page's commands are answered with: the same client and routes a
-/// native window is opened with, installed where the chat panel is reachable.
+/// What a page's commands are answered with: the same client and routes the
+/// pages are answered with, installed where the chat panel is reachable.
 struct Source {
     client: Option<AccountClient>,
     routes: WebRoutes,
@@ -62,8 +62,8 @@ thread_local! {
     /// once a link lands. A drawer payload belongs to the shell and never to the
     /// sign-in page, so this is what says which one the window holds.
     static PAGE: std::cell::RefCell<&'static str> = const { std::cell::RefCell::new("shell") };
-    /// Quit the app when the window goes: with the native window hidden, the
-    /// shell window is the only surface, so its closing is the app's closing.
+    /// Quit the app when the window goes: the shell window is the only surface,
+    /// so its closing is the app's closing.
     static QUIT: std::cell::RefCell<Option<Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -121,7 +121,7 @@ fn candidates(exe: &Path) -> Vec<PathBuf> {
 
 /// Record what the shell window's commands are answered with. Called where the
 /// chat panel is built, so a page press reaches the same sender, chooser and
-/// decision path a native press does.
+/// decision path the app's own presses use.
 pub(crate) fn install(client: Option<AccountClient>, routes: WebRoutes) {
     SOURCE.with(|slot| *slot.borrow_mut() = Some(Source { client, routes }));
 }
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// A clone with no link opens on the sign-in page: the shell would have no
-    /// account to draw, and the native window is no longer what carries one.
+    /// account to draw, and the shell window is what carries one.
     #[test]
     fn a_clone_without_a_link_opens_on_the_signin_page() {
         assert_eq!(boot_page_for(None), "signin");
@@ -585,8 +585,8 @@ mod tests {
     }
 
     /// A page's command crosses the pipe as the app's own answer, on the page's
-    /// ticket: the same dispatcher and routes a native press reaches, with no
-    /// WebView and no display in the way.
+    /// ticket: the same dispatcher and routes the app's own presses reach, with
+    /// no WebView and no display in the way.
     #[test]
     fn a_page_command_is_answered_on_the_windows_own_pipe() {
         let written = window_stdin();
